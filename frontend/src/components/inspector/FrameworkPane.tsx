@@ -76,7 +76,7 @@ export function FrameworkPane({ frameworks }: Props) {
       )}
 
       <div className="pt-2">
-        <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+        <p className="mb-2 text-[11px] font-semibold text-[var(--color-text-muted)]">
           Auditing standards that inspired the design
         </p>
         <p className="mb-2 text-[10px] text-[var(--color-text-muted)]">

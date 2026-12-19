@@ -154,7 +154,7 @@ function ControlCard({ control }: { control: Control }) {
             control.testing_procedures.sampling_method ||
             control.testing_procedures.period_of_reliance) && (
             <div className="space-y-1 px-3 py-2 border-b border-[var(--color-border)] text-[11px] text-[var(--color-text-secondary)]">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+              <p className="text-[11px] font-semibold text-[var(--color-text-muted)]">
                 Test design
               </p>
               {control.testing_procedures.population && (
@@ -214,7 +214,7 @@ function ControlCard({ control }: { control: Control }) {
                 >
                   {t.icon}
                   {t.label}
-                  <span className="ml-0.5 opacity-60">({steps.length})</span>
+                  <span className="ml-0.5">({steps.length})</span>
                 </button>
               );
             })}
@@ -224,7 +224,7 @@ function ControlCard({ control }: { control: Control }) {
             {activeSteps.map((step, i) => (
               <div key={i} className="px-3 py-2.5">
                 <div className="flex gap-2">
-                  <span className="mt-0.5 h-4 w-4 shrink-0 rounded-full bg-violet-900/40 text-center text-[9px] font-bold text-violet-400 leading-4">
+                  <span className="mt-0.5 h-4 w-4 shrink-0 rounded-full bg-violet-900/40 text-center text-[10px] font-bold text-violet-400 leading-4">
                     {i + 1}
                   </span>
                   <div className="space-y-1">
@@ -272,7 +272,7 @@ function RiskRow({ risk }: { risk: Risk }) {
             {risk.regulatory_mapping.map((fw) => (
               <span
                 key={fw}
-                className="rounded bg-violet-900/30 px-1.5 py-0.5 text-[9px] text-violet-400"
+                className="rounded bg-violet-900/30 px-1.5 py-0.5 text-[10px] text-violet-400"
               >
                 {fw}
               </span>
