@@ -130,7 +130,7 @@ export function ReportView({ session }: Props) {
         {report ? (
           <div className="space-y-4 p-4">
             <section>
-              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+              <p className="mb-1 text-[11px] font-semibold text-[var(--color-text-muted)]">
                 Executive Summary
               </p>
               <p className="whitespace-pre-wrap break-words text-xs text-[var(--color-text-secondary)]">
@@ -139,7 +139,7 @@ export function ReportView({ session }: Props) {
             </section>
             {detail && (
               <section>
-                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+                <p className="mb-1 text-[11px] font-semibold text-[var(--color-text-muted)]">
                   Detailed Report
                 </p>
                 <p className="whitespace-pre-wrap break-words text-xs text-[var(--color-text-secondary)]">
@@ -149,7 +149,7 @@ export function ReportView({ session }: Props) {
             )}
             {evaluations.length > 0 && (
               <section className="space-y-2">
-                <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+                <p className="mb-1 text-[11px] font-semibold text-[var(--color-text-muted)]">
                   Deficiency evaluation (draft for Gate 3)
                 </p>
                 <p className="mb-2 text-[11px] italic text-[var(--color-text-muted)]">
@@ -176,8 +176,13 @@ export function ReportView({ session }: Props) {
       </div>
 
       {session.approval_trail.length > 0 && (
-        <div className="max-h-64 shrink-0 overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-3">
-          <p className="mb-2 text-[11px] font-medium uppercase tracking-wide text-[var(--color-text-muted)]">
+        <div
+          role="region"
+          aria-label="Approval trail"
+          tabIndex={0}
+          className="max-h-64 shrink-0 overflow-y-auto rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-3"
+        >
+          <p className="mb-2 text-[11px] font-medium text-[var(--color-text-muted)]">
             Approval Trail
           </p>
           <AuditTrailPane session={session} />
@@ -199,7 +204,7 @@ function ScopeLimitations({ session }: { session: SessionDetail }) {
   if (untested.length === 0) return null;
   return (
     <div className="space-y-2">
-      <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+      <p className="text-[11px] font-semibold text-[var(--color-text-muted)]">
         Untested controls — scope limitations
       </p>
       {untested.map((f) => (

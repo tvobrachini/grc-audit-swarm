@@ -45,7 +45,7 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
       className="space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-3"
     >
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
-        <span className="font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+        <span className="font-semibold text-[var(--color-text-muted)]">
           Engagement conclusion:
         </span>
         <span className="rounded border px-2 py-0.5 font-semibold text-[var(--color-text-secondary)]">
