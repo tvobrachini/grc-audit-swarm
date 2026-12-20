@@ -97,6 +97,7 @@ export function InspectorPanel({ session, events }: Props) {
       <div className="flex h-full w-8 shrink-0 flex-col items-center border-l border-[var(--color-border)] bg-[var(--color-bg-surface)] py-3">
         <button
           onClick={() => setCollapsed(false)}
+          aria-label="Expand side panel"
           className="text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
         >
           <ChevronLeft size={14} />
@@ -111,11 +112,12 @@ export function InspectorPanel({ session, events }: Props) {
       style={{ width: 320 }}
     >
       <div className="flex items-center border-b border-[var(--color-border)] px-3 py-2">
-        <span className="flex-1 text-[11px] font-semibold uppercase tracking-widest text-[var(--color-text-muted)]">
+        <span className="flex-1 text-[11px] font-semibold text-[var(--color-text-muted)]">
           {config.title}
         </span>
         <button
           onClick={() => setCollapsed(true)}
+          aria-label="Collapse side panel"
           className="text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
         >
           <ChevronRight size={14} />

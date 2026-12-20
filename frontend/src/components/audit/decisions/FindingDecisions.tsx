@@ -128,7 +128,7 @@ export function FindingDecisions({ session, controlId }: Props) {
   return (
     <div className="space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] px-3 py-2">
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
-        <span className="font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+        <span className="font-semibold text-[var(--color-text-muted)]">
           Conclusion of record:
         </span>
         <span className="text-[var(--color-text-secondary)]">
@@ -264,7 +264,7 @@ export function FindingDecisions({ session, controlId }: Props) {
             <button
               onClick={submitChallenge}
               disabled={!canSubmitName || !rationale.trim() || record.isPending}
-              className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-600 disabled:opacity-50"
+              className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 disabled:opacity-50"
             >
               Submit challenge
             </button>

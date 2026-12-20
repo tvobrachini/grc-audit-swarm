@@ -123,7 +123,7 @@ export function MiddlePanel({ session, events, onDeleted }: Props) {
             <PhaseRecovery session={session} problem={problem} />
             {hasRejectedDraft && (
               <div className="rounded-xl border border-dashed border-red-700/60 p-4">
-                <p className="mb-3 text-[11px] font-semibold uppercase tracking-widest text-red-400">
+                <p className="mb-3 text-[11px] font-semibold text-red-400">
                   Rejected draft — not approved (kept for review)
                 </p>
                 <ArtifactView session={session} phase={problem.phase} />

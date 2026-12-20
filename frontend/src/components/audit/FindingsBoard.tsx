@@ -97,7 +97,7 @@ function Field({ label, value }: { label: string; value?: string | number | null
   if (value === null || value === undefined || value === "") return null;
   return (
     <div>
-      <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+      <p className="mb-1 text-[11px] font-semibold text-[var(--color-text-muted)]">
         {label}
       </p>
       <p className="text-xs text-[var(--color-text-secondary)] leading-relaxed">{value}</p>
@@ -203,7 +203,7 @@ function FindingCard({
 
           {finding.toe_basis && (
             <div>
-              <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+              <p className="mb-1 text-[11px] font-semibold text-[var(--color-text-muted)]">
                 ToE Basis (reliance statement)
               </p>
               <p className="text-xs italic text-[var(--color-text-secondary)] leading-relaxed">
@@ -223,7 +223,7 @@ function FindingCard({
             <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] px-3 py-2">
               <div className="mb-1.5 flex items-center gap-1.5">
                 <Quote size={10} className="text-violet-400" />
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-violet-400">
+                <span className="text-[11px] font-semibold text-violet-400">
                   Evidence Quote
                 </span>
               </div>
@@ -238,7 +238,7 @@ function FindingCard({
           {finding.vault_id_reference ? (
             <div className="flex items-center gap-2">
               <span className="text-[10px] text-[var(--color-text-muted)]">Vault ID:</span>
-              <span className="font-mono text-[10px] text-violet-400/70">
+              <span className="font-mono text-[10px] text-violet-400">
                 {finding.vault_id_reference}
               </span>
               <VaultBadge finding={finding} sessionId={session.session_id} />
