@@ -186,7 +186,7 @@ function GenerationRunsCard({ runs }: { runs: GenerationRunSummary[] }) {
   if (!runs || runs.length === 0) return null;
   return (
     <div className="mb-2 space-y-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] p-3">
-      <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+      <p className="text-[11px] font-semibold text-[var(--color-text-muted)]">
         Audit Factory Provenance &amp; Linters
       </p>
       {runs.map((r) => (
