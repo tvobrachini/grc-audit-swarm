@@ -52,7 +52,7 @@ function Entry({ entry }: { entry: TrailEntry }) {
       <Detail label="Retried from" value={entry.previous_status} />
       <Detail label="Previous reason" value={entry.previous_reason} />
       <Detail label="Unverified controls accepted" value={entry.unverified_controls} />
-      <p className="mt-0.5 text-[10px] text-[var(--color-text-muted)]">
+      <p className="mt-0.5 text-[11px] text-[var(--color-text-muted)]">
         {new Date(entry.timestamp).toLocaleString()}
       </p>
     </div>
@@ -160,14 +160,14 @@ function VerificationBadge({ verification }: { verification: TrailVerification }
       <Icon size={14} className="mt-0.5 shrink-0" />
       <div>
         <p className="font-semibold">{cfg.label}</p>
-        <p className="mt-0.5 text-[10px] opacity-80">{cfg.tooltip}</p>
+        <p className="mt-0.5 text-[11px] opacity-80">{cfg.tooltip}</p>
         {verification.first_broken_index != null && (
-          <p className="mt-0.5 text-[10px] opacity-80">
+          <p className="mt-0.5 text-[11px] opacity-80">
             First problem at entry {verification.first_broken_index}.
           </p>
         )}
         {verification.changed_since_approval.length > 0 && (
-          <p className="mt-0.5 text-[10px] opacity-80">
+          <p className="mt-0.5 text-[11px] opacity-80">
             Affected: {verification.changed_since_approval.join(", ")}
           </p>
         )}
@@ -198,7 +198,7 @@ function GenerationRunsCard({ runs }: { runs: GenerationRunSummary[] }) {
             <span className="font-medium text-[var(--color-text-primary)]">
               {PHASE_NAMES[r.phase] ?? `Phase ${r.phase}`}
             </span>
-            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+            <div className="flex flex-wrap items-center gap-1 text-[11px]">
               {r.cross_family_verified ? (
                 <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-green-400">
                   Cross-Family PoLL
@@ -224,7 +224,7 @@ function GenerationRunsCard({ runs }: { runs: GenerationRunSummary[] }) {
               )}
             </div>
           </div>
-          <p className="mt-1 text-[10px] text-[var(--color-text-secondary)]">
+          <p className="mt-1 text-[11px] text-[var(--color-text-secondary)]">
             Drafter: <span className="font-mono">{r.model}</span>
             {r.drafter_family ? ` (${r.drafter_family})` : ""} &middot; Critic:{" "}
             <span className="font-mono">{r.qa_model}</span>

@@ -37,7 +37,7 @@ export function AuditSidebar({ selectedId, onSelect }: Props) {
             {config?.demo_mode && (
               <span
                 title="DEMO_MODE is on: crews are replaced with fixed demo artifacts — no LLM or AWS calls are made."
-                className="rounded border border-amber-600/60 bg-amber-900/30 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-amber-300"
+                className="rounded border border-amber-600/60 bg-amber-900/30 px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-amber-300"
               >
                 DEMO MODE
               </span>

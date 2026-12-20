@@ -26,7 +26,7 @@ export function PhaseBar({ phase, status }: Props) {
             />
             <span
               className={clsx(
-                "text-[10px]",
+                "text-[11px]",
                 isActive && "text-violet-400",
                 isDone && "text-green-500",
                 !isDone && !isActive && "text-[var(--color-text-muted)]"
