@@ -117,7 +117,7 @@ export function PhaseRecovery({ session, problem }: Props) {
             <button
               onClick={() => override.mutate()}
               disabled={!humanId.trim() || !reason.trim() || busy}
-              className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-lg bg-amber-700 px-4 py-2 text-sm font-medium text-white hover:bg-amber-800 disabled:opacity-50"
             >
               {override.isPending && <Loader2 size={14} className="animate-spin" />}
               Accept draft with override

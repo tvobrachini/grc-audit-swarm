@@ -152,7 +152,7 @@ function ApprovalGateInner({ session }: Props) {
         <button
           onClick={() => approveMutation.mutate()}
           disabled={!name.trim()}
-          className="rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+          className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-medium text-white hover:bg-amber-800 disabled:opacity-50"
         >
           Approve & Proceed
         </button>

@@ -40,7 +40,7 @@ export function ExportBar({ session }: Props) {
 
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-border)] px-6 py-2">
-      <span className="text-[10px] font-semibold uppercase tracking-widest text-[var(--color-text-muted)]">
+      <span className="text-[11px] font-semibold text-[var(--color-text-muted)]">
         Export
       </span>
       {items.map(({ kind, label }) => (
