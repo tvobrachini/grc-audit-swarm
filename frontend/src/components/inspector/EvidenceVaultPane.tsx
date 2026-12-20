@@ -54,7 +54,7 @@ function VaultRecord({ finding, sessionId }: { finding: VaultFinding; sessionId:
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] p-3">
       <div className="flex items-center gap-2">
-        <span className="font-mono text-[10px] text-violet-400">{finding.control_id}</span>
+        <span className="font-mono text-[11px] text-violet-400">{finding.control_id}</span>
         {data?.verified === true && (
           <ShieldCheck size={12} className="ml-auto text-green-400" aria-label="verified" />
         )}
@@ -62,13 +62,13 @@ function VaultRecord({ finding, sessionId }: { finding: VaultFinding; sessionId:
           <ShieldX size={12} className="ml-auto text-red-400" aria-label="not verified" />
         )}
       </div>
-      <p className="mt-1 break-all font-mono text-[10px] text-[var(--color-text-muted)]">
+      <p className="mt-1 break-all font-mono text-[11px] text-[var(--color-text-muted)]">
         {vaultId}
       </p>
       {quote && (
         <p className="mt-1 text-[11px] italic text-[var(--color-text-muted)]">"{quote}"</p>
       )}
-      <p className="mt-1.5 text-[10px] text-[var(--color-text-muted)]">
+      <p className="mt-1.5 text-[11px] text-[var(--color-text-muted)]">
         {!quote
           ? "No quote cited"
           : isError

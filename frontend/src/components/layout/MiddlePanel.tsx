@@ -68,7 +68,7 @@ export function MiddlePanel({ session, events, onDeleted }: Props) {
             {session.name}
           </h2>
           {session.prepared_by && (
-            <p className="truncate text-[10px] text-[var(--color-text-muted)]">
+            <p className="truncate text-[11px] text-[var(--color-text-muted)]">
               Prepared by {session.prepared_by}
             </p>
           )}

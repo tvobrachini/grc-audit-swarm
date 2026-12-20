@@ -76,18 +76,18 @@ function VaultBadge({ finding, sessionId }: { finding: AuditFinding; sessionId: 
   if (!vaultId || !quote) return null;
   if (isError) {
     return (
-      <span className="text-[10px] text-[var(--color-text-muted)]">
+      <span className="text-[11px] text-[var(--color-text-muted)]">
         verification unavailable
       </span>
     );
   }
   if (!data) return null;
   return data.verified ? (
-    <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-[10px] text-green-400">
+    <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-[11px] text-green-400">
       Quote verified in vault
     </span>
   ) : (
-    <span className="rounded bg-red-900/30 px-1.5 py-0.5 text-[10px] text-red-400">
+    <span className="rounded bg-red-900/30 px-1.5 py-0.5 text-[11px] text-red-400">
       Quote not verified
     </span>
   );
@@ -143,26 +143,26 @@ function FindingCard({
         </span>
         <span className="flex-1" />
         {preliminaryDeficiency && (
-          <span className="shrink-0 rounded bg-red-900/30 px-2 py-0.5 text-[10px] font-semibold text-red-400">
+          <span className="shrink-0 rounded bg-red-900/30 px-2 py-0.5 text-[11px] font-semibold text-red-400">
             preliminary deficiency
           </span>
         )}
         {finding.legacy_severity && (
           <span
             title="This finding predates the ToD/ToE split; the original free-text label is kept for traceability."
-            className="shrink-0 rounded bg-[var(--color-bg-base)] px-2 py-0.5 text-[10px] text-[var(--color-text-muted)]"
+            className="shrink-0 rounded bg-[var(--color-bg-base)] px-2 py-0.5 text-[11px] text-[var(--color-text-muted)]"
           >
             legacy rating: {finding.legacy_severity}
           </span>
         )}
         {differs && draftResult !== result && (
-          <span className="shrink-0 rounded bg-[var(--color-bg-base)] px-2 py-0.5 text-[10px] italic text-[var(--color-text-muted)]">
+          <span className="shrink-0 rounded bg-[var(--color-bg-base)] px-2 py-0.5 text-[11px] italic text-[var(--color-text-muted)]">
             AI draft: {draftResult}
           </span>
         )}
         <span
           className={clsx(
-            "shrink-0 rounded px-2 py-0.5 text-[10px] font-semibold",
+            "shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold",
             cfg.color,
             "bg-black/20"
           )}
@@ -237,15 +237,15 @@ function FindingCard({
 
           {finding.vault_id_reference ? (
             <div className="flex items-center gap-2">
-              <span className="text-[10px] text-[var(--color-text-muted)]">Vault ID:</span>
-              <span className="font-mono text-[10px] text-violet-400">
+              <span className="text-[11px] text-[var(--color-text-muted)]">Vault ID:</span>
+              <span className="font-mono text-[11px] text-violet-400">
                 {finding.vault_id_reference}
               </span>
               <VaultBadge finding={finding} sessionId={session.session_id} />
             </div>
           ) : (
             notTested && (
-              <p className="text-[10px] text-[var(--color-text-muted)]">
+              <p className="text-[11px] text-[var(--color-text-muted)]">
                 No vault reference — control was not tested.
               </p>
             )
@@ -314,7 +314,7 @@ export function FindingsBoard({ session }: Props) {
               <p className="text-lg font-bold text-green-400">
                 {counts["No exception"] ?? 0}
               </p>
-              <p className="text-[10px] text-[var(--color-text-muted)]">no exception</p>
+              <p className="text-[11px] text-[var(--color-text-muted)]">no exception</p>
             </div>
             <div title="Controls whose operating effectiveness was not tested: the evidence covers design and implementation only, even where the result is No exception.">
               <p
@@ -325,7 +325,7 @@ export function FindingsBoard({ session }: Props) {
               >
                 {toeNotTested}
               </p>
-              <p className="text-[10px] text-[var(--color-text-muted)]">ToE not tested</p>
+              <p className="text-[11px] text-[var(--color-text-muted)]">ToE not tested</p>
             </div>
             <div>
               <p
@@ -336,7 +336,7 @@ export function FindingsBoard({ session }: Props) {
               >
                 {deficiencyCount}
               </p>
-              <p className="text-[10px] text-[var(--color-text-muted)]">prelim. defic.</p>
+              <p className="text-[11px] text-[var(--color-text-muted)]">prelim. defic.</p>
             </div>
           </div>
         )}
@@ -352,7 +352,7 @@ export function FindingsBoard({ session }: Props) {
                 <span
                   key={result}
                   className={clsx(
-                    "rounded-full px-2.5 py-1 text-[10px] font-medium",
+                    "rounded-full px-2.5 py-1 text-[11px] font-medium",
                     cfg.color,
                     cfg.bg,
                     "border",
