@@ -384,8 +384,9 @@ class ZeroFrameworkLLMGateway:
                 "system": schema_system,
                 "messages": [{"role": "user", "content": user_prompt}],
             }
-            resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
-            resp.raise_for_status()
+            resp = _post_with_retry(
+                url, headers=headers, payload=payload, timeout=timeout
+            )
             data = resp.json()
             blocks = data.get("content") or []
             text_parts = [
@@ -418,8 +419,10 @@ class ZeroFrameworkLLMGateway:
             "temperature": spec.temperature,
             "response_format": {"type": "json_object"},
         }
-        resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
-        resp.raise_for_status()
+        if provider == "openrouter":
+            # Prevent OpenRouter from reserving the full context window (HTTP 402 on low balances).
+            payload["max_tokens"] = 8192
+        resp = _post_with_retry(url, headers=headers, payload=payload, timeout=timeout)
         data = resp.json()
         choices = data.get("choices") or []
         message = choices[0].get("message", {}) if choices else {}
@@ -428,6 +431,68 @@ class ZeroFrameworkLLMGateway:
         in_tok = int(usage.get("prompt_tokens") or default_in_tok)
         out_tok = int(usage.get("completion_tokens") or 0)
         return raw_json_str, in_tok, out_tok
+
+
+_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+_MAX_RETRY_AFTER_SECONDS = 30.0
+
+
+def _retry_delay_seconds(attempt: int, response: httpx.Response | None = None) -> float:
+    """Return exponential backoff delay, honoring a numeric Retry-After header capped at 30s."""
+    if response is not None:
+        raw = response.headers.get("Retry-After")
+        if raw:
+            try:
+                parsed = float(raw.strip())
+                if parsed >= 0:
+                    return min(parsed, _MAX_RETRY_AFTER_SECONDS)
+            except ValueError:
+                pass
+    return float(2 ** (attempt - 1))
+
+
+def _post_with_retry(
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout: float,
+    max_attempts: int = 3,
+) -> httpx.Response:
+    """POST JSON with bounded retries on HTTP 429/5xx and transport/timeout errors."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+            resp.raise_for_status()
+            return resp
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status not in _RETRYABLE_STATUS_CODES or attempt == max_attempts:
+                raise
+            delay = _retry_delay_seconds(attempt, exc.response)
+            logger.warning(
+                "HTTP %s from %s (attempt %d/%d); retrying in %.1fs",
+                status,
+                url,
+                attempt,
+                max_attempts,
+                delay,
+            )
+            time.sleep(delay)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            if attempt == max_attempts:
+                raise
+            delay = _retry_delay_seconds(attempt)
+            logger.warning(
+                "%s from %s (attempt %d/%d); retrying in %.1fs",
+                type(exc).__name__,
+                url,
+                attempt,
+                max_attempts,
+                delay,
+            )
+            time.sleep(delay)
+    raise RuntimeError("Unreachable retry loop exit")
 
 
 def merge_surgical_finding_retries(

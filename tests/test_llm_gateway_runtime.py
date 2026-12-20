@@ -8,6 +8,7 @@ import sys
 from typing import Any
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -199,6 +200,291 @@ class TestDirectHttpxGateway:
         assert captured["json"]["model"] == "claude-3-5-haiku-latest"
         assert gateway.receipts[0].input_tokens == 210
         assert gateway.receipts[0].output_tokens == 45
+
+    def test_openrouter_sets_max_tokens_while_openai_reasoning_omits_it(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-test")
+        captured: list[dict[str, Any]] = []
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            captured.append(json)
+            return _mock_httpx_response(
+                {
+                    "choices": [{"message": {"content": '{"approved": true}'}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+                }
+            )
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+
+        or_spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+        o3_spec = ModelSpec("openai/o3-mini", ModelFamily.OPENAI, EffortLevel.LOW)
+
+        assert (
+            gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=or_spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            ).approved
+            is True
+        )
+        assert (
+            gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=o3_spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            ).approved
+            is True
+        )
+        assert captured[0]["max_tokens"] == 8192
+        assert "max_tokens" not in captured[1]
+
+    @pytest.mark.parametrize("status_code", [429, 503])
+    def test_transient_http_errors_retry_and_succeed(
+        self, monkeypatch, status_code: int
+    ):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return httpx.Response(status_code, request=httpx.Request("POST", url))
+            return _mock_httpx_response(
+                {
+                    "choices": [{"message": {"content": '{"approved": true}'}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+                }
+            )
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        out = gateway.invoke_structured(
+            phase=1,
+            role="qa",
+            spec=spec,
+            system_prompt="Sys",
+            user_prompt="Usr",
+            response_model=QA_PushbackSchema,
+        )
+
+        assert out.approved is True
+        assert calls == 2
+        assert sleeps == [1.0]
+
+    def test_retry_exhaustion_raises_after_three_attempts(self, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            return httpx.Response(503, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            )
+
+        assert exc_info.value.response.status_code == 503
+        assert calls == 3
+        assert sleeps == [1.0, 2.0]
+
+    @pytest.mark.parametrize("status_code", [400, 402])
+    def test_non_retryable_client_errors_fail_fast(self, monkeypatch, status_code: int):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            return httpx.Response(status_code, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            )
+
+        assert exc_info.value.response.status_code == status_code
+        assert calls == 1
+        assert sleeps == []
+
+    @pytest.mark.parametrize(
+        ("exc_cls", "expected_calls", "expected_sleeps"),
+        [
+            (httpx.ConnectError, 2, [1.0]),
+            (httpx.ReadTimeout, 1, []),
+            (httpx.UnsupportedProtocol, 1, []),
+        ],
+    )
+    def test_transport_exception_retry_boundaries(
+        self,
+        monkeypatch,
+        exc_cls: type[httpx.TransportError],
+        expected_calls: int,
+        expected_sleeps: list[float],
+    ):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise exc_cls("boom")
+            return _mock_httpx_response(
+                {
+                    "choices": [{"message": {"content": '{"approved": true}'}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+                }
+            )
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        if expected_calls == 1:
+            with pytest.raises(exc_cls):
+                gateway.invoke_structured(
+                    phase=1,
+                    role="qa",
+                    spec=spec,
+                    system_prompt="Sys",
+                    user_prompt="Usr",
+                    response_model=QA_PushbackSchema,
+                )
+        else:
+            out = gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            )
+            assert out.approved is True
+
+        assert calls == expected_calls
+        assert sleeps == expected_sleeps
+
+    @pytest.mark.parametrize(
+        ("header_val", "expected_sleep"),
+        [("5", 5.0), ("90", 30.0), ("not-a-number", 1.0)],
+    )
+    def test_retry_after_header_is_honored_capped_and_validated(
+        self, monkeypatch, header_val: str, expected_sleep: float
+    ):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": header_val},
+                    request=httpx.Request("POST", url),
+                )
+            return _mock_httpx_response(
+                {
+                    "choices": [{"message": {"content": '{"approved": true}'}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+                }
+            )
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        out = gateway.invoke_structured(
+            phase=1,
+            role="qa",
+            spec=spec,
+            system_prompt="Sys",
+            user_prompt="Usr",
+            response_model=QA_PushbackSchema,
+        )
+
+        assert out.approved is True
+        assert calls == 2
+        assert sleeps == [expected_sleep]
 
 
 class TestCompatCredentialForwardingAndTokenUsage:
