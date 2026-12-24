@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { renderWithClient, makeSession } from "@/test/testUtils";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { renderWithClient, makeSession, newTestQueryClient } from "@/test/testUtils";
 import { FindingsBoard } from "./FindingsBoard";
 
 vi.mock("@/api/client", async () => {
@@ -183,5 +184,22 @@ describe("FindingsBoard", () => {
     const toggle = screen.getByRole("button", { name: /CTRL-010/i });
     expect(toggle).toHaveAttribute("type", "button");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("does not open or collapse a card when a poll changes its result", () => {
+    const client = newTestQueryClient();
+    const finding = (result: string) => ({ control_id: "CTRL-001", result, test_conclusion: "x" });
+    const card = () => screen.getByRole("button", { name: /CTRL-001/ });
+    const { rerender } = renderWithClient(
+      <FindingsBoard session={sessionWithFindings([finding("Exception")])} />,
+      client
+    );
+    expect(card()).toHaveAttribute("aria-expanded", "true");
+    rerender(
+      <QueryClientProvider client={client}>
+        <FindingsBoard session={sessionWithFindings([finding("No exception")])} />
+      </QueryClientProvider>
+    );
+    expect(card()).toHaveAttribute("aria-expanded", "true");
   });
 });

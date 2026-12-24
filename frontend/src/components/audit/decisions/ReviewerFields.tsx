@@ -17,6 +17,7 @@ export function ReviewerFields({
         value={name}
         onChange={(e) => setName(e.target.value)}
         placeholder={namePlaceholder}
+        aria-label="Your name / ID"
         className="flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none focus:border-amber-500"
       />
       <input
@@ -24,6 +25,7 @@ export function ReviewerFields({
         value={token}
         onChange={(e) => setToken(e.target.value)}
         placeholder="Reviewer token (optional)"
+        aria-label="Reviewer token (optional)"
         autoComplete="off"
         className="flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none focus:border-amber-500"
       />
