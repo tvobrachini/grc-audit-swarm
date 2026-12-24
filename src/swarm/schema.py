@@ -382,6 +382,8 @@ class AuditFindingSchema(BaseModel):
         default="",
         description=(
             "Verbatim substring of the raw evidence supporting the conclusion. "
+            "Quote values that were read, not a total or reason beside a failed "
+            "read; from scanner findings, quote whole lines. "
             "Empty only when the control was not tested."
         ),
     )
@@ -643,7 +645,8 @@ class DeficiencyEvaluationSetSchema(BaseModel):
         default_factory=list,
         description=(
             "One entry per deficiency or aggregated group. Every finding with "
-            "preliminary_deficiency=true must appear in exactly one entry."
+            "result Exception must be covered by an entry and should appear in "
+            "only one."
         ),
     )
 
@@ -663,7 +666,11 @@ class FinalReportSchema(BaseModel):
         description="The comprehensive technical narrative mapping findings to risks and frameworks.",
     )
     compliance_tone_approved: bool = Field(
-        ..., description="Must be approved by QA Tone Gate before saving."
+        ...,
+        description=(
+            "The tone QA's verdict on this draft. Set in code. True on a draft "
+            "rejected only by a code check; a supervisor override never changes it."
+        ),
     )
     deficiency_evaluations: list[DeficiencyEvaluationSchema] = Field(
         default_factory=list,

@@ -18,8 +18,9 @@ export interface SessionSummary {
 }
 
 /** One approval-trail entry. `action` is audit_created | gate_approval | retry |
- * qa_override | return_for_rework; extra keys depend on the action (reason,
- * notes, qa_rejection_reason, artifact_digest, unverified_controls, …). */
+ * qa_override | return_for_rework | review_decision; extra keys depend on the
+ * action (reason, notes, qa_rejection_reason, artifact_digest,
+ * unverified_controls, decision_id, …). */
 export interface TrailEntry {
   gate: string;
   human: string;
@@ -32,7 +33,14 @@ export interface TrailEntry {
   previous_reason?: string;
   artifact?: string;
   artifact_digest?: string;
+  /** Control IDs, comma-joined, or a JSON list when an ID is blank or holds a comma. */
   unverified_controls?: string;
+  /** RACM controls accepted without a working paper; same format. */
+  missing_findings?: string;
+  decision_id?: string;
+  decision_type?: string;
+  /** "<subject_type>:<subject_id>", e.g. "finding:CTRL-001". */
+  subject?: string;
   hash_alg?: string;
   prev_hash?: string;
   entry_hash?: string;
@@ -52,6 +60,8 @@ export interface TrailVerification {
   anchored: boolean;
   head_hash: string | null;
   changed_since_approval: string[];
+  /** Decisions that no longer match their trail entry ("decision_changed"). */
+  decisions_changed: string[];
   detail: string;
 }
 
@@ -89,6 +99,8 @@ export interface FindingConclusions {
 export interface FindingView {
   control_id: string;
   key_control: boolean | null;
+  /** False: a RACM control the working papers leave out. Absent on older servers. */
+  has_working_paper?: boolean;
   draft: FindingConclusions;
   effective: FindingConclusions;
   /** signed_off | challenged | not_reviewed */
@@ -123,9 +135,8 @@ export interface DeficiencyView {
 export interface GenerationRunSummary {
   run_id: string;
   phase: number;
-  artifact: string;
   started_at: string;
-  completed_at: string | null;
+  ended_at: string | null;
   provider: string;
   model: string;
   qa_provider: string;
@@ -133,14 +144,13 @@ export interface GenerationRunSummary {
   drafter_family?: string;
   qa_family?: string;
   cross_family_verified?: boolean;
+  /** null: the linter did not run. */
   linter_passed?: boolean | null;
   linter_violations?: string[];
   cascade_tier?: string;
   demo_mode: boolean;
   attempts: number;
   outcome: string;
-  artifact_digest: string | null;
-  qa_verdict_summary: string | null;
 }
 
 export interface ReviewerChangeRate {

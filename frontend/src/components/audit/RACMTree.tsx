@@ -72,7 +72,7 @@ function Chip({
   return (
     <span
       className={clsx(
-        "rounded px-1.5 py-0.5 text-[10px]",
+        "rounded px-1.5 py-0.5 text-[11px]",
         emphasis
           ? "bg-amber-900/30 text-amber-400"
           : muted
@@ -110,7 +110,7 @@ function ControlCard({ control }: { control: Control }) {
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-[var(--color-bg-elevated)]"
       >
-        <span className="text-[10px] font-mono text-violet-400 shrink-0">
+        <span className="text-[11px] font-mono text-violet-400 shrink-0">
           {control.control_id}
         </span>
         <span className="flex-1 text-xs text-[var(--color-text-secondary)]">
@@ -154,7 +154,7 @@ function ControlCard({ control }: { control: Control }) {
             control.testing_procedures.sampling_method ||
             control.testing_procedures.period_of_reliance) && (
             <div className="space-y-1 px-3 py-2 border-b border-[var(--color-border)] text-[11px] text-[var(--color-text-secondary)]">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">
+              <p className="text-[11px] font-semibold text-[var(--color-text-muted)]">
                 Test design
               </p>
               {control.testing_procedures.population && (
@@ -206,7 +206,7 @@ function ControlCard({ control }: { control: Control }) {
                   key={t.id}
                   onClick={() => setTab(t.id)}
                   className={clsx(
-                    "flex items-center gap-1 px-3 py-1.5 text-[10px] font-medium",
+                    "flex items-center gap-1 px-3 py-1.5 text-[11px] font-medium",
                     tab === t.id
                       ? "border-b-2 border-violet-500 text-violet-400"
                       : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
@@ -214,7 +214,7 @@ function ControlCard({ control }: { control: Control }) {
                 >
                   {t.icon}
                   {t.label}
-                  <span className="ml-0.5 opacity-60">({steps.length})</span>
+                  <span className="ml-0.5">({steps.length})</span>
                 </button>
               );
             })}
@@ -224,7 +224,7 @@ function ControlCard({ control }: { control: Control }) {
             {activeSteps.map((step, i) => (
               <div key={i} className="px-3 py-2.5">
                 <div className="flex gap-2">
-                  <span className="mt-0.5 h-4 w-4 shrink-0 rounded-full bg-violet-900/40 text-center text-[9px] font-bold text-violet-400 leading-4">
+                  <span className="mt-0.5 h-4 w-4 shrink-0 rounded-full bg-violet-900/40 text-center text-[11px] font-bold text-violet-400 leading-4">
                     {i + 1}
                   </span>
                   <div className="space-y-1">
@@ -272,7 +272,7 @@ function RiskRow({ risk }: { risk: Risk }) {
             {risk.regulatory_mapping.map((fw) => (
               <span
                 key={fw}
-                className="rounded bg-violet-900/30 px-1.5 py-0.5 text-[9px] text-violet-400"
+                className="rounded bg-violet-900/30 px-1.5 py-0.5 text-[11px] text-violet-400"
               >
                 {fw}
               </span>
@@ -282,7 +282,7 @@ function RiskRow({ risk }: { risk: Risk }) {
             {risk.description}
           </p>
         </div>
-        <div className="ml-2 flex shrink-0 items-center gap-2 text-[10px]">
+        <div className="ml-2 flex shrink-0 items-center gap-2 text-[11px]">
           {risk.likelihood && (
             <span className={RATING_COLOR[risk.likelihood] ?? "text-[var(--color-text-muted)]"}>
               L: {risk.likelihood}
@@ -326,8 +326,10 @@ export function RACMTree({ session }: Props) {
   const totalControls = risks.reduce((acc, r) => acc + r.controls.length, 0);
 
   return (
-    <div className="flex h-full flex-col gap-4">
-      <div className="flex items-start justify-between gap-4">
+    // The column scrolls as a whole, as in ReportView, so the gate panel
+    // cannot squeeze the matrix on a short screen.
+    <div className="flex h-full flex-col gap-4 overflow-y-auto">
+      <div className="flex shrink-0 items-start justify-between gap-4">
         <div>
           <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
             Risk & Control Matrix
@@ -345,17 +347,17 @@ export function RACMTree({ session }: Props) {
           <div className="flex gap-3 shrink-0 text-center">
             <div>
               <p className="text-lg font-bold text-amber-400">{risks.length}</p>
-              <p className="text-[10px] text-[var(--color-text-muted)]">risks</p>
+              <p className="text-[11px] text-[var(--color-text-muted)]">risks</p>
             </div>
             <div>
               <p className="text-lg font-bold text-violet-400">{totalControls}</p>
-              <p className="text-[10px] text-[var(--color-text-muted)]">controls</p>
+              <p className="text-[11px] text-[var(--color-text-muted)]">controls</p>
             </div>
           </div>
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto space-y-3">
+      <div className="shrink-0 space-y-3">
         {risks.length === 0 ? (
           <div className="flex h-40 items-center justify-center rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-muted)]">
             RACM not yet available

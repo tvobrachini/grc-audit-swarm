@@ -79,7 +79,7 @@ export function AgentFeed({ events, phase }: Props) {
                   {agent}
                 </span>
                 {isActive && (
-                  <span className="ml-auto text-[10px] text-violet-400">
+                  <span className="ml-auto text-[11px] text-violet-400">
                     active
                   </span>
                 )}

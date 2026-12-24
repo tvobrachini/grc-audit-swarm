@@ -10,7 +10,8 @@ already available at no extra API call cost) the caller's identity as an ARN
 with the account id redacted — see ADR-010 and ``swarm.evidence``.
 """
 
-import json
+from collections.abc import Callable
+from typing import Any
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -29,6 +30,17 @@ from swarm.tools.aws_checks import (
     collect_root_account_summary,
     collect_s3_public_access,
     describe_error,
+    failed_lines,
+    region_of,
+    to_payload,
+)
+
+# Added to the tool output when only part of a result can be quoted, so the agent
+# does not cite a line that the quote check refuses.
+_PARTIAL_NOTICE = (
+    "Not quotable, because some reads failed: null or unknown values, error text, "
+    "and the Summary, Reasons, Notes and any UNKNOWN Verdict. Quote only values "
+    "that were read; conclude 'Not tested' if they do not cover the control."
 )
 
 
@@ -37,14 +49,6 @@ def _boto_client(service: str):
 
 
 _APP_VERSION = _app_version()
-
-
-def _region_of(client) -> str | None:
-    try:
-        region = client.meta.region_name
-    except AttributeError:
-        return None
-    return region if isinstance(region, str) else None
 
 
 def _collection_metadata(
@@ -75,58 +79,86 @@ def _collection_metadata(
     return metadata
 
 
-def _register_and_format(
-    raw_output: str, source: str, *, metadata: dict, session_id: str | None = None
+def _collect_and_register(
+    service: str,
+    collect: Callable[[Any], dict | str],
+    *,
+    tool_name: str,
+    operation: str,
+    source: str,
+    failure: str,
+    session_id: str | None,
 ) -> str:
-    vault_record = EvidenceAssuranceProtocol.register_evidence(
-        raw_output, source, metadata=metadata, session_id=session_id
+    """Run one collector and register what it returned, including a failure.
+
+    A failed read is stored as a trace that collection was attempted, marked
+    so that the quote check never accepts it as evidence. If nothing in the
+    result is usable, the agent gets no "Vault ID:" line to cite.
+    """
+    region = None
+    caller_identity = None
+    failed: list[list[int]] = []
+    try:
+        client = _boto_client(service)
+        region = region_of(client)
+        result = collect(client)
+    except (ClientError, BotoCoreError) as e:
+        raw_output = f"{failure}: {describe_error(e)}"
+        failed = [[1, 1 + raw_output.count("\n")]]
+    else:
+        if isinstance(result, dict):
+            raw_output = to_payload(result)
+            failed = failed_lines(result)
+            caller_identity = result.get("CallerIdentityArn")
+        else:
+            raw_output = result
+
+    metadata = _collection_metadata(
+        tool_name, operation, region=region, caller_identity=caller_identity
     )
-    return f"Vault ID: {vault_record['vault_id']}\nRaw Output: {_redact_account_ids(raw_output)}"
+    nothing_usable = failed == [[1, 1 + raw_output.count("\n")]]
+    if failed:
+        metadata["collection_status"] = "failed" if nothing_usable else "partial"
+        metadata["failed_lines"] = failed
+    vault_id = EvidenceAssuranceProtocol.register_evidence(
+        raw_output, source, metadata=metadata, session_id=session_id
+    )["vault_id"]
+    head = f"Vault ID: {vault_id}"
+    if nothing_usable:
+        head = (
+            "Collection failed: this output cannot be quoted as evidence, so it "
+            f"does not test any control. Attempt recorded as {vault_id}."
+        )
+    elif failed:
+        head = f"{head}\n{_PARTIAL_NOTICE}"
+    return f"{head}\nRaw Output: {_redact_account_ids(raw_output)}"
 
 
 def make_aws_tools(session_id: str | None):
     @tool("Get IAM Password Policy")
     def get_iam_password_policy(context: str = "") -> str:
         """Fetches the AWS IAM account password policy. Essential for NIST SP 800-53 IA-5(1) password authenticator compliance. If no policy is set, returns a finding saying so."""
-        region = None
-        try:
-            client = _boto_client("iam")
-            region = _region_of(client)
-        except (ClientError, BotoCoreError) as e:
-            return f"Error fetching password policy: {describe_error(e)}"
-
-        raw_output = collect_password_policy(client)
-        source = "aws.iam.get_account_password_policy"
-        metadata = _collection_metadata(
-            "get_iam_password_policy",
-            "iam:GetAccountPasswordPolicy",
-            region=region,
-        )
-        return _register_and_format(
-            raw_output, source, metadata=metadata, session_id=session_id
+        return _collect_and_register(
+            "iam",
+            collect_password_policy,
+            tool_name="get_iam_password_policy",
+            operation="iam:GetAccountPasswordPolicy",
+            source="aws.iam.get_account_password_policy",
+            failure="Error fetching password policy",
+            session_id=session_id,
         )
 
     @tool("List AWS IAM Users with MFA")
     def list_iam_users_with_mfa(context: str = "") -> str:
         """Lists every IAM user and whether an MFA device is assigned. Essential for NIST SP 800-53 IA-2(1)/IA-2(2) and AC-2 access and multi-factor authentication compliance. The account root user is not included (iam:ListUsers does not return it)."""
-        region = None
-        try:
-            client = _boto_client("iam")
-            region = _region_of(client)
-            raw_output = json.dumps(
-                collect_iam_users_mfa(client), indent=2, default=str
-            )
-        except (ClientError, BotoCoreError) as e:
-            return f"Error listing IAM users: {describe_error(e)}"
-
-        source = "aws.iam.list_users_mfa"
-        metadata = _collection_metadata(
-            "list_iam_users_with_mfa",
-            "iam:ListUsers, iam:ListMFADevices",
-            region=region,
-        )
-        return _register_and_format(
-            raw_output, source, metadata=metadata, session_id=session_id
+        return _collect_and_register(
+            "iam",
+            collect_iam_users_mfa,
+            tool_name="list_iam_users_with_mfa",
+            operation="iam:ListUsers, iam:ListMFADevices",
+            source="aws.iam.list_users_mfa",
+            failure="Error listing IAM users",
+            session_id=session_id,
         )
 
     @tool("List Public S3 Buckets")
@@ -138,167 +170,100 @@ def make_aws_tools(session_id: str | None):
         NOT_PUBLIC or UNKNOWN (a read was denied), with reasons. Essential for data
         security audit.
         """
-        region = None
-        caller_identity = None
-        try:
-            s3 = _boto_client("s3")
-            s3control = _boto_client("s3control")
-            sts = _boto_client("sts")
-            region = _region_of(s3)
-            result = collect_s3_public_access(s3, s3control, sts)
-            caller_identity = result.get("CallerIdentityArn")
-            raw_output = json.dumps(result, indent=2, default=str)
-        except (ClientError, BotoCoreError) as e:
-            return f"Error listing S3 buckets: {describe_error(e)}"
-
-        source = "aws.s3.list_public_buckets"
-        metadata = _collection_metadata(
-            "list_public_s3_buckets",
-            "s3:ListBuckets, s3:GetPublicAccessBlock, s3control:GetPublicAccessBlock, "
-            "s3:GetBucketPolicyStatus, s3:GetBucketAcl, sts:GetCallerIdentity",
-            region=region,
-            caller_identity=caller_identity,
-        )
-        return _register_and_format(
-            raw_output, source, metadata=metadata, session_id=session_id
+        return _collect_and_register(
+            "s3",
+            lambda s3: collect_s3_public_access(
+                s3, _boto_client("s3control"), _boto_client("sts")
+            ),
+            tool_name="list_public_s3_buckets",
+            operation=(
+                "s3:ListBuckets, s3:GetPublicAccessBlock, s3control:GetPublicAccessBlock, "
+                "s3:GetBucketPolicyStatus, s3:GetBucketAcl, sts:GetCallerIdentity"
+            ),
+            source="aws.s3.list_public_buckets",
+            failure="Error listing S3 buckets",
+            session_id=session_id,
         )
 
     @tool("Get AWS Root Account Summary")
     def get_root_account_summary(context: str = "") -> str:
         """Checks AWS root account MFA status and active root access keys via iam:GetAccountSummary. Essential for CIS 1.4/1.5 and NIST SP 800-53 IA-2(1)."""
-        region = None
-        try:
-            client = _boto_client("iam")
-            region = _region_of(client)
-            raw_output = json.dumps(
-                collect_root_account_summary(client), indent=2, default=str
-            )
-        except (ClientError, BotoCoreError) as e:
-            return f"Error fetching root account summary: {describe_error(e)}"
-
-        source = "aws.iam.get_account_summary"
-        metadata = _collection_metadata(
-            "get_root_account_summary",
-            "iam:GetAccountSummary",
-            region=region,
-        )
-        return _register_and_format(
-            raw_output, source, metadata=metadata, session_id=session_id
+        return _collect_and_register(
+            "iam",
+            collect_root_account_summary,
+            tool_name="get_root_account_summary",
+            operation="iam:GetAccountSummary",
+            source="aws.iam.get_account_summary",
+            failure="Error fetching root account summary",
+            session_id=session_id,
         )
 
     @tool("Get IAM Access Key Age")
     def get_access_key_age(context: str = "") -> str:
         """Lists IAM user access keys and evaluates key age against the 90-day rotation threshold. Essential for CIS 1.14 and NIST SP 800-53 IA-5(1)/AC-2."""
-        region = None
-        try:
-            client = _boto_client("iam")
-            region = _region_of(client)
-            raw_output = json.dumps(
-                collect_access_key_age(client), indent=2, default=str
-            )
-        except (ClientError, BotoCoreError) as e:
-            return f"Error checking IAM access key age: {describe_error(e)}"
-
-        source = "aws.iam.list_access_keys"
-        metadata = _collection_metadata(
-            "get_access_key_age",
-            "iam:ListUsers, iam:ListAccessKeys",
-            region=region,
-        )
-        return _register_and_format(
-            raw_output, source, metadata=metadata, session_id=session_id
+        return _collect_and_register(
+            "iam",
+            collect_access_key_age,
+            tool_name="get_access_key_age",
+            operation="iam:ListUsers, iam:ListAccessKeys",
+            source="aws.iam.list_access_keys",
+            failure="Error checking IAM access key age",
+            session_id=session_id,
         )
 
     @tool("Get CloudTrail Trails")
     def get_cloudtrail_trails(context: str = "") -> str:
-        """Checks CloudTrail trails for multi-region logging and log file validation. Essential for CIS 3.1/3.2 and NIST SP 800-53 AU-2/AU-9/AU-12."""
-        region = None
-        try:
-            client = _boto_client("cloudtrail")
-            region = _region_of(client)
-            raw_output = json.dumps(
-                collect_cloudtrail_trails(client), indent=2, default=str
-            )
-        except (ClientError, BotoCoreError) as e:
-            return f"Error checking CloudTrail trails: {describe_error(e)}"
-
-        source = "aws.cloudtrail.describe_trails"
-        metadata = _collection_metadata(
-            "get_cloudtrail_trails",
-            "cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus",
-            region=region,
-        )
-        return _register_and_format(
-            raw_output, source, metadata=metadata, session_id=session_id
+        """Checks CloudTrail trails for multi-region logging of all management events and log file validation. Essential for CIS 3.1/3.2 and NIST SP 800-53 AU-2/AU-9/AU-12."""
+        return _collect_and_register(
+            "cloudtrail",
+            collect_cloudtrail_trails,
+            tool_name="get_cloudtrail_trails",
+            operation=(
+                "cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus, "
+                "cloudtrail:GetEventSelectors"
+            ),
+            source="aws.cloudtrail.describe_trails",
+            failure="Error checking CloudTrail trails",
+            session_id=session_id,
         )
 
     @tool("Get KMS Key Rotation")
     def get_kms_key_rotation(context: str = "") -> str:
-        """Checks enabled customer-managed symmetric KMS keys for automatic annual key rotation. Essential for CIS 3.6 and NIST SP 800-53 SC-12."""
-        region = None
-        try:
-            client = _boto_client("kms")
-            region = _region_of(client)
-            raw_output = json.dumps(
-                collect_kms_key_rotation(client), indent=2, default=str
-            )
-        except (ClientError, BotoCoreError) as e:
-            return f"Error checking KMS key rotation: {describe_error(e)}"
-
-        source = "aws.kms.get_key_rotation_status"
-        metadata = _collection_metadata(
-            "get_kms_key_rotation",
-            "kms:ListKeys, kms:DescribeKey, kms:GetKeyRotationStatus",
-            region=region,
-        )
-        return _register_and_format(
-            raw_output, source, metadata=metadata, session_id=session_id
+        """Checks enabled customer-managed symmetric KMS keys in the configured region for automatic annual key rotation. Essential for CIS 3.6 and NIST SP 800-53 SC-12."""
+        return _collect_and_register(
+            "kms",
+            collect_kms_key_rotation,
+            tool_name="get_kms_key_rotation",
+            operation="kms:ListKeys, kms:DescribeKey, kms:GetKeyRotationStatus",
+            source="aws.kms.get_key_rotation_status",
+            failure="Error checking KMS key rotation",
+            session_id=session_id,
         )
 
     @tool("Get GuardDuty Detectors")
     def get_guardduty_detectors(context: str = "") -> str:
-        """Checks AWS GuardDuty detectors to confirm active threat detection is enabled. Essential for NIST SP 800-53 SI-4."""
-        region = None
-        try:
-            client = _boto_client("guardduty")
-            region = _region_of(client)
-            raw_output = json.dumps(
-                collect_guardduty_detectors(client), indent=2, default=str
-            )
-        except (ClientError, BotoCoreError) as e:
-            return f"Error checking GuardDuty detectors: {describe_error(e)}"
-
-        source = "aws.guardduty.list_detectors"
-        metadata = _collection_metadata(
-            "get_guardduty_detectors",
-            "guardduty:ListDetectors, guardduty:GetDetector",
-            region=region,
-        )
-        return _register_and_format(
-            raw_output, source, metadata=metadata, session_id=session_id
+        """Checks AWS GuardDuty detectors to confirm active threat detection is enabled in the configured region. Essential for NIST SP 800-53 SI-4."""
+        return _collect_and_register(
+            "guardduty",
+            collect_guardduty_detectors,
+            tool_name="get_guardduty_detectors",
+            operation="guardduty:ListDetectors, guardduty:GetDetector",
+            source="aws.guardduty.list_detectors",
+            failure="Error checking GuardDuty detectors",
+            session_id=session_id,
         )
 
     @tool("Get IAM Access Analyzer")
     def get_iam_access_analyzer(context: str = "") -> str:
-        """Checks IAM Access Analyzer status and active external-access findings count. Essential for CIS 1.20 and NIST SP 800-53 AC-2/AC-6."""
-        region = None
-        try:
-            client = _boto_client("accessanalyzer")
-            region = _region_of(client)
-            raw_output = json.dumps(
-                collect_iam_access_analyzer(client), indent=2, default=str
-            )
-        except (ClientError, BotoCoreError) as e:
-            return f"Error checking IAM Access Analyzer: {describe_error(e)}"
-
-        source = "aws.accessanalyzer.list_analyzers"
-        metadata = _collection_metadata(
-            "get_iam_access_analyzer",
-            "access-analyzer:ListAnalyzers, access-analyzer:ListFindings",
-            region=region,
-        )
-        return _register_and_format(
-            raw_output, source, metadata=metadata, session_id=session_id
+        """Checks IAM Access Analyzer status and active external-access findings count in the configured region. Essential for CIS 1.20 and NIST SP 800-53 AC-2/AC-6."""
+        return _collect_and_register(
+            "accessanalyzer",
+            collect_iam_access_analyzer,
+            tool_name="get_iam_access_analyzer",
+            operation="access-analyzer:ListAnalyzers, access-analyzer:ListFindings",
+            source="aws.accessanalyzer.list_analyzers",
+            failure="Error checking IAM Access Analyzer",
+            session_id=session_id,
         )
 
     return [

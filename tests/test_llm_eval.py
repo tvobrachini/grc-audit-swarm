@@ -193,16 +193,53 @@ def _no_provider(monkeypatch):
         monkeypatch.delenv(v, raising=False)
 
 
+def _empty_env_file(tmp_path) -> str:
+    env_file = tmp_path / "empty.env"
+    env_file.touch()
+    return str(env_file)
+
+
+def test_real_run_refuses_a_missing_env_file(monkeypatch, tmp_path, capsys):
+    _no_provider(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    # Stops here if the missing file is ignored, before any model call.
+    monkeypatch.setattr(eval_run, "evaluate", lambda *_, **__: pytest.fail("ran"))
+    missing = str(tmp_path / "missing.env")
+    code = eval_run.main(["--env-file", missing, "--out", str(tmp_path / "out")])
+    assert code == eval_run.EXIT_REFUSED == 2
+    err = capsys.readouterr().err
+    assert "evals.run: refused. --env-file is not an existing file" in err
+    assert missing in err
+
+
+def test_default_env_file_is_optional(monkeypatch, tmp_path):
+    _no_provider(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    monkeypatch.chdir(tmp_path)  # holds no .env
+    args = eval_run.build_parser().parse_args([])
+    assert eval_run.check_real_run_allowed(args.env_file) is None
+
+
+def test_default_env_file_is_read_when_present(monkeypatch, tmp_path):
+    _no_provider(monkeypatch)
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=from-env-file\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "")  # registered for restore at teardown
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.chdir(tmp_path)
+    args = eval_run.build_parser().parse_args([])
+    assert eval_run.check_real_run_allowed(args.env_file) is None
+    assert os.environ["OPENAI_API_KEY"] == "from-env-file"  # pragma: allowlist secret
+
+
 def test_real_run_refuses_without_a_provider(monkeypatch, tmp_path, capsys):
     _no_provider(monkeypatch)
-    code = eval_run.main(
-        ["--env-file", str(tmp_path / "missing.env"), "--out", str(tmp_path)]
-    )
+    out = tmp_path / "out"
+    code = eval_run.main(["--env-file", _empty_env_file(tmp_path), "--out", str(out)])
     assert code == eval_run.EXIT_REFUSED
     err = capsys.readouterr().err
     assert "No LLM provider is configured" in err
     assert "--replay" in err
-    assert list(tmp_path.iterdir()) == []  # nothing ran, nothing written
+    assert not out.exists()  # nothing ran, nothing written
 
 
 @pytest.mark.parametrize("ci_var", ["CI", "GITHUB_ACTIONS"])
@@ -224,7 +261,7 @@ def test_real_run_refuses_in_demo_mode(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
     monkeypatch.setenv("DEMO_MODE", "1")
     code = eval_run.main(
-        ["--env-file", str(tmp_path / "missing.env"), "--out", str(tmp_path)]
+        ["--env-file", _empty_env_file(tmp_path), "--out", str(tmp_path)]
     )
     assert code == eval_run.EXIT_REFUSED
     assert "DEMO_MODE" in capsys.readouterr().err
@@ -248,7 +285,7 @@ def test_provider_that_fails_to_initialise_is_refused(monkeypatch, tmp_path):
         raise ImportError("provider package missing")
 
     monkeypatch.setattr(llm_factory, "get_crew_llm", broken)
-    reason = eval_run.check_real_run_allowed(str(tmp_path / "missing.env"))
+    reason = eval_run.check_real_run_allowed(_empty_env_file(tmp_path))
     assert reason is not None and "provider package missing" in reason
 
 
