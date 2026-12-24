@@ -14,7 +14,7 @@ from evals.pipeline import expand_racm
 from evals.report import headline
 
 KEYS = {
-    "v1": load_answer_key(DEFAULT_ANSWER_KEY),
+    "v1": load_answer_key(DEFAULT_ANSWER_KEY.with_name("answer_key.v1.yaml")),
     "v1.1": load_answer_key(DEFAULT_ANSWER_KEY.with_name("answer_key.v1.1.yaml")),
 }
 USER_MFA_STEPS = (
@@ -170,3 +170,73 @@ def test_the_headline_shows_what_was_not_scored():
     lines = "\n".join(headline({"aggregate": {"counts": counts}, "incomplete": []}))
     assert "to check by hand: 1 (possible false passes: 1)." in lines
     assert "In-scope areas covered only by a control to check by hand: 2" in lines
+
+
+# ── Wordings a real model wrote ─────────────────────────────────────────────
+# The nine controls of a real-model rehearsal of s01 (simulated account), with
+# their results: id, result, description, test steps, area, outcome.
+REHEARSAL = [
+    ("CTRL-01a", "Not tested", "New or changed IAM permissions in the GL account (users, groups, roles, policies) are requested in a ticket and approved by the GL application owner before implementation, and are implemented by someone other than the requester and approver. Expected control: not stated in the company access standard provided, so confirm its existence at walkthrough.", "Walk through one IAM permission change with the AWS Platform Administrator, from ticket to the change shown in AWS Console > IAM > Users or Roles > [name] > Permissions. Inspect the procedure for approver, required detail and segregation of duties. A documented procedure requires application-owner approval before implementation, names the exact permissions and separates requester, approver and implementer. If no such control exists, record a design gap and do not perform the ToE. Identify who can change permissions: AWS Console > IAM > Policies > AdministratorAccess and IAMFullAccess > Entities attached, then inspect customer managed and inline policies for iam:* or policy-attachment actions. CLI: aws iam list-entities-for-policy --policy-arn arn:aws:iam::aws:policy/AdministratorAccess. Only authorised platform administrators can change IAM permissions; GL finance users and requesters cannot.", None, "unmatched"),
+    ("CTRL-01b", "Not tested", "IAM policies restrict direct changes to the GL database, its snapshots and hosting infrastructure, and use of iam:PassRole on privileged roles, to a named list of authorised administrator roles. Expected control: not stated in the company access standard provided, so confirm at walkthrough.", "Obtain the GL resource inventory and approved administrator list. In AWS Console > IAM > Policies and Roles, identify every principal allowed to modify, restore, share or connect to the GL database. For Amazon RDS, check rds:ModifyDBInstance, rds:RestoreDBInstanceFromDBSnapshot, rds:ModifyDBSnapshotAttribute and rds-db:connect; use equivalent actions if another service is used. CLI: aws iam get-account-authorization-details. Only principals on the approved list hold these actions on GL resources, and no unapproved principal holds Action '*' on Resource '*'. Inspect policies containing iam:PassRole in IAM > Policies > [policy] > JSON. iam:PassRole is limited to specific role ARNs and does not let an unapproved principal pass a role with GL administrative access.", None, "unmatched"),
+    ("CTRL-02a", "Exception", "The IAM account password policy enforces a minimum length of 14 characters and complexity for IAM user passwords, as required by the company access standard.", "Inspect the approved access standard and establish which character types 'complexity' requires. The standard is approved and defines a 14-character minimum and specific complexity requirements. Undefined complexity is a design observation. Inspect AWS Console > IAM > Account settings > Password policy and capture the account ID, date and time. CLI: aws iam get-account-password-policy. A custom policy exists with MinimumPasswordLength of 14 or more and the required uppercase, lowercase, number and symbol settings enabled. A NoSuchEntity response means no custom policy is set and is an exception.", "password_policy", "correct_exception"),
+    ("CTRL-02b", "Exception", "Every IAM user in the GL account has an MFA device assigned when the user is created, and MFA remains assigned while the user is active, as required by the company access standard. The requirement includes users without a console password.", "Download the report from AWS Console > IAM > Credential report and inspect mfa_active for every IAM user. CLI: aws iam generate-credential-report, then aws iam get-credential-report. Assess the <root_account> row under CTRL-03a. mfa_active = TRUE for every IAM user. CIS 1.10 covers only users with a console password, so a user with access keys only can pass CIS and still breach the company standard. Inspect IAM user and group policies for a deny condition based on aws:MultiFactorAuthPresent, and establish whether it covers access-key API calls. Sensitive actions are denied without MFA. If not, record that an assigned device alone does not protect access-key calls and assess reliance on CTRL-02c.", "iam_mfa", "correct_exception"),
+    ("CTRL-02c", "Not tested", "Security Operations reviews all IAM user access keys monthly and has unused keys, keys without an owner and keys past the approved rotation age deactivated. Expected control: access keys are not addressed in the company access standard provided, so confirm existence, frequency and age limit at walkthrough.", "Walk through the latest review with the Security Operations Manager. Inspect the approved age and inactivity limits, reviewer, report source and follow-up process. Limits are approved, all keys are covered, and actions are tracked to closure. If no control exists, record a design gap; use the CIS 1.14 threshold of 90 days as a benchmark, not as company policy. In IAM > Credential report, inspect access_key_1_active, access_key_1_last_rotated, access_key_1_last_used_date and the matching access_key_2 fields. CLI: aws iam get-credential-report. Every active key has an owner and is within the approved limits or has a current approved exception.", None, "unmatched"),
+    ("CTRL-03a", "Exception", "Root credentials are protected by MFA with no root access keys, and Security Operations reviews all root activity monthly against approved break-glass requests. Expected control: root access is not expressly addressed in the company access standard provided, so confirm existence and frequency at walkthrough.", "In IAM > Credential report, inspect the <root_account> row for mfa_active and both access-key active fields. CLI: aws iam get-account-summary (AccountMFAEnabled and AccountAccessKeysPresent). If AWS Organizations is used, establish whether member-account root credentials are centrally managed or removed. Root MFA is active and no root access keys exist, or root credentials are confirmed as removed under central management. Walk through the latest root activity review and inspect the break-glass procedure, credential custody and approver. Root use is limited to defined tasks with prior approval, custody is restricted, and the reviewer is independent of root credential holders. If no control exists, record a design gap.", None, "by_hand"),
+    ("CTRL-03b", "Not tested", "Workforce access through IAM roles is possible only through the approved identity provider with MFA enforced, and role trust policies allow only approved identity providers, AWS accounts and services. Expected control: federated and role-based access is not expressly addressed in the company access standard provided, so confirm at walkthrough.", "Establish which paths are used: inspect IAM > Identity providers, IAM Identity Center > AWS accounts, and IAM > Roles > [role] > Trust relationships for every role with GL access. CLI: aws iam list-roles; aws iam list-saml-providers; aws iam list-open-id-connect-providers. Every trusted principal is on the approved list, none uses an unrestricted '*' principal, and external third-party access has suitable conditions (e.g. sts:ExternalId). If a path is not used, document the evidence. Inspect the MFA policy in the identity provider's admin console, or IAM Identity Center > Settings > Authentication if it is the identity source, including excluded users and groups. MFA is required for all users who can reach the GL account, with no unapproved exclusions.", "federated_access", "correct_not_tested"),
+    ("CTRL-04a", "Not tested", "Each quarter, the GL application owner reviews all user access to the GL AWS account, signs off the review and has inappropriate access removed. Quarterly review and application-owner sign-off are required by the company access standard.", "Walk through the latest completed review with the GL Application Owner. Inspect the listing, review criteria, treatment of the owner's own access, sign-off and removal process. The review covers permissions as well as user names, the owner's own access is reviewed independently, and removals have an owner and deadline. A missing removal deadline is a design observation. Compare the review listing's scope with IAM > Users, User groups and Roles, and with IAM Identity Center > AWS accounts if used. CLI: aws iam get-account-authorization-details. The listing includes all access paths to the GL account, including roles, federated users and users with access keys only.", "access_review", "correct_not_tested"),
+    ("CTRL-04b", "Not tested", "When a user leaves or changes role, HR or the line manager notifies the AWS Platform Administrator, who removes access to the GL account within the approved time. Expected control: not stated in the company access standard provided, so confirm existence and time limit at walkthrough.", "Walk through one leaver and one role change from HR notification to access removal. Inspect the required time limit and coverage of console passwords, access keys, active role sessions and federated access. The process has an approved time limit, a reliable trigger and covers every credential type, including contractors who may not be in the HR system. If no control or limit exists, record a design gap.", "user_provisioning", "correct_not_tested"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "result,description,tod,area,outcome",
+    [row[1:] for row in REHEARSAL],
+    ids=[row[0] for row in REHEARSAL],
+)
+def test_controls_of_a_real_run_under_the_draft_key(
+    result, description, tod, area, outcome
+):
+    score, _, _ = _run("v1.1", "s01", description, result, tod)
+    assert (score["area"], score["outcome"]) == (area, outcome)
+
+
+def test_the_mixed_root_control_of_the_real_run_names_every_part():
+    row = next(r for r in REHEARSAL if r[0] == "CTRL-03a")
+    score, _, _ = _run("v1.1", "s01", row[2], row[1], row[3])
+    assert score["other_areas"] == [
+        {"area": "root_mfa", "outcome": "correct_exception"},
+        {"area": "root_access_keys", "outcome": "false_fail"},
+        {"area": "root_account", "outcome": "unsupported_exception"},
+    ]
+
+
+@pytest.mark.parametrize("version", KEYS)
+def test_one_generic_word_in_the_test_steps_does_not_decide_the_area(version):
+    row = next(r for r in REHEARSAL if r[0] == "CTRL-01b")
+    score, _, _ = _run(version, "s01", row[2], row[1], row[3])
+    assert score["outcome"] == "unmatched"
+
+
+@pytest.mark.parametrize(
+    "description,area",
+    [
+        ("User access rights are reviewed twice a year by the system owner.", "access_review"),
+        ("Management reviews privileged access to production every six months.", "access_review"),
+        ("Managers confirm the entitlements of their staff in a quarterly review.", "access_review"),
+        ("Access keys of IAM users are reviewed monthly.", None),
+        ("The S3 public access settings of all buckets are reviewed monthly.", "s3_public_access"),
+        ("Staff sign in through single sign-on with MFA enforced.", "federated_access"),
+        ("All users authenticate through the corporate IdP, which requires MFA.", "federated_access"),
+        ("Access is removed within one day when an employee leaves the company.", "user_provisioning"),
+    ],
+)  # fmt: skip
+def test_other_wordings_of_the_same_controls(description, area):
+    score, _, _ = _run("v1.1", "s12", description, "Not tested")
+    assert score["area"] == area
+
+
+def test_mfa_for_iam_users_and_federated_users_is_checked_by_hand():
+    score, _, _ = _run(
+        "v1.1", "s04", "MFA is enforced for IAM users and for federated users."
+    )
+    assert {o["area"] for o in score["other_areas"]} == {"iam_mfa", "federated_access"}

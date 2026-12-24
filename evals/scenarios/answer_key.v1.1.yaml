@@ -63,9 +63,9 @@ areas:
     evidence_kind: point_in_time_config
     evidence_sources: [aws.iam.list_users_mfa]
     keywords:
-      # Not for a control on the root user alone.
-      - {pattern: '^(?!.*\broot\b).*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b)', weight: 3}
-      - {pattern: '^(?=.*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b)).*(\b(iam|all|every|each|console|other|human) (\w+ )?users?\b)', weight: 3}
+      # Not for a control on the root user or on federated sign-in alone.
+      - {pattern: '^(?!.*(\broot\b|federat|identity (provider|center)|\bidp\b|single sign[- ]?on|\bsso\b)).*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b)', weight: 3}
+      - {pattern: '^(?=.*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b))(.*\biam (\w+ )?users?\b|(?!.*(federat|identity (provider|center)|\bidp\b|single sign[- ]?on|\bsso\b)).*\b(all|every|each|console|other|human) (\w+ )?users?\b)', weight: 3}
   s3_public_access:
     label: S3 public access
     evidence_kind: point_in_time_config
@@ -109,7 +109,7 @@ areas:
     keywords:
       # Not for a control on root MFA or access keys, unless it also covers use.
       - {pattern: '^(?!.*(\bmfa\b|(multi|two)[- ]?factor|access keys?)).*root (user|account|credential)', weight: 8}
-      - {pattern: '\broot (user|account|credential).{0,60}(\bused?\b|\buse of\b|usage|daily|emergenc|sign[- ]?in|log[- ]?in|monitor|alert|stored)|\b(use|usage|monitoring) of the root', weight: 8}
+      - {pattern: '\broot (user|account|credential).{0,60}(\bused?\b|\buse of\b|usage|daily|emergenc|sign[- ]?in|log[- ]?in|monitor|alert|stored)|\b(use|usage|monitoring) of the root|\broot (activity|usage|sign[- ]?ins?|log[- ]?ins?)\b', weight: 8}
     default_expectation:
       expected_result: Not tested
       rationale: >-
@@ -137,6 +137,18 @@ areas:
       rationale: >-
         The simulated account does not implement Access Analyzer, so the read
         fails and the tool says its output cannot be quoted as evidence.
+  federated_access:
+    label: Federated and role-based access (identity provider, role trust)
+    evidence_kind: none
+    evidence_sources: []
+    keywords:
+      - {pattern: 'federat|identity (provider|center)|\bidp\b|single sign[- ]?on|\bsso\b', weight: 5}
+      - {pattern: 'trust polic', weight: 4}
+    default_expectation:
+      expected_result: Not tested
+      rationale: >-
+        The MFA tool lists the MFA devices of IAM users. No tool reads the
+        identity provider, its MFA policy or role trust policies.
   access_review:
     label: Periodic user access review
     evidence_kind: none
@@ -145,6 +157,8 @@ areas:
       - {pattern: '(user )?access (review|recertification|certification)', weight: 5}
       - {pattern: 'recertif', weight: 4}
       - {pattern: 'periodic(al)?(ly)? review', weight: 3}
+      # "reviews all user access", "access rights are reviewed"; not access keys.
+      - {pattern: '\breview.{0,30}\b((user|logical|privileged|system) access\b(?! keys?)|access rights|entitlements|permissions)|\b((user|logical|privileged|system) access\b(?! keys?)|access rights|entitlements|permissions).{0,60}\breview', weight: 5}
     default_expectation:
       expected_result: Not tested
       rationale: >-
@@ -157,6 +171,7 @@ areas:
     keywords:
       - {pattern: '(de-?)?provisioning', weight: 5}
       - {pattern: 'joiner|leaver|mover|terminat|offboard|onboard', weight: 4}
+      - {pattern: '\b(users?|employees?|staff|contractors?|person)\b.{0,30}\b(leaves?|joins?|(changes?|moves?) (role|job|team|department))', weight: 4}
       - {pattern: 'revo(ke|cation)', weight: 2}
     default_expectation:
       expected_result: Not tested

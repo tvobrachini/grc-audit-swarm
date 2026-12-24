@@ -6,7 +6,8 @@ advance. Each finding is mapped to an area deterministically:
 1. **Text.** Its RACM control's description is matched against every area's
    keyword patterns (case-insensitive); each pattern that matches adds its
    weight once. The test-of-design steps are added only when the description
-   reaches ``MIN_SCORE`` in no area. If the control ID is not in the RACM, the
+   reaches ``MIN_SCORE`` in no area and the steps name one (``REVIEW_SCORE``):
+   they mention many things in passing. If the control ID is not in the RACM, the
    finding's own test_conclusion is used instead.
 2. **One area.** If the text names one area (``REVIEW_SCORE`` or more), the
    finding is scored there, whatever evidence it cites.
@@ -83,8 +84,10 @@ def map_finding(
         text, text_source = control["description"], "racm_control"
         hits = _keyword_hits(text, key)
         if max(score for score, _ in hits.values()) < MIN_SCORE:
-            text = f"{text} {control['tod']}"
-            hits = _keyword_hits(text, key)
+            with_steps = f"{text} {control['tod']}"
+            step_hits = _keyword_hits(with_steps, key)
+            if max(score for score, _ in step_hits.values()) >= REVIEW_SCORE:
+                text, hits = with_steps, step_hits
     else:
         text = str(finding.get("test_conclusion", ""))
         text_source = "finding_test_conclusion (control not in RACM)"
