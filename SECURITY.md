@@ -20,6 +20,6 @@ Out of scope: vulnerabilities in third-party dependencies that are already track
 
 ## Handling data safely
 
-- The tool collects read-only evidence from AWS accounts you configure. Use a dedicated role with the read-only policy in the README.
+- The tool collects read-only evidence from AWS accounts you configure. Use a dedicated role with the read-only policy in [docs/SECURITY-AND-DATA.md](docs/SECURITY-AND-DATA.md).
 - Never commit credentials, `.env` files or evidence files. `.env`, the session file (`data/audit_sessions.json`) and any `evidence_vault/` directory are git-ignored, and pre-commit runs detect-secrets.
 - Model output and uploaded scope documents are untrusted input. Review every artifact at the human gates before relying on it.

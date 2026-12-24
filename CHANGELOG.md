@@ -18,6 +18,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - A scope limitation form left open closes when the audit leaves Gate 3.
 - `ENFORCE_DISJOINT_QA_FAMILY=1` stops the phase when `QA_LLM_MODEL` is not set, instead of letting QA run on the drafting model.
 - Models served by Ollama are recorded under their own family; `ollama/qwen3` was recorded as `meta`. Two models of unknown family count as the same only if they are the same model.
+- Corrected statements in the architecture, case study, security and decision documents that no longer matched the code.
 
 ## v0.2.0 — 2026-11-21
 
