@@ -14,7 +14,25 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Anthropic requests allow 20000 tokens, thinking included, and the Gemini drafter and a separate QA model have 600 seconds to answer. A refusal stops the phase with a clear error.
 - A read timeout names the model and the limit, and an HTTP error shows the provider's own message without the API key or any URL.
 - Spaces and newlines around an API key are ignored. A key with other characters that a header cannot hold is refused without showing it, and any run of 8 or more key characters in a provider's message is redacted, also when encoded.
+- The path, query and login of a base URL can hold a secret, so they are redacted in a provider's message, and a base URL that cannot be read is not quoted. `httpx` no longer logs the full URL of each request.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
+
+**Evaluation**
+- `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.
+- The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason, and the console shows why a run stopped as soon as it ends.
+- The evaluation stops when the provider refuses a request (HTTP 401, 402 or 403, or that error code in an HTTP 200 reply), as for a bad key or no credit, and names the scenarios it did not run.
+- A crash is no longer counted as a QA rejection, also in the QA catch rate, and a rejection by a code check is told apart from one by the QA model.
+- A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass. So is a control matched to an area only by the evidence it cites.
+- The headline counts passes without supporting evidence, such as change management passed on a quote from the password policy, and the findings that match no scored area with how many of them were passed.
+- A phase that stops with an error ends its run, which is reported as incomplete with the reason. What the crew had finished before the error is kept in `run.json`.
+- Each evaluation run writes `racm.xlsx`, `working-papers.xlsx`, `report.md` and a one-page `scoring-sheet.xlsx` for scoring by hand. Files and the summary are written as soon as a run ends, so Ctrl-C keeps the finished runs. A failed write leaves the last good file and is reported in the headline.
+- `run.json` keeps the git commit, generation records, every crew attempt's outputs (rejected drafts included), linter results and call receipts. Receipts hold the model name the provider returned and say when token counts are estimates.
+- `evals/run.py` prints the models, their families and the host of a custom base URL before the first call, and refuses to start when `PROWLER_FINDINGS_PATH` is set. Token use is shown per model, and estimates are labelled.
+- Output tokens include thinking that a provider counts only in its total.
+- The fieldwork prompt and the evidence rejection now say that a quote needs at least 15 characters.
+
+**QA reviewer model**
+- A `QA_LLM_MODEL` without a known provider prefix is refused. `claude-...` without `anthropic/` was taken for an OpenAI model, so its API key was sent to api.openai.com.
 
 ## v0.2.0 — 2026-11-21
 

@@ -30,7 +30,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, NoReturn, TypeVar
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 from pydantic import BaseModel
@@ -49,6 +49,9 @@ from swarm.schema import (
 )
 
 logger = logging.getLogger(__name__)
+
+# httpx logs the full URL of every request at INFO. A base URL may hold a secret in its path.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -185,6 +188,8 @@ class LLMCallReceipt:
     cost_usd: float
     latency_ms: float
     timestamp: str
+    served_model: str = ""  # model name in the provider's reply, if it gave one
+    tokens_estimated: bool = False  # the provider left out a token count
 
 
 _PROVIDER_CONFIG: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -205,6 +210,8 @@ _PROVIDER_CONFIG: dict[str, tuple[str, tuple[str, ...]]] = {
     "ollama": ("http://localhost:11434/v1/chat/completions", ()),
     "groq": ("https://api.groq.com/openai/v1/chat/completions", ("GROQ_API_KEY",)),
 }
+
+KNOWN_PROVIDERS = tuple(_PROVIDER_CONFIG)
 
 
 def _resolve_provider_and_model(model_id: str) -> tuple[str, str]:
@@ -261,7 +268,9 @@ def _extract_json_text(content: Any) -> str:
 
 class LLMResponseError(RuntimeError):
     """No usable reply: an error body, cut-off reply or refusal with HTTP 200, a read timeout,
-    or an API key that cannot be sent."""
+    or an API key or base URL that cannot be used. ``code`` is the provider's error code."""
+
+    code: Any = None
 
 
 _MAX_PROVIDER_MESSAGE_LEN = 500
@@ -300,27 +309,47 @@ def _redact_key(text: str, api_key: str) -> str:
     return "".join(result) + text[end:]
 
 
-def _error_text(error: Any, api_key: str | None) -> str:
-    """The provider's message from an ``error`` value, without the API key or any URL."""
+# Parts of the providers' own paths: never secret, and common words in their messages.
+_PUBLIC_PATH_PART = re.compile(r"v\d(beta)?|api|openai|chat|completions|messages")
+
+
+def _redact_url_parts(text: str, url: str) -> str:
+    """Remove the user, password, path and query of ``url``, which may hold a secret."""
+    parsed = httpx.URL(url)
+    for part in re.split(rb"[/?&=:]", parsed.userinfo + b"/" + parsed.raw_path):
+        value = unquote(part.decode())
+        if value and not _PUBLIC_PATH_PART.fullmatch(value):
+            # A short part goes only where it follows a slash, not inside other words.
+            short = len(value) < _MIN_REDACTED_LEN
+            text = _redact_key(text, f"/{value}" if short else value)
+    return text
+
+
+def _error_text(error: Any, api_key: str | None, url: str) -> str:
+    """The provider's message from an ``error`` value, without the API key, any URL or
+    the path of the ``url`` that was called."""
     text = str(error.get("message") or error) if isinstance(error, dict) else str(error)
     # Redact before truncating, so a cut can never leave part of a key or URL.
     if api_key:
         text = _redact_key(text, api_key)
+    text = _redact_url_parts(text, url)
     text = re.sub(r"\b\w+://\S+", "[url]", text)
     if len(text) > _MAX_PROVIDER_MESSAGE_LEN:
         text = text[: _MAX_PROVIDER_MESSAGE_LEN - 3] + "..."
     return text
 
 
-def _raise_if_error(model_id: str, error: Any, api_key: str | None) -> None:
+def _raise_if_error(model_id: str, error: Any, api_key: str | None, url: str) -> None:
     if not error:
         return
-    raise LLMResponseError(
-        f"Provider returned an error for {model_id}: {_error_text(error, api_key)}"
+    exc = LLMResponseError(
+        f"Provider returned an error for {model_id}: {_error_text(error, api_key, url)}"
     )
+    exc.code = error.get("code") if isinstance(error, dict) else None
+    raise exc
 
 
-def _http_error_text(response: httpx.Response, api_key: str | None) -> str:
+def _http_error_text(response: httpx.Response, api_key: str | None, url: str) -> str:
     """The provider's reason for an HTTP error, from a JSON or any other body."""
     try:
         data = response.json()
@@ -330,7 +359,7 @@ def _http_error_text(response: httpx.Response, api_key: str | None) -> str:
         data = data[0]
     error = data.get("error") if isinstance(data, dict) else None
     return _error_text(
-        error or response.text.strip() or response.reason_phrase, api_key
+        error or response.text.strip() or response.reason_phrase, api_key, url
     )
 
 
@@ -377,8 +406,8 @@ class ZeroFrameworkLLMGateway:
         schema_hash = _sha256_text(schema_json)
 
         raw_json_str: str
-        in_tok = max(1, len(combined_prompt) // 4)
-        out_tok = 0
+        in_tok = out_tok = 0
+        served_model = ""
 
         if self._completion_fn is not None:
             result = self._completion_fn(
@@ -397,20 +426,20 @@ class ZeroFrameworkLLMGateway:
                 raw_json_str = str(result)
                 parsed = response_model.model_validate_json(raw_json_str)
         else:
-            raw_json_str, in_tok, out_tok = self._invoke_httpx(
+            raw_json_str, in_tok, out_tok, served_model = self._invoke_httpx(
                 spec=spec,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 schema_json=schema_json,
-                default_in_tok=in_tok,
                 api_key=api_key,
                 base_url=base_url,
                 timeout=timeout,
             )
             parsed = response_model.model_validate_json(raw_json_str)
 
-        if out_tok == 0:
-            out_tok = max(1, len(raw_json_str) // 4)
+        tokens_estimated = not (in_tok and out_tok)
+        in_tok = in_tok or max(1, len(combined_prompt) // 4)
+        out_tok = out_tok or max(1, len(raw_json_str) // 4)
 
         latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
         cost_usd = round(
@@ -436,6 +465,8 @@ class ZeroFrameworkLLMGateway:
             cost_usd=cost_usd,
             latency_ms=latency_ms,
             timestamp=datetime.datetime.now(datetime.UTC).isoformat(),
+            served_model=served_model,
+            tokens_estimated=tokens_estimated,
         )
         self.receipts.append(receipt)
         return parsed
@@ -447,11 +478,11 @@ class ZeroFrameworkLLMGateway:
         system_prompt: str,
         user_prompt: str,
         schema_json: str,
-        default_in_tok: int,
         api_key: str | None,
         base_url: str | None,
         timeout: float,
-    ) -> tuple[str, int, int]:
+    ) -> tuple[str, int, int, str]:
+        """(reply, input tokens, output tokens, served model); 0 or "" if not reported."""
         provider, model_name = _resolve_provider_and_model(spec.model_id)
         url = _resolve_endpoint_url(provider, base_url)
         resolved_key = _resolve_api_key(provider, api_key)
@@ -488,7 +519,7 @@ class ZeroFrameworkLLMGateway:
                 api_key=resolved_key,
             )
             data = resp.json()
-            _raise_if_error(spec.model_id, data.get("error"), resolved_key)
+            _raise_if_error(spec.model_id, data.get("error"), resolved_key, url)
             blocks = data.get("content") or []
             stop_reason = data.get("stop_reason")
             if stop_reason == "max_tokens":
@@ -509,15 +540,11 @@ class ZeroFrameworkLLMGateway:
             raw_content: Any = "\n".join(text_parts) if text_parts else blocks
             raw_json_str = _extract_json_text(raw_content)
             usage = data.get("usage") or {}
-            in_tok = int(
-                usage.get("input_tokens")
-                or usage.get("prompt_tokens")
-                or default_in_tok
-            )
+            in_tok = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
             out_tok = int(
                 usage.get("output_tokens") or usage.get("completion_tokens") or 0
             )
-            return raw_json_str, in_tok, out_tok
+            return raw_json_str, in_tok, out_tok, str(data.get("model") or "")
 
         headers = {"content-type": "application/json"}
         if resolved_key:
@@ -544,22 +571,24 @@ class ZeroFrameworkLLMGateway:
             api_key=resolved_key,
         )
         data = resp.json()
-        _raise_if_error(spec.model_id, data.get("error"), resolved_key)
+        _raise_if_error(spec.model_id, data.get("error"), resolved_key, url)
         choices = data.get("choices") or []
         if choices:
             finish_reason = choices[0].get("finish_reason")
             error = choices[0].get("error")
             if finish_reason == "error":
                 error = error or "no details given"
-            _raise_if_error(spec.model_id, error, resolved_key)
+            _raise_if_error(spec.model_id, error, resolved_key, url)
             if finish_reason == "length":
                 _raise_cut_off(spec.model_id, payload.get("max_tokens"))
         message = choices[0].get("message", {}) if choices else {}
         raw_json_str = _extract_json_text(message.get("content", ""))
         usage = data.get("usage") or {}
-        in_tok = int(usage.get("prompt_tokens") or default_in_tok)
+        in_tok = int(usage.get("prompt_tokens") or 0)
         out_tok = int(usage.get("completion_tokens") or 0)
-        return raw_json_str, in_tok, out_tok
+        if in_tok:  # some providers count thinking in the total only
+            out_tok = max(out_tok, int(usage.get("total_tokens") or 0) - in_tok)
+        return raw_json_str, in_tok, out_tok, str(data.get("model") or "")
 
 
 # 529 is Anthropic's "overloaded" status.
@@ -596,7 +625,13 @@ def _post_with_retry(
     Read timeouts and errors while reading the response are not retried: the provider may
     already have run, and billed, the call.
     """
-    host = httpx.URL(url).host
+    try:
+        host = httpx.URL(url).host
+    except httpx.InvalidURL:
+        # "from None": the original message quotes the part of the URL it cannot read.
+        raise LLMResponseError(
+            f"The base URL for {model_id} is not a valid URL."
+        ) from None
     for attempt in range(1, max_attempts + 1):
         try:
             resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
@@ -605,7 +640,7 @@ def _post_with_retry(
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             if status not in _RETRYABLE_STATUS_CODES or attempt == max_attempts:
-                reason = _http_error_text(exc.response, api_key)
+                reason = _http_error_text(exc.response, api_key, url)
                 # "from None": the original message holds the URL.
                 raise httpx.HTTPStatusError(
                     f"HTTP {status} from {model_id}: {reason}",
@@ -621,7 +656,6 @@ def _post_with_retry(
                 max_attempts,
                 delay,
             )
-            time.sleep(delay)
         except httpx.ReadTimeout as exc:
             raise LLMResponseError(
                 f"{model_id} sent no data for {timeout:g} seconds. The call was not "
@@ -639,7 +673,9 @@ def _post_with_retry(
                 max_attempts,
                 delay,
             )
-            time.sleep(delay)
+        # Not inside the except blocks: there, Ctrl-C would also print httpx's original
+        # error, whose message holds the full URL.
+        time.sleep(delay)
     raise RuntimeError("Unreachable retry loop exit")
 
 

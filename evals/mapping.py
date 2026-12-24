@@ -14,6 +14,13 @@ advance. Each finding is mapped to an area deterministically:
    ``ambiguous``. Below the threshold the finding is *unmatched*.
 4. A matched area that the scenario's key does not list, and that has no
    default expectation, is reported as unmatched (``area_not_in_key``).
+5. A control can cover several areas, but a finding is scored under one. Every
+   other area the control's text names (keyword score of ``REVIEW_SCORE`` or
+   more, or a tie for the top score) and the key scores is listed in
+   ``other_areas``, and the report asks for a check by hand.
+6. ``evidence_only`` marks a match that the control's text alone does not
+   make: only the evidence it cites decided the area. A control on another
+   subject can cite that evidence, so the report lists these too.
 
 Unmatched findings are reported in the results, never silently dropped. The
 full mapping record (text used, per-area score and hits) is saved with every
@@ -29,6 +36,8 @@ from evals.answer_key import AnswerKey, Scenario
 
 EVIDENCE_BONUS = 3.0
 MIN_SCORE = 2.0
+# One specific keyword; single generic words ("monitor", "deploy") weigh less.
+REVIEW_SCORE = 3.0
 
 
 def racm_controls(racm: Any) -> dict[str, dict[str, Any]]:
@@ -74,6 +83,7 @@ def map_finding(
         cited_source = vault[vault_id].get("source")
 
     scores: dict[str, dict[str, Any]] = {}
+    named: list[str] = []
     for name, area in key.areas.items():
         hits = [k.pattern for k in area.keywords if re.search(k.pattern, lowered)]
         score = sum(k.weight for k in area.keywords if k.pattern in hits)
@@ -82,6 +92,8 @@ def map_finding(
             score += EVIDENCE_BONUS
         if score > 0:
             scores[name] = {"score": score, "hits": hits, "evidence_match": evidence}
+        if score - EVIDENCE_BONUS * evidence >= REVIEW_SCORE:
+            named.append(name)
 
     record: dict[str, Any] = {
         "control_id": control_id,
@@ -91,6 +103,8 @@ def map_finding(
         "scores": scores,
         "area": None,
         "ambiguous": False,
+        "evidence_only": False,
+        "other_areas": [],
         "unmatched_reason": None,
     }
     if not scores:
@@ -105,9 +119,19 @@ def map_finding(
     record["ambiguous"] = len(best) > 1
     if len(best) > 1:
         record["tied_areas"] = best
+    record["other_areas"] = [
+        name
+        for name in key.areas
+        if name != area
+        and (name in named or name in best)
+        and key.expectation(scenario, name) is not None
+    ]
     if key.expectation(scenario, area) is None:
         record["unmatched_reason"] = f"area_not_in_key ({area})"
         record["candidate_area"] = area
         return record
     record["area"] = area
+    match = scores[area]
+    from_text = match["score"] - EVIDENCE_BONUS * match["evidence_match"]
+    record["evidence_only"] = from_text < MIN_SCORE
     return record

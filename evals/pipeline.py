@@ -27,9 +27,12 @@ import logging
 import os
 import re
 from collections.abc import Callable, Iterator
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol
+
+import httpx
 
 import evals  # noqa: F401  (puts src/ on sys.path)
 from evals import mapping as mapping_mod
@@ -40,6 +43,7 @@ from swarm.audit_flow import AuditFlow
 from swarm.crews.result_adapter import CrewResultAdapter
 from swarm.demo import scale_from_guidance
 from swarm.evidence import EvidenceAssuranceProtocol
+from swarm.linters import LintReport, LintViolation
 from swarm.schema import (
     Control,
     ControlTestStep,
@@ -104,6 +108,7 @@ class CrewSource(Protocol):
     """Builds the crew (or stand-in) for a phase."""
 
     label: str
+    kickoffs: list[dict[str, Any]]
 
     def build(self, phase: int, flow: AuditFlow) -> Any: ...
 
@@ -111,8 +116,38 @@ class CrewSource(Protocol):
 # ── Crew wrappers ────────────────────────────────────────────────────────────
 
 
+def model_calls(crew: Any) -> list[dict[str, Any]]:
+    """The crew's call receipts, without ``cost_usd`` (placeholder prices)."""
+    receipts = getattr(getattr(crew, "gateway", None), "receipts", [])
+    return [
+        {k: v for k, v in asdict(r).items() if k not in ("cost_usd", "phase")}
+        for r in receipts
+    ]
+
+
+def error_entry(exc: BaseException) -> dict[str, Any]:
+    """How an error is recorded. ``refused`` is the HTTP status when the provider
+    refused the request, as it does for a bad key or no credit: later calls would
+    most likely fail as well. Some send it as an error code in an HTTP 200 reply."""
+    entry: dict[str, Any] = {"error": f"{type(exc).__name__}: {exc}"}
+    status = getattr(exc, "code", None)
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+    if str(status) in ("401", "402", "403"):
+        entry["refused"] = int(str(status))
+    return entry
+
+
+def _outputs(tasks_output: list[Any]) -> dict[str, Any]:
+    return {
+        t.name: _dump(getattr(t, "pydantic", None)) or getattr(t, "raw", None)
+        for t in tasks_output
+    }
+
+
 class RecordingCrew:
-    """Wraps a crew; records each kickoff's QA verdict and token usage."""
+    """Wraps a crew; records each kickoff's outputs, model calls, QA verdict or
+    crash. A draft that was rejected, or whose crew crashed, is only kept here."""
 
     def __init__(self, crew: Any, phase: int, log: list[dict[str, Any]]):
         self._crew = crew
@@ -122,17 +157,21 @@ class RecordingCrew:
     def kickoff(self, inputs: dict[str, Any]) -> Any:
         entry: dict[str, Any] = {"phase": self._phase}
         self._log.append(entry)
-        result = self._crew.kickoff(inputs=inputs)
-        usage = getattr(result, "token_usage", None)
-        if usage is not None:
-            dump = getattr(usage, "model_dump", None)
-            entry["token_usage"] = dump() if callable(dump) else dict(vars(usage))
+        try:
+            result = self._crew.kickoff(inputs=inputs)
+        except BaseException as exc:  # Ctrl-C too: that call may be billed
+            entry.update(error_entry(exc))
+            entry["outputs"] = _outputs(getattr(self._crew, "tasks_output", []))
+            raise
+        finally:
+            entry["calls"] = model_calls(self._crew)
+        entry["outputs"] = _outputs(result.tasks_output)
         try:
             qa = CrewResultAdapter(result).get(QA_TASK[self._phase]).pydantic
             entry["qa_approved"] = getattr(qa, "approved", None)
             entry["qa_reason"] = getattr(qa, "rejection_reason", None)
-        except Exception as exc:  # recorded, the flow handles it fail-closed
-            entry["qa_error"] = str(exc)
+        except Exception as exc:  # recorded; the flow stops on it as an error
+            entry["error"] = f"{type(exc).__name__}: {exc}"
         return result
 
 
@@ -299,7 +338,6 @@ class ReplayCrew:
                 *self._outputs(inputs),
                 SimpleNamespace(name=QA_TASK[self.phase], pydantic=qa),
             ],
-            token_usage=None,
         )
 
 
@@ -320,7 +358,11 @@ class ReplayCrews:
 
 
 class EvalAuditFlow(AuditFlow):
-    """AuditFlow whose crews come from a CrewSource."""
+    """AuditFlow whose crews come from a CrewSource.
+
+    It also notes, per crew attempt, what the flow's own code checks said:
+    the flow merges their text with the QA model's reason.
+    """
 
     def __init__(self, crews: CrewSource) -> None:
         super().__init__()
@@ -328,6 +370,35 @@ class EvalAuditFlow(AuditFlow):
 
     def _build_crew(self, phase: int, event_callback: Any = None) -> Any:
         return self._crews.build(phase, self)
+
+    def _note_check(self, phase: int, check: str, reason: str | None) -> None:
+        # setdefault: overrides and gate approvals run the same checks again.
+        log = self._crews.kickoffs
+        if log and log[-1]["phase"] == phase:
+            log[-1].setdefault("code_checks", {}).setdefault(check, reason or None)
+
+    def _evidence_rejection(self, phase: int, artifact: Any) -> str | None:
+        reason = super()._evidence_rejection(phase, artifact)
+        self._note_check(phase, "evidence", reason)
+        return reason
+
+    def _completeness_violations(
+        self, phase: int, artifact: Any, *, approved: bool = False
+    ) -> list[LintViolation]:
+        found = super()._completeness_violations(phase, artifact, approved=approved)
+        self._note_check(phase, "completeness", LintReport(found).to_feedback())
+        return found
+
+    def lint_phase_artifact(self, phase: int, artifact: Any = None) -> Any:
+        report = super().lint_phase_artifact(phase, artifact)
+        strict = os.environ.get("AUDIT_STRICT_LINTER", "").strip() == "1"
+        self._note_check(phase, "linter", report.to_feedback() if strict else None)
+        if self._crews.kickoffs:
+            self._crews.kickoffs[-1]["linter"] = {
+                "ran": report.ran,
+                "violations": [asdict(v) for v in report.violations],
+            }
+        return report
 
 
 # ── Environment ──────────────────────────────────────────────────────────────
@@ -368,6 +439,10 @@ def read_vault(vault_dir: Path) -> dict[str, dict[str, Any]]:
 
 def _dump(model: Any) -> dict[str, Any] | None:
     return None if model is None else model.model_dump(mode="json")
+
+
+def _dumps(models: list[Any]) -> list[dict[str, Any]]:
+    return [m.model_dump(mode="json") for m in models]
 
 
 def _decision_body(flow: AuditFlow, missing: Any) -> dict[str, Any]:
@@ -425,13 +500,15 @@ def record_required_decisions(
     return recorded, problems
 
 
-def _drive(flow: AuditFlow, on_qa_reject: str) -> dict[str, Any]:
+def _drive(
+    flow: EvalAuditFlow, on_qa_reject: str, events: list[dict[str, Any]]
+) -> dict[str, Any]:
     """Phase 1 -> Gate 1 -> Phase 2 -> Gate 2 -> Phase 3 -> Gate 3.
 
     The audit requires reviewer decisions, as one created through the API
-    does; the automated reviewer records the minimum each gate needs.
+    does; the automated reviewer records the minimum each gate needs. What
+    happens is added to ``events``, which the caller keeps if this raises.
     """
-    events: list[dict[str, Any]] = []
     decisions: dict[str, int] = {}
     flow.record_preparer(PREPARER, require_review_decisions=True)
     flow.begin_phase_1()
@@ -522,15 +599,16 @@ def run_scenario(
         flow.state.theme = scenario.theme
         flow.state.business_context = scenario.business_context
         flow.state.frameworks = list(scenario.frameworks)
+        events: list[dict[str, Any]] = []
         try:
-            record["pipeline"] = _drive(flow, on_qa_reject)
+            record["pipeline"] = _drive(flow, on_qa_reject, events)
         except Exception as exc:  # recorded; the run is scored as far as it got
             logger.exception("Pipeline failed for %s run %d", scenario.id, run_index)
             record["pipeline"] = {
                 "final_status": flow.state.status,
                 "completed": False,
                 "stopped_at": flow.state.status,
-                "events": [],
+                "events": events,
                 "harness_error": f"{type(exc).__name__}: {exc}",
             }
         state = flow.state
@@ -538,9 +616,8 @@ def run_scenario(
         record["working_papers"] = _dump(state.working_papers)
         record["final_report"] = _dump(state.final_report)
         record["approval_trail"] = list(state.approval_trail)
-        record["review_decisions"] = [
-            d.model_dump(mode="json") for d in state.review_decisions
-        ]
+        record["review_decisions"] = _dumps(state.review_decisions)
+        record["generation_runs"] = _dumps(state.generation_runs)
         record["kickoffs"] = list(getattr(crews, "kickoffs", []))
         record["citations"] = [
             citation(f) for f in (record["working_papers"] or {}).get("findings", [])
@@ -585,7 +662,11 @@ def score_record(
         record.get("final_report"), scores, key, scenario
     )
     counts = metrics.run_counts(scores, deficiencies, key, scenario)
-    usage = _sum_usage(record.get("kickoffs") or [])
+    rejections = _rejections(record)
+    for r in rejections:
+        counts["rejections"] += 1
+        counts["rejections_overridden"] += int(r["overridden"])
+        counts["qa_model_overridden"] += int(r["overridden"] and "QA model" in r["by"])
     return {
         "mapping": mappings,
         "finding_scores": scores,
@@ -594,17 +675,79 @@ def score_record(
         "metrics": metrics.rates(counts),
         "area_outcomes": {a: metrics.area_outcome(scores, a) for a in scenario.areas},
         "qa_in_pipeline": _qa_in_pipeline(record.get("kickoffs") or []),
-        "token_usage": usage,
+        "rejections": rejections,
+        "token_usage": sum_usage(record.get("kickoffs") or [])["total"],
     }
 
 
-def _sum_usage(kickoffs: list[dict[str, Any]]) -> dict[str, int] | None:
-    total: dict[str, int] = {}
-    for k in kickoffs:
-        for name, value in (k.get("token_usage") or {}).items():
-            if isinstance(value, int):
-                total[name] = total.get(name, 0) + value
-    return total or None
+def sum_usage(kickoffs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Tokens of every call that got a usable reply, in all and per model.
+
+    Covers the calls a crashed phase made before it crashed. The call that
+    crashed left no receipt, so ``crashed`` counts those separately.
+    """
+    by_model: dict[str, dict[str, Any]] = {}
+    for call in (c for k in kickoffs for c in k.get("calls") or []):
+        m = by_model.setdefault(
+            call["model_id"],
+            {
+                "served_as": [],
+                "calls": 0,
+                "estimated_calls": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+            },
+        )
+        if call["served_model"] and call["served_model"] not in m["served_as"]:
+            m["served_as"].append(call["served_model"])
+        m["calls"] += 1
+        m["estimated_calls"] += int(call["tokens_estimated"])
+        m["prompt_tokens"] += call["input_tokens"]
+        m["completion_tokens"] += call["output_tokens"]
+    names = ("calls", "estimated_calls", "prompt_tokens", "completion_tokens")
+    return {
+        "total": {n: sum(m[n] for m in by_model.values()) for n in names},
+        "by_model": by_model,
+        "crashed": sum(1 for k in kickoffs if k.get("error")),
+    }
+
+
+def _rejections(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every rejected crew attempt: by whom, why, and whether it was overridden.
+
+    A crashed attempt is an error, not a rejection.
+    """
+    events = (record.get("pipeline") or {}).get("events") or []
+    overridden = {e["phase"] for e in events if e["event"] == "qa_overridden"}
+    attempts: dict[int, int] = {}
+    last: dict[int, dict[str, Any]] = {}
+    out: list[dict[str, Any]] = []
+    for k in record.get("kickoffs") or []:
+        phase = k["phase"]
+        attempts[phase] = attempts.get(phase, 0) + 1
+        if k.get("error"):
+            continue
+        by: list[str] = []
+        reasons: list[str] = []
+        if k.get("qa_approved") is not True:
+            by.append("QA model")
+            reasons.append(k.get("qa_reason") or "(no reason given)")
+        code = [r for r in (k.get("code_checks") or {}).values() if r]
+        if code:
+            by.append("code check")
+            reasons += code
+        if by:
+            last[phase] = {
+                "phase": phase,
+                "attempt": attempts[phase],
+                "by": by,
+                "reason": " ".join(reasons),
+                "overridden": False,
+            }
+            out.append(last[phase])
+    for phase in overridden & set(last):
+        last[phase]["overridden"] = True
+    return out
 
 
 def _qa_in_pipeline(kickoffs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -613,5 +756,7 @@ def _qa_in_pipeline(kickoffs: list[dict[str, Any]]) -> dict[str, Any]:
     for k in kickoffs:
         p = out.setdefault(str(k["phase"]), {"attempts": 0, "qa_rejections": 0})
         p["attempts"] += 1
-        p["qa_rejections"] += int(k.get("qa_approved") is not True)
+        p["qa_rejections"] += int(
+            not k.get("error") and k.get("qa_approved") is not True
+        )
     return out

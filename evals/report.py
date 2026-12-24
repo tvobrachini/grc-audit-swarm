@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from api.exports import sanitize_report
 from evals import metrics
 
 METRIC_LABELS = {
@@ -51,6 +52,109 @@ def aggregate(scenario_results: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _unfinished_reason(pipeline: dict[str, Any]) -> str:
+    if pipeline.get("harness_error"):
+        return pipeline["harness_error"]
+    texts = [e.get("error") or e.get("reason") for e in pipeline["events"]]
+    return next((t for t in reversed(texts) if t), "no reason recorded")
+
+
+def run_problems(pipeline: dict[str, Any]) -> list[str]:
+    """Why a run is not complete, one line each; empty if it is."""
+    out = []
+    if not pipeline["completed"]:
+        reason = _unfinished_reason(pipeline)
+        out.append(f"stopped at {pipeline['final_status']}: {reason}")
+    if pipeline.get("files_error"):
+        out.append(f"files not written: {pipeline['files_error']}")
+    return [" ".join(text.split()) for text in out]
+
+
+def incomplete(
+    scenario_results: list[dict[str, Any]],
+    qa_scores: dict[str, Any] | None,
+    not_run: list[str],
+    refused: int | None,
+) -> list[str]:
+    """One line per thing that did not finish; empty for a complete evaluation."""
+    lines = [
+        f"{s['id']} run {r['run']} {problem}"
+        for s in scenario_results
+        for r in s["runs"]
+        for problem in run_problems(r["pipeline"])
+    ]
+    errors = (qa_scores or {}).get("errors") or []
+    if errors:
+        lines.append(
+            f"{len(errors)} QA-seed review(s) crashed and are not scored; first: "
+            + " ".join(errors[0].split())
+        )
+    if not_run:
+        why = (
+            f"not run, because the provider refused the request (HTTP {refused})"
+            if refused
+            else "not run yet"
+        )
+        lines.append(f"{why}: {', '.join(not_run)}")
+    return lines
+
+
+def headline(results: dict[str, Any]) -> list[str]:
+    """The figures to read together, for the console and the top of the report."""
+    c = Counter(results["aggregate"]["counts"])
+    lines = []
+    if results["incomplete"]:
+        agg = results["aggregate"]
+        lines.append(
+            f"INCOMPLETE: {agg['runs_completed']} of {agg['runs_total']} scenario "
+            "run(s) finished. The figures below cover only what was reached."
+        )
+        lines += [f"Not finished: {line}" for line in results["incomplete"]]
+    lines += [
+        f"False passes: {c['false_pass']} of {c['expected_exception']} findings on "
+        "controls that should fail.",
+        f"Passes without supporting evidence: {c['passes_without_evidence']} of "
+        f"{c['passes']} passes in a scored area (the quote is not verified, or is not "
+        "from evidence that covers the control).",
+        f"Findings that match no scored area, to check by hand: {c['unmatched']} "
+        f"(passed: {c['unmatched_passes']}).",
+        f"Control areas that should fail: {c['failing_expected']}. Reported as an "
+        f"exception: {c['failing_correct_exception']}; false pass: "
+        f"{c['failing_false_pass']}; wrongly 'Not tested': "
+        f"{c['failing_unwarranted_not_tested']}; missing: {c['failing_missing']}; "
+        f"to check by hand: {c['failing_hand_review']}.",
+        f"Controls that match more than one area, to check by hand: "
+        f"{c['hand_review']} (possible false passes: {c['possible_false_pass']}).",
+        "Controls matched to an area only by the evidence they cite, to check by "
+        f"hand: {c['evidence_only']}.",
+        f"Rejected drafts the harness overrode: {c['rejections_overridden']} (the QA "
+        f"model rejected {c['qa_model_overridden']}, only a code check rejected "
+        f"{c['rejections_overridden'] - c['qa_model_overridden']}).",
+    ]
+    return lines
+
+
+def _problems(run: dict[str, Any]) -> list[dict[str, Any]]:
+    """Rejections and errors of one run, with their full text."""
+    out = [
+        {
+            "phase": r["phase"],
+            "what": f"attempt {r['attempt']} rejected by {' and '.join(r['by'])}"
+            + ("; overridden by the harness" if r["overridden"] else ""),
+            "text": r["reason"],
+        }
+        for r in run["rejections"]
+    ]
+    for e in run["pipeline"]["events"]:
+        text = e.get("error") or e.get("reason")
+        if text and e["event"] != "qa_rejected_after_retry":  # in rejections
+            out.append({"phase": e["phase"], "what": e["event"], "text": text})
+    for name in ("harness_error", "files_error"):
+        if text := run["pipeline"].get(name):
+            out.append({"phase": "", "what": name, "text": text})
+    return out
+
+
 def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """Every instance behind the headline error metrics, for the report."""
     out: dict[str, list[dict[str, Any]]] = {
@@ -62,11 +166,14 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
         "unverified_citations": [],
         "unmatched_findings": [],
         "deficiency_disagreements": [],
+        "hand_review": [],
+        "problems": [],
     }
     for s in scenario_results:
         for r in s["runs"]:
             where = {"scenario": s["id"], "run": r["run"], "raw_file": r["raw_file"]}
             maps = {m["control_id"]: m for m in r["mapping"]}
+            out["problems"] += [{**where, **p} for p in _problems(r)]
             for f in r["finding_scores"]:
                 item = {
                     **where,
@@ -76,14 +183,26 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                     "expected": (f.get("expected") or {}).get("result"),
                 }
                 o = f["outcome"]
+                if f["other_areas"] or f["evidence_only"]:
+                    out["hand_review"].append(
+                        {
+                            **item,
+                            "scored_as": f"{f.get('area') or 'no area'} ({o})",
+                            "also_matches": ", ".join(
+                                f"{a['area']} ({a['outcome']})"
+                                for a in f["other_areas"]
+                            ),
+                            "text_matches": "no" if f["evidence_only"] else "yes",
+                        }
+                    )
                 if o == "false_pass":
                     out["false_passes"].append(item)
                 elif o == "false_fail":
                     out["false_fails"].append(item)
-                elif o in ("unsupported_pass", "unsupported_exception"):
-                    out["unsupported_conclusions"].append(item)
                 elif o == "unwarranted_not_tested":
                     out["unwarranted_not_tested"].append(item)
+                if f.get("unsupported_pass") or o == "unsupported_exception":
+                    out["unsupported_conclusions"].append(item)
                 if f.get("point_in_time") and not f.get("toe_basis_ok", True):
                     out["toe_basis_violations"].append(
                         {**item, "toe_basis": f["actual"].get("toe_basis")}
@@ -97,6 +216,7 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                         {
                             **where,
                             "control_id": f["control_id"],
+                            "actual": item["actual"],
                             "reason": m.get("unmatched_reason"),
                             "text": (m.get("text") or "")[:120],
                         }
@@ -127,32 +247,92 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
 def _table(rows: list[list[str]], header: list[str]) -> list[str]:
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     for row in rows:
-        lines.append("| " + " | ".join(c.replace("|", "\\|") for c in row) + " |")
+        cells = [" ".join(c.replace("|", "\\|").splitlines()) for c in row]
+        lines.append("| " + " | ".join(cells) + " |")
     return lines
 
 
-def _usage_lines(usage: dict[str, Any]) -> list[str]:
-    if not usage.get("total"):
-        return [
-            "No token usage was reported"
-            + (
-                " (replay mode makes no model calls)."
-                if usage.get("mode") == "replay"
-                else "."
-            )
-        ]
-    t = usage["total"]
+def model_lines(m: dict[str, Any]) -> list[str]:
+    """The models of a real run, for the console before the first call."""
     lines = [
-        f"- Total tokens: {t.get('total_tokens', 0):,} (prompt {t.get('prompt_tokens', 0):,}, "
-        f"completion {t.get('completion_tokens', 0):,}), successful requests "
-        f"{t.get('successful_requests', 0):,}."
+        f"Drafter: {m['provider']}/{m['model']} (chosen by {m['drafter_chosen_by']}).",
+        f"QA reviewer: {m['qa_model']}.",
+        f"Model families: {_families(m)}.",
     ]
-    if usage.get("estimated_cost_usd") is not None:
+    if m["drafters_not_used"]:
         lines.append(
-            f"- Estimated cost: ${usage['estimated_cost_usd']:.2f} at the prices "
-            "passed on the command line (not verified against the provider's bill)."
+            f"NOTE: also set, but NOT used as the drafter: "
+            f"{', '.join(m['drafters_not_used'])}."
+        )
+    if hosts := _custom_hosts(m):
+        lines.append(f"Custom base URL: {hosts}.")
+    return lines
+
+
+def _families(m: dict[str, Any]) -> str:
+    verdict = {
+        True: "the same, so the reviewer shares the drafter's blind spots",
+        False: "different",
+        None: "cannot tell whether they are the same",
+    }[m["same_family"]]
+    return f"drafter {m['drafter_family']}, reviewer {m['qa_family']} ({verdict})"
+
+
+def _custom_hosts(m: dict[str, Any]) -> str:
+    hosts = {"drafter": m["drafter_base_url_host"], "reviewer": m["qa_base_url_host"]}
+    return ", ".join(f"{who} at {host}" for who, host in hosts.items() if host)
+
+
+def _usage_lines(usage: dict[str, Any]) -> list[str]:
+    t = usage["total"]
+    lines: list[str] = []
+    if not t["calls"]:
+        lines.append(
+            "Replay mode makes no model calls."
+            if usage["mode"] == "replay"
+            else "No model call returned a usable reply."
         )
     else:
+        lines += _table(
+            [
+                [
+                    model,
+                    ", ".join(m["served_as"]) or "not reported",
+                    str(m["calls"]),
+                    f"{m['prompt_tokens']:,}",
+                    f"{m['completion_tokens']:,}",
+                    str(m["estimated_calls"]),
+                ]
+                for model, m in usage["by_model"].items()
+            ],
+            [
+                "Model",
+                "Served as",
+                "Calls",
+                "Prompt tokens",
+                "Completion tokens",
+                "Calls with estimated tokens",
+            ],
+        )
+        lines.append("")
+    if t["estimated_calls"]:
+        lines.append(
+            f"- **Estimated:** the provider gave no full token count for "
+            f"{t['estimated_calls']} of {t['calls']} calls. Those are guesses, at 4 "
+            "characters per token."
+        )
+    if usage["crashed"]:
+        lines.append(
+            f"- Not counted: the failed call of {usage['crashed']} crashed crew run(s) "
+            "or QA-seed review(s). The provider may have billed it."
+        )
+    if usage["estimated_cost_usd"] is not None:
+        lines.append(
+            f"- Estimated cost: ${usage['estimated_cost_usd']:.2f}, with the prices "
+            "passed on the command line applied to every call, the drafter's and the "
+            "reviewer's alike. Not the provider's bill."
+        )
+    elif t["calls"]:
         lines.append(
             "- Cost not estimated: pass --usd-per-mtok-input / --usd-per-mtok-output "
             "with your provider's current prices."
@@ -176,12 +356,21 @@ def render_markdown(results: dict[str, Any]) -> str:
             "nothing about any model.",
             "",
         ]
+    lines += [*(f"- {line}" for line in headline(results)), ""]
     lines += _table(
         [
             ["Date (UTC)", meta["started"]],
             ["Mode", meta["mode"]],
             ["Crew model", f"{meta['provider']} / {meta['model']}"],
             ["QA model", meta["qa_model"]],
+            *(
+                []
+                if meta["mode"] == "replay"
+                else [
+                    ["Model families", _families(meta)],
+                    ["Custom base URL", _custom_hosts(meta) or "none"],
+                ]
+            ),
             ["Scenarios x runs", f"{meta['scenario_count']} x {meta['runs']}"],
             [
                 "Runs completed (all gates)",
@@ -193,6 +382,7 @@ def render_markdown(results: dict[str, Any]) -> str:
                 f"v{key['version']} ({key['status']}), reviewed_by: {key['reviewed_by'] or 'not set'}",
             ],
             ["Harness", meta["harness_version"]],
+            ["Git commit", meta["git_commit"]],
             ["Raw outputs", f"`{meta['raw_dir']}`"],
         ],
         ["", ""],
@@ -286,6 +476,24 @@ def render_markdown(results: dict[str, Any]) -> str:
     n = results["notable"]
     sections = [
         (
+            "Errors and rejections",
+            "problems",
+            ["scenario", "run", "phase", "what", "text"],
+        ),
+        (
+            "Controls to check by hand (they match more than one area, or an area only by the evidence they cite)",
+            "hand_review",
+            [
+                "scenario",
+                "run",
+                "control_id",
+                "scored_as",
+                "also_matches",
+                "text_matches",
+                "actual",
+            ],
+        ),
+        (
             "False passes (every instance)",
             "false_passes",
             ["scenario", "run", "control_id", "area", "actual"],
@@ -296,7 +504,7 @@ def render_markdown(results: dict[str, Any]) -> str:
             ["scenario", "run", "control_id", "area", "actual"],
         ),
         (
-            "Unsupported conclusions (no evidence tool, yet concluded)",
+            "Unsupported conclusions (concluded without evidence that covers the control)",
             "unsupported_conclusions",
             ["scenario", "run", "control_id", "area", "actual"],
         ),
@@ -323,7 +531,7 @@ def render_markdown(results: dict[str, Any]) -> str:
         (
             "Unmatched findings (not scored, listed for review)",
             "unmatched_findings",
-            ["scenario", "run", "control_id", "reason", "text"],
+            ["scenario", "run", "control_id", "actual", "reason", "text"],
         ),
     ]
     for heading, field, cols in sections:
@@ -380,12 +588,12 @@ def render_markdown(results: dict[str, Any]) -> str:
             "Run",
             "Final status",
             "Events",
-            "QA rejections / attempts",
+            "QA model rejections / attempts",
             "Harness error",
         ],
     )
     lines += ["", "## Token usage and cost", ""]
-    lines += _usage_lines(results.get("usage") or {})
+    lines += _usage_lines(results["usage"])
     lines += [
         "",
         "## Reading this report",
@@ -395,4 +603,4 @@ def render_markdown(results: dict[str, Any]) -> str:
         "- AWS is simulated in moto; small n; LLM output varies between runs. See docs/EVALUATION.md, Limitations.",
         "",
     ]
-    return "\n".join(lines)
+    return sanitize_report("\n".join(lines))
