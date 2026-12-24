@@ -23,12 +23,13 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, TypeVar
+from typing import Any, NoReturn, TypeVar
 
 import httpx
 from pydantic import BaseModel
@@ -255,6 +256,33 @@ def _extract_json_text(content: Any) -> str:
     return text
 
 
+class LLMResponseError(RuntimeError):
+    """The provider answered HTTP 200 without a usable reply (error body or cut-off reply)."""
+
+
+def _raise_for_error_body(
+    model_id: str, data: dict[str, Any], api_key: str | None
+) -> None:
+    """Raise the provider's message from an ``error`` body, without the API key or any URL."""
+    error = data.get("error")
+    if not error:
+        return
+    message = str(error.get("message") or error) if isinstance(error, dict) else error
+    text = re.sub(r"\w+://\S+", "[url]", str(message))
+    if api_key:
+        text = text.replace(api_key, "[redacted]")
+    raise LLMResponseError(f"Provider returned an error for {model_id}: {text}")
+
+
+def _raise_cut_off(model_id: str, max_tokens: int | None) -> NoReturn:
+    limit = (
+        f"the max_tokens limit of {max_tokens}"
+        if max_tokens is not None
+        else "the provider's token limit (no max_tokens was sent)"
+    )
+    raise LLMResponseError(f"Reply from {model_id} was cut off at {limit}.")
+
+
 class ZeroFrameworkLLMGateway:
     """Lightweight typed JSON-Schema LLM gateway with direct httpx transport and receipt logging."""
 
@@ -389,6 +417,10 @@ class ZeroFrameworkLLMGateway:
             )
             data = resp.json()
             blocks = data.get("content") or []
+            if not blocks:
+                _raise_for_error_body(spec.model_id, data, resolved_key)
+            if data.get("stop_reason") == "max_tokens":
+                _raise_cut_off(spec.model_id, payload["max_tokens"])
             text_parts = [
                 b.get("text", "")
                 for b in blocks
@@ -425,6 +457,10 @@ class ZeroFrameworkLLMGateway:
         resp = _post_with_retry(url, headers=headers, payload=payload, timeout=timeout)
         data = resp.json()
         choices = data.get("choices") or []
+        if not choices:
+            _raise_for_error_body(spec.model_id, data, resolved_key)
+        elif choices[0].get("finish_reason") == "length":
+            _raise_cut_off(spec.model_id, payload.get("max_tokens"))
         message = choices[0].get("message", {}) if choices else {}
         raw_json_str = _extract_json_text(message.get("content", ""))
         usage = data.get("usage") or {}
@@ -433,7 +469,8 @@ class ZeroFrameworkLLMGateway:
         return raw_json_str, in_tok, out_tok
 
 
-_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+# 529 is Anthropic's "overloaded" status.
+_RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504, 529}
 _MAX_RETRY_AFTER_SECONDS = 30.0
 
 
@@ -459,7 +496,12 @@ def _post_with_retry(
     timeout: float,
     max_attempts: int = 3,
 ) -> httpx.Response:
-    """POST JSON with bounded retries on HTTP 429/5xx and transport/timeout errors."""
+    """POST JSON with bounded retries on transient HTTP statuses and failed connections.
+
+    Read timeouts and errors while reading the response are not retried: the provider may
+    already have run, and billed, the call.
+    """
+    host = httpx.URL(url).host
     for attempt in range(1, max_attempts + 1):
         try:
             resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
@@ -473,7 +515,7 @@ def _post_with_retry(
             logger.warning(
                 "HTTP %s from %s (attempt %d/%d); retrying in %.1fs",
                 status,
-                url,
+                host,
                 attempt,
                 max_attempts,
                 delay,
@@ -486,7 +528,7 @@ def _post_with_retry(
             logger.warning(
                 "%s from %s (attempt %d/%d); retrying in %.1fs",
                 type(exc).__name__,
-                url,
+                host,
                 attempt,
                 max_attempts,
                 delay,

@@ -15,9 +15,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from flow_builders import make_racm  # type: ignore[import-not-found]
 
+from swarm.audit_flow import AuditFlow
 from swarm.crews._compat import LLM, Agent, Crew, Process, Task
 from swarm.crews.planning_crew import PlanningCrew
-from swarm.llm_gateway import ZeroFrameworkLLMGateway
+from swarm.llm_gateway import LLMResponseError, ZeroFrameworkLLMGateway
 from swarm.model_routing import EffortLevel, ModelFamily, ModelSpec
 from swarm.schema import QA_PushbackSchema, RiskControlMatrixSchema
 
@@ -27,6 +28,18 @@ def _mock_httpx_response(payload: dict[str, Any]) -> MagicMock:
     resp.raise_for_status.return_value = None
     resp.json.return_value = payload
     return resp
+
+
+def _invoke(model_id: str, base_url: str | None = None) -> QA_PushbackSchema:
+    return ZeroFrameworkLLMGateway().invoke_structured(
+        phase=1,
+        role="qa",
+        spec=ModelSpec(model_id, ModelFamily.OTHER, EffortLevel.LOW),
+        system_prompt="Sys",
+        user_prompt="Usr",
+        response_model=QA_PushbackSchema,
+        base_url=base_url,
+    )
 
 
 class TestDirectHttpxGateway:
@@ -254,7 +267,7 @@ class TestDirectHttpxGateway:
         assert captured[0]["max_tokens"] == 8192
         assert "max_tokens" not in captured[1]
 
-    @pytest.mark.parametrize("status_code", [429, 503])
+    @pytest.mark.parametrize("status_code", [408, 429, 500, 502, 503, 504, 529])
     def test_transient_http_errors_retry_and_succeed(
         self, monkeypatch, status_code: int
     ):
@@ -373,7 +386,10 @@ class TestDirectHttpxGateway:
         ("exc_cls", "expected_calls", "expected_sleeps"),
         [
             (httpx.ConnectError, 2, [1.0]),
+            (httpx.ConnectTimeout, 2, [1.0]),
             (httpx.ReadTimeout, 1, []),
+            (httpx.ReadError, 1, []),
+            (httpx.RemoteProtocolError, 1, []),
             (httpx.UnsupportedProtocol, 1, []),
         ],
     )
@@ -485,6 +501,176 @@ class TestDirectHttpxGateway:
         assert out.approved is True
         assert calls == 2
         assert sleeps == [expected_sleep]
+
+    @pytest.mark.parametrize(
+        ("model_id", "expected"),
+        [
+            ("openrouter/meta-llama/llama-3.1-8b-instruct", 8192),
+            ("gemini/gemini-2.5-flash", None),
+            ("openai/gpt-4o-mini", None),
+            ("nvidia_nim/meta/llama-3.3-70b-instruct", None),
+            ("groq/llama-3.3-70b-versatile", None),
+            ("ollama/qwen2.5", None),
+        ],
+    )
+    def test_max_tokens_is_sent_only_to_openrouter(
+        self, monkeypatch, model_id: str, expected: int | None
+    ):
+        post = MagicMock(
+            return_value=_mock_httpx_response(
+                {"choices": [{"message": {"content": '{"approved": true}'}}]}
+            )
+        )
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+
+        assert _invoke(model_id).approved is True
+        assert post.call_args.kwargs["json"].get("max_tokens") == expected
+
+    @pytest.mark.parametrize("status_code", [503, 529])
+    def test_anthropic_path_retries(self, monkeypatch, status_code: int):
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        post = MagicMock(
+            side_effect=[
+                httpx.Response(status_code, request=request),
+                _mock_httpx_response(
+                    {
+                        "content": [{"type": "text", "text": '{"approved": true}'}],
+                        "stop_reason": "end_turn",
+                    }
+                ),
+            ]
+        )
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+
+        assert _invoke("anthropic/claude-3-5-haiku-latest").approved is True
+        assert post.call_count == 2
+        assert sleeps == [1.0]
+
+    # The replies hold complete JSON, so only the stop reason can fail the call.
+    @pytest.mark.parametrize(
+        ("model_id", "body", "expected_limit"),
+        [
+            (
+                "openrouter/meta-llama/llama-3.1-8b-instruct",
+                {
+                    "choices": [
+                        {
+                            "message": {"content": '{"approved": true}'},
+                            "finish_reason": "length",
+                        }
+                    ]
+                },
+                "max_tokens limit of 8192",
+            ),
+            (
+                "gemini/gemini-2.5-flash",
+                {
+                    "choices": [
+                        {
+                            "message": {"content": '{"approved": true}'},
+                            "finish_reason": "length",
+                        }
+                    ]
+                },
+                "no max_tokens was sent",
+            ),
+            (
+                "anthropic/claude-3-5-haiku-latest",
+                {
+                    "content": [{"type": "text", "text": '{"approved": true}'}],
+                    "stop_reason": "max_tokens",
+                },
+                "max_tokens limit of 8192",
+            ),
+        ],
+    )
+    def test_cut_off_reply_raises_naming_model_and_limit(
+        self, monkeypatch, model_id: str, body: dict[str, Any], expected_limit: str
+    ):
+        post = MagicMock(return_value=_mock_httpx_response(body))
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+
+        with pytest.raises(LLMResponseError, match="was cut off") as exc_info:
+            _invoke(model_id)
+
+        assert model_id in str(exc_info.value)
+        assert expected_limit in str(exc_info.value)
+        assert post.call_count == 1
+
+    def test_cut_off_reply_ends_the_phase_as_an_error(self, monkeypatch):
+        for var in ("OLLAMA_MODEL", "NVIDIA_API_KEY", "OPENROUTER_MODEL", "DEMO_MODE"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        body = {
+            "choices": [
+                {
+                    "message": {"content": '{"content": "Scope'},
+                    "finish_reason": "length",
+                }
+            ]
+        }
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+        flow = AuditFlow()
+
+        flow.generate_planning()
+
+        assert flow.state.status == "ERROR_PHASE_1"
+        assert flow.state.racm_plan is None
+        assert "was cut off" in (flow.state.qa_rejection_reason or "")
+
+    @pytest.mark.parametrize(
+        ("model_id", "env_var"),
+        [
+            ("openrouter/meta-llama/llama-3.1-8b-instruct", "OPENROUTER_API_KEY"),
+            ("anthropic/claude-3-5-haiku-latest", "ANTHROPIC_API_KEY"),
+        ],
+    )
+    @pytest.mark.parametrize("as_object", [True, False])
+    def test_error_body_with_http_200_raises_provider_message(
+        self, monkeypatch, model_id: str, env_var: str, as_object: bool
+    ):
+        monkeypatch.setenv(env_var, "test-key")
+        message = "No capacity for test-key, see https://user:pw@host.example/x?q=1"  # pragma: allowlist secret
+        body = {"error": {"code": 502, "message": message} if as_object else message}
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        with pytest.raises(LLMResponseError) as exc_info:
+            _invoke(model_id)
+
+        assert str(exc_info.value) == (
+            f"Provider returned an error for {model_id}: "
+            "No capacity for [redacted], see [url]"
+        )
+
+    @pytest.mark.parametrize("failure", ["status", "connect"])
+    def test_retry_log_names_only_the_host(self, monkeypatch, caplog, failure: str):
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", lambda _: None)
+        base_url = "https://user:pw@proxy.example/v1/chat/completions?token=abc"  # pragma: allowlist secret
+        first = (
+            httpx.Response(503, request=httpx.Request("POST", base_url))
+            if failure == "status"
+            else httpx.ConnectError("boom")
+        )
+        ok = _mock_httpx_response(
+            {"choices": [{"message": {"content": '{"approved": true}'}}]}
+        )
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post", MagicMock(side_effect=[first, ok])
+        )
+
+        _invoke("openai/gpt-4o-mini", base_url=base_url)
+
+        assert "from proxy.example (attempt 1/3)" in caplog.text
+        for leaked in ("user", "pw", "/v1", "token", "abc"):
+            assert leaked not in caplog.text
 
 
 class TestCompatCredentialForwardingAndTokenUsage:
