@@ -679,3 +679,37 @@ class TestVaultMetadata:
         assert vault_metadata("") is None
         assert vault_metadata("../etc/passwd") is None
         assert vault_metadata("00000000-0000-0000-0000-000000000000") is None
+
+
+# ── Failed reads ─────────────────────────────────────────────────────────────
+
+
+class TestFailedLines:
+    PAYLOAD = (
+        "first line of evidence\nError: AccessDenied on the read\nlast line of evidence"
+    )
+
+    def _register(self, monkeypatch, tmp_path, failed_lines):
+        monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
+        return EvidenceAssuranceProtocol.register_evidence(
+            self.PAYLOAD, "aws.test", metadata={"failed_lines": failed_lines}
+        )["vault_id"]
+
+    def test_quote_touching_a_failed_line_is_refused(self, tmp_path, monkeypatch):
+        vid = self._register(monkeypatch, tmp_path, [[2, 2]])
+        verify = EvidenceAssuranceProtocol.verify_exact_quote
+        assert verify(vid, "first line of evidence")
+        assert verify(vid, "last line of evidence")
+        assert not verify(vid, "AccessDenied on the read")
+        assert not verify(vid, "of evidence\nError: AccessDenied")
+        assert not verify(vid, self.PAYLOAD)
+
+    def test_marker_is_covered_by_the_digest(self, tmp_path, monkeypatch):
+        vid = self._register(monkeypatch, tmp_path, [[2, 2]])
+        path = tmp_path / f"{vid}.json"
+        record = json.loads(path.read_text())
+        del record["metadata"]["failed_lines"]
+        path.write_text(json.dumps(record))
+        assert not EvidenceAssuranceProtocol.verify_exact_quote(
+            vid, "first line of evidence"
+        )

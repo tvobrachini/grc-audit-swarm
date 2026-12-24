@@ -96,6 +96,63 @@ def _error_code(exc: ClientError) -> str:
     return str(exc.response.get("Error", {}).get("Code", ""))
 
 
+# Keys under which a collector reports that a read failed.
+_ERROR_KEYS = {"Error", "error", "StatusError", "EventSelectorsError", "FindingsError"}
+
+
+def to_payload(result: dict) -> str:
+    """The evidence text for a collected result (one JSON value per line)."""
+    return json.dumps(result, indent=2, default=str)
+
+
+def failed_lines(result: dict) -> list[list[int]]:
+    """Lines of ``to_payload(result)`` that rest on a failed read, as 1-based
+    [first, last] ranges. The quote check does not accept them as evidence.
+
+    A failed item is excluded with everything it says about itself, and so are
+    counts over items that were not all read. If the failed reads leave the
+    whole result undecided, every line is excluded.
+    """
+    return _failed_lines(result, 1)
+
+
+def _failed_lines(node: Any, first: int) -> list[list[int]]:
+    whole = [[first, first + to_payload(node).count("\n")]]
+    if isinstance(node, dict):
+        if _ERROR_KEYS & node.keys() or any(
+            key.startswith("unknown") and value for key, value in node.items()
+        ):
+            return whole
+        items = node.items()
+    elif isinstance(node, list):
+        items = enumerate(node)
+    else:
+        return []
+
+    failed: list[list[int]] = []
+    failed_children = 0
+    undecided = False
+    line = first + 1
+    for key, value in items:
+        last = line + to_payload(value).count("\n")
+        if key == "Unknowns" and value:
+            child = [[line, last]]
+        else:
+            child = _failed_lines(value, line)
+        failed += child
+        if child == [[line, last]]:
+            failed_children += 1
+            undecided = undecided or (isinstance(value, list) and key != "Unknowns")
+        line = last + 1
+
+    if isinstance(node, list):
+        return whole if node and failed_children == len(node) else failed
+    verdict = node.get("Verdict")
+    if failed and (verdict == "UNKNOWN" or (verdict is None and undecided)):
+        return whole
+    return failed
+
+
 def region_of(client) -> str | None:
     """Region the client reads from, or None if it has none."""
     try:

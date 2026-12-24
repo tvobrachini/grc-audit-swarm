@@ -193,6 +193,24 @@ def record_session_id(record: dict[str, Any]) -> str | None:
     return str(sid) if sid else None
 
 
+def _quotable_parts(payload: str, record: dict[str, Any]) -> list[str]:
+    """The payload without the lines that rest on a failed read.
+
+    ``metadata.failed_lines`` (1-based [first, last] ranges, written by
+    ``swarm.tools.aws_tools``) marks an error message or an unknown result: it
+    shows that a read was attempted, not what it would have returned.
+    """
+    metadata = record.get("metadata")
+    failed = metadata.get("failed_lines") if isinstance(metadata, dict) else None
+    lines = payload.split("\n")
+    parts, start = [], 0
+    for first, last in failed or []:
+        parts.append("\n".join(lines[start : first - 1]))
+        start = last
+    parts.append("\n".join(lines[start:]))
+    return parts
+
+
 def _write_record_atomically(filepath: str, record: dict[str, Any]) -> None:
     """Write a vault record via a temp file in the same dir + os.replace, so a
     crash never leaves a truncated record behind."""
@@ -308,6 +326,9 @@ class EvidenceAssuranceProtocol:
         of that payload. It shows the words exist in the evidence, not that the
         conclusion drawn from them is right.
 
+        Lines marked as resting on a failed read are not evidence: a quote
+        that touches one is rejected (see :func:`_quotable_parts`).
+
         With ``session_id``, a record bound to a different session (see
         :func:`record_session_id`) is rejected. Unbound records (written
         before session binding) are still accepted.
@@ -378,7 +399,10 @@ class EvidenceAssuranceProtocol:
                     )
                     return False
 
-            return exact_quote_claim in payload
+            return any(
+                exact_quote_claim in part
+                for part in _quotable_parts(payload, evidence_record)
+            )
         except (
             KeyError,
             json.JSONDecodeError,
