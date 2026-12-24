@@ -88,10 +88,13 @@ def check_real_run_allowed(env_file: str | None) -> str | None:
             "A CI environment was detected. The LLM evaluation makes paid model "
             "calls and must never run in CI; use --replay for offline checks."
         )
-    if env_file and Path(env_file).is_file():
+    if env_file is not None and not Path(env_file).is_file():
+        return f"--env-file is not an existing file: {env_file!r}"
+    env_path = Path(env_file or ".env")
+    if env_path.is_file():
         from dotenv import load_dotenv
 
-        load_dotenv(env_file, override=False)
+        load_dotenv(env_path, override=False)
     if os.environ.get("DEMO_MODE", "0").strip().lower() in _TRUTHY:
         return (
             "DEMO_MODE is on. Demo crews return fixed artifacts, so there is "
@@ -327,8 +330,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--env-file",
-        default=".env",
-        help="dotenv file with provider keys (real mode; default .env)",
+        default=None,
+        help="dotenv file with provider keys (real mode; default .env, if it exists)",
     )
     p.add_argument(
         "--usd-per-mtok-input",

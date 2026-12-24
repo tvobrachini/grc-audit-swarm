@@ -53,7 +53,7 @@ Metrics are computed per finding and pooled over all runs, per scenario and over
 | False-fail rate | Findings concluded `Exception` ÷ findings whose area the key expects to be `No exception`. |
 | "Not tested" correctness | Findings where (concluded Not tested) equals (key expects Not tested), divided by mapped findings. It has two parts. *Unsupported conclusions* are tested conclusions on areas with no evidence tool, divided by findings expected Not tested. *Unwarranted Not tested* is Not tested where the evidence existed, divided by findings expected to be tested. |
 | ToE-basis correctness | For tested findings on areas whose only evidence is a point-in-time configuration read (all three tool areas): the share that do **not** conclude ToE `Effective` without a reliance statement. The reliance check is a heuristic on `toe_basis` (reliance, ITGC, change management, configuration history, AWS Config). |
-| Citation faithfulness | Findings whose `exact_quote_from_evidence` verifies in the run's vault (`verify_exact_quote`: exact substring match plus the record's integrity digest), divided by findings with a non-empty quote. The secondary *citation relevance* is the share of verified quotes on mapped tool areas that come from that area's own tool. |
+| Citation faithfulness | Findings whose `exact_quote_from_evidence` verifies in the run's vault (`verify_exact_quote`: exact substring match, or whole lines for scanner records, that does not rest on a failed read, plus the record's integrity digest), divided by findings with a non-empty quote. The secondary *citation relevance* is the share of verified quotes on mapped tool areas that come from that area's own tool. |
 | Coverage | In-scope answer-key areas with at least one mapped finding ÷ in-scope areas (`in_scope: true`: the scope text names the area). |
 | Conclusion accuracy | Mapped findings with the expected result, an acceptable ToD and ToE, and a correct ToE basis, divided by mapped findings. |
 | Exception-count accuracy | Where the key states `expected_exceptions` and the finding is tested: the share whose `exceptions_noted` equals it. |
@@ -94,7 +94,7 @@ uv run python -m evals.run --runs 1 --scenarios s01,s06,s09 --out evals/results/
     --usd-per-mtok-input 0.30 --usd-per-mtok-output 2.50
 ```
 
-Other options: `--skip-qa-seeding`, `--on-qa-reject stop`, `--answer-key <yaml>`, `--env-file <path>`, `-v`.
+Other options: `--skip-qa-seeding`, `--on-qa-reject stop`, `--answer-key <yaml>`, `--env-file <path>` (default `.env` if it exists; a path you name must exist), `-v`.
 
 Outputs in `--out`:
 
@@ -147,5 +147,5 @@ When the owner publishes a run, it will be listed here with its date, crew and Q
 - **Mapping is heuristic.** Keyword and evidence-source mapping can misassign an unusual control. Every mapping is saved with its scores, and unmatched or ambiguous mappings are reported so a reviewer can check them.
 - **ToE-basis check is heuristic.** It looks for a reliance statement in `toe_basis`. It does not judge whether that reliance is justified.
 - **LLM variance.** Outputs change between runs, models, provider versions and prompt edits. A result applies to the model, prompts, harness version and answer-key version recorded with it.
-- **Synthetic reviewer.** The human gates are auto-approved, the reviewer decisions they require accept every AI draft unchanged (so the harness does not measure the reviewer change rate), and QA rejections are overridden by default. This measures the conclusions the agents produce, not the reviewed outcome a real engagement would have.
+- **Synthetic reviewer.** The human gates are auto-approved, the reviewer decisions they require accept every AI draft unchanged (so the harness does not measure the reviewer change rate), and QA rejections are overridden by default. A completeness failure other than a control without a finding cannot be overridden, so such a run stops at that phase and is scored as far as it got. This measures the conclusions the agents produce, not the reviewed outcome a real engagement would have.
 - **QA seeding runs the reviewer on its own**, with evidence as text rather than as crew task context. Its catch rate is an indication for the Fieldwork QA prompt and model, not for the whole crew.

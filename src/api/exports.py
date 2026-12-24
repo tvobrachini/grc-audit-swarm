@@ -34,7 +34,13 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font
 
 from swarm import review_policy
-from swarm.review_decisions import DecisionRef, EffectiveView, FindingView
+from swarm.review_decisions import (
+    DecisionContext,
+    DecisionRef,
+    EffectiveView,
+    FindingView,
+    with_missing_findings,
+)
 from swarm.schema import (
     FinalReportSchema,
     ReviewDecision,
@@ -315,6 +321,7 @@ def working_papers_xlsx(
 ) -> bytes:
     from swarm.evidence import EvidenceAssuranceProtocol
 
+    papers = with_missing_findings(papers, racm)
     wb = Workbook()
     wb.remove(wb.active)  # type: ignore[arg-type]
     sources = identity_sources(view)
@@ -377,8 +384,9 @@ def working_papers_xlsx(
     notes = [
         f"Theme: {papers.theme}",
         "Quote Verified in Vault is re-checked at export time: the quote "
-        "must appear verbatim in the stored evidence and the record's "
-        "digest must match.",
+        "must appear verbatim in the stored evidence, must not rest on a "
+        "failed read, must be whole lines for scanner records, and the "
+        "record's digest must match.",
         "Preliminary Deficiency is a fieldwork flag only. Deficiencies are "
         "classified at engagement level in the report's deficiency evaluation.",
         "ToD / ToE / Result show the conclusion of record: the AI draft, unless "
@@ -485,7 +493,9 @@ def _deficiency_section(
         "| Classification | Compensating controls | Rationale |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
-    by_id = {e.deficiency_id: e for e in report.deficiency_evaluations}
+    # The same evaluation of a duplicated ID as the view was built from.
+    evaluations = DecisionContext(None, None, report).deficiencies()
+    by_id = {e.deficiency_id: e for e in evaluations}
     for d in view.deficiencies:
         e = by_id[d.deficiency_id]
         ref = d.classification_decision
@@ -609,6 +619,8 @@ def _finding_review_section(view: EffectiveView) -> list[str]:
         if f.differs_from_draft and review_policy.SHOW_AI_DRAFT_WHEN_DIFFERENT:
             result += f" (AI draft: {f.draft.result}; ToD {f.draft.tod_conclusion}, "
             result += f"ToE {f.draft.toe_conclusion})"
+        if not f.has_working_paper:
+            result += " (no working paper)"
         cells = [
             f.control_id,
             result,

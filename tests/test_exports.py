@@ -257,7 +257,8 @@ class TestReportExport:
         assert body.index("## Deficiency Evaluation") < body.index("## Approval Trail")
 
     def test_report_without_evaluations_says_so(self, client):
-        sid = _session("COMPLETED", report=make_report())
+        report = make_report().model_copy(update={"deficiency_scale": None})
+        sid = _session("COMPLETED", report=report)
         body = client.get(f"/api/sessions/{sid}/export/report.md", headers=AUTH).text
         assert "No deficiencies were proposed." in body
         assert "was approved at Gate 3 (see Approval Trail)" in body

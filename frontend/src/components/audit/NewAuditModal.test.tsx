@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { api } from "@/api/client";
 import { renderWithClient } from "@/test/testUtils";
+import { ActionFailures } from "@/components/ui/ActionFailures";
 import { NewAuditModal } from "./NewAuditModal";
 
 vi.mock("@/api/client", async () => {
@@ -20,6 +22,7 @@ const mockedApi = vi.mocked(api, { deep: true });
 
 beforeEach(() => {
   mockedApi.sessions.create.mockReset();
+  mockedApi.sessions.createWithDocument.mockReset();
 });
 
 describe("NewAuditModal", () => {
@@ -74,5 +77,145 @@ describe("NewAuditModal", () => {
         frameworks: ["COSO 2013", "NIST SP 800-53", "CIS Controls"],
       })
     );
+  });
+
+  it("takes focus, closes on Escape and gives focus back", async () => {
+    const user = userEvent.setup();
+    function Opener() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>New</button>
+          {open && <NewAuditModal onClose={() => setOpen(false)} onCreated={vi.fn()} />}
+        </>
+      );
+    }
+    renderWithClient(<Opener />);
+    await user.click(screen.getByRole("button", { name: "New" }));
+    expect(screen.getByPlaceholderText(/S3 Exposure Assessment/i)).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New" })).toHaveFocus();
+  });
+
+  it("names the close button", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    renderWithClient(<NewAuditModal onClose={onClose} onCreated={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  /** As in the app: the dialog can be reopened, failures show behind it. */
+  function Launcher({ onCreated }: { onCreated: (id: string) => void }) {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <ActionFailures />
+        <button onClick={() => setOpen(true)}>New</button>
+        {open && <NewAuditModal onClose={() => setOpen(false)} onCreated={onCreated} />}
+      </>
+    );
+  }
+
+  /** Fills in the form, with a document, and launches; the server hangs. */
+  async function launch(onCreated = vi.fn()) {
+    const user = userEvent.setup();
+    let succeed!: () => void;
+    let fail!: (error: Error) => void;
+    mockedApi.sessions.createWithDocument.mockReturnValue(
+      new Promise((resolve, reject) => {
+        succeed = () => resolve({ session_id: "s9" } as never);
+        fail = reject;
+      })
+    );
+    renderWithClient(<Launcher onCreated={onCreated} />);
+    await user.click(screen.getByRole("button", { name: "New" }));
+    await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM");
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera");
+    await user.upload(document.querySelector<HTMLInputElement>("input[type=file]")!, [
+      new File(["x"], "scope.txt", { type: "text/plain" }),
+    ]);
+    await user.click(screen.getByRole("button", { name: /launch audit/i }));
+    return {
+      user,
+      onCreated,
+      succeed: () => act(async () => succeed()),
+      fail: () => act(async () => fail(new Error("The server did not respond"))),
+    };
+  }
+
+  it("shows a launch failure in the dialog while it is open", async () => {
+    const { fail } = await launch();
+    await fail();
+    const alert = await screen.findByRole("alert");
+    expect(screen.getByRole("dialog")).toContainElement(alert);
+    expect(alert).toHaveTextContent("The server did not respond");
+  });
+
+  it.each(["Escape", "Cancel", "Close"])(
+    "%s leaves a hung launch; its failure is reported and the form kept",
+    async (way) => {
+      const { user, fail } = await launch();
+      if (way === "Escape") await user.keyboard("{Escape}");
+      else await user.click(screen.getByRole("button", { name: way }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      await fail();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "IAM: Launching the audit failed"
+      );
+      await user.click(screen.getByRole("button", { name: "New" }));
+      expect(screen.getByDisplayValue("IAM")).toBeInTheDocument();
+      expect(screen.getByText(/Still attached: scope.txt/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /launch audit/i })).toBeEnabled();
+      await user.click(screen.getByRole("button", { name: "Remove" }));
+      expect(screen.queryByText(/Still attached/)).not.toBeInTheDocument();
+    }
+  );
+
+  it("does not launch twice, or switch audits, after the dialog was left", async () => {
+    const { user, succeed, onCreated } = await launch();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "New" }));
+    expect(screen.getByRole("button", { name: "Launching..." })).toBeDisabled();
+    await succeed();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText(/S3 Exposure Assessment/i)).toHaveValue("");
+  });
+
+  it("starts the next audit empty, even if the form was edited during the launch", async () => {
+    const { user, succeed } = await launch();
+    await user.type(screen.getByPlaceholderText(/S3 Exposure/), " edited");
+    await succeed();
+    await user.click(await screen.findByRole("button", { name: "New" }));
+    expect(screen.getByPlaceholderText(/S3 Exposure/)).toHaveValue("");
+    expect(screen.queryByText(/Still attached/)).not.toBeInTheDocument();
+  });
+
+  it("opens the new audit when the launch succeeds with the dialog open", async () => {
+    const { succeed, onCreated } = await launch();
+    await succeed();
+    expect(onCreated).toHaveBeenCalledWith("s9");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps Tab inside the dialog", async () => {
+    const user = userEvent.setup();
+    renderWithClient(
+      <>
+        <button>Behind</button>
+        <NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />
+        <button>After</button>
+      </>
+    );
+    const close = screen.getByRole("button", { name: "Close" });
+    const cancel = screen.getByRole("button", { name: "Cancel" }); // Launch is disabled
+    close.focus();
+    await user.tab({ shift: true });
+    expect(cancel).toHaveFocus();
+    await user.tab();
+    expect(close).toHaveFocus();
   });
 });

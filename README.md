@@ -76,7 +76,7 @@ The emulator overlay points the API container at `AWS_ENDPOINT_URL=http://moto:5
 
 Three phase pipelines run in sequence over a direct `httpx` structured LLM gateway (`src/swarm/llm_gateway.py`, no `crewai` or `litellm`). **Planning** drafts a Risk and Control Matrix (RACM), **Fieldwork** tests those controls against read-only AWS evidence and writes working papers, and **Reporting** writes the draft report and deficiency evaluation.
 
-Each phase runs deterministic Python audit-methodology linters (`D1`–`D4` and `D6`–`D14` in `src/swarm/linters.py`; rule `D5`, the Gate 2 to Phase 3 handoff, is enforced in `src/swarm/audit_flow.py`), distortion-trap and anti-slop checks, and a fail-closed QA reviewer (optionally on a disjoint model family via `QA_LLM_MODEL` and `ENFORCE_DISJOINT_QA_FAMILY`) with one automatic retry carrying its rejection reason.
+Each phase runs deterministic Python audit-methodology linters (`D1`–`D4` and `D6`–`D14` in `src/swarm/linters.py`; rule `D5`, the Gate 2 to Phase 3 handoff, is enforced in `src/swarm/audit_flow.py`), distortion-trap and anti-slop checks, and a fail-closed QA reviewer (optionally on a disjoint model family via `QA_LLM_MODEL` and `ENFORCE_DISJOINT_QA_FAMILY`) with one automatic retry carrying its rejection reason. Missing, duplicated or unmatched controls and deficiencies always block a gate; the remaining linter rules advise unless `AUDIT_STRICT_LINTER=1`.
 
 Optional library primitives for System-1 `Jev`/`Kev` logprob scoring (`src/swarm/decision_engine.py`), deterministic HMAC-SHA256 audit sampling (`src/swarm/sampling.py`), and Panel-of-LLM (`PoLL`) jury aggregation (`src/swarm/model_routing.py`) are also included for custom or research workflows and do not run unconditionally on every default phase.
 
@@ -147,7 +147,7 @@ More screenshots (QA rejection / retry / override, control attributes, return-fo
 
 - **Decision support only.** The output is a draft for a qualified auditor, not an audit opinion, and does not replace engagement supervision.
 - **Not benchmarked yet.** No measured accuracy, precision, time-saving or cost figures exist for the LLM layer; the harness is built and the answer key is signed off, but no real-model run has been published.
-- **QA is another LLM,** run at temperature 0 to reduce (not remove) variance. A QA approval does not show the output is correct.
+- **QA is another LLM,** run at temperature 0, where the model accepts one, to reduce (not remove) variance. A QA approval does not show the output is correct.
 - **Reviewer identity is self-declared by default,** compared as typed names against one shared API token. Optional per-reviewer tokens (`REVIEWER_TOKENS_FILE`) tie each action to an issued token instead; that is not SSO and has no MFA. See [Security and data handling](docs/SECURITY-AND-DATA.md#per-reviewer-tokens).
 - **The approval trail is tamper-evident, not tamper-proof.** Its hash chain detects edits and reordering; detecting entries cut from the end depends on where you keep a separate anchor file, which this repository does not configure for you.
 - **AWS evidence coverage is focused on core cloud security and ITGCs:** IAM password policy, IAM user MFA, IAM root account summary, IAM access key age/rotation, S3 Block Public Access, CloudTrail multi-region trails, KMS CMK rotation, GuardDuty detectors, and IAM Access Analyzer, plus imported Prowler and AWS Security Hub findings.

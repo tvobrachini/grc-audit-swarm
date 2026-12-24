@@ -46,6 +46,10 @@ class UnverifiedEvidenceError(ReviewBlockedError):
     """Gate 2 cannot be approved while evidence quotes are unverified."""
 
 
+class IncompleteAuditError(ReviewBlockedError):
+    """An artifact is incomplete or contradicts another (ADR-013 note)."""
+
+
 def normalise_identity(value: str | None) -> str:
     """Case- and whitespace-insensitive form of a declared identity."""
     if not isinstance(value, str):
@@ -247,10 +251,16 @@ def finding_needs_review(result: str | None, key_control: bool | None) -> bool:
 
 
 def finding_needs_scope_limitation(
-    effective_result: str | None, key_control: bool | None
+    effective_result: str | None,
+    key_control: bool | None,
+    has_working_paper: bool = True,
 ) -> bool:
-    """Whether a finding needs a scope-limitation decision before Gate 3."""
-    return bool(
+    """Whether a finding needs a scope-limitation decision before Gate 3.
+
+    A RACM control nobody wrote a working paper for always does, key or not:
+    there is no conclusion to rely on, only a gap to report.
+    """
+    return not has_working_paper or bool(
         GATE_3_SCOPE_LIMITATION_FOR_UNTESTED_KEY_CONTROLS
         and key_control
         and effective_result == "Not tested"
