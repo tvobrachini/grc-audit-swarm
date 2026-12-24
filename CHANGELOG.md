@@ -8,6 +8,11 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. v1.0.0 remains the default until the owner signs off (`answer_key.v1.1.signoff.md`).
 - The harness runs all nine AWS reads, and an AWS tool added without an answer-key update fails a test.
 
+**Fieldwork at Gate 3**
+- At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.
+- A summary above the report lists quotes that do not verify in the vault now, a QA override of the fieldwork and controls without a working paper, with links to the findings. It says so when the working papers, the plan or an old override could not be checked.
+- `report.md` has a section "Evidence Quotes Not Verified or Accepted by Override", with one line per control, or a line saying the working papers could not be read. It is left out when there is nothing to list.
+
 **Current models**
 - The default Gemini model is `gemini-3.8-flash`; `gemini-2.5-flash` was shut down on 2026-12-01.
 - Claude and OpenAI reasoning models are called without a `temperature`. Call receipts and generation records hold no temperature when none was sent, including in demo runs.
@@ -16,6 +21,15 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Spaces and newlines around an API key are ignored. A key with other characters that a header cannot hold is refused without showing it, and any run of 8 or more key characters in a provider's message is redacted, also when encoded.
 - The path, query and login of a base URL can hold a secret, so they are redacted in a provider's message, and a base URL that cannot be read is not quoted. `httpx` no longer logs the full URL of each request.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
+
+**Review findings**
+- The audit trail pane says "Different model family" where it said "Cross-Family PoLL": no jury runs.
+- Half of a surrogate pair in a new audit's text, or in its uploaded scope document, is replaced with U+FFFD. One already stored in an audit's name, theme, context, frameworks or preparer no longer makes the audit list or that audit fail with a 500. One inside a stored plan, working papers or report still does.
+- A scope limitation form left open closes when the audit leaves Gate 3.
+- `ENFORCE_DISJOINT_QA_FAMILY=1` stops the phase when `QA_LLM_MODEL` is not set, instead of letting QA run on the drafting model.
+- The model family is read from the model's name, not from the server that runs it: `ollama/qwen3` was recorded as `meta`, and `openai/qwen3` as `openai`. Gemma, Phi and Grok are recognised. The same model under another provider or tag is refused as its own reviewer when families are enforced.
+- With `AUDIT_ENFORCE_CROSS_FAMILY=1`, a refused model pair ends the phase in `ERROR_PHASE_n`. The audit used to stay in `RUNNING_PHASE_n`.
+- Corrected statements in the architecture, case study, security and decision documents that no longer matched the code.
 
 **Evaluation**
 - `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.

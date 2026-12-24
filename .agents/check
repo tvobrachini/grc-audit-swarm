@@ -7,7 +7,11 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 fail=0
 step() { echo "== $*"; "$@" || { echo "FAILED: $*"; fail=1; }; }
 
-mapfile -t changed < <( { git diff --name-only HEAD; git ls-files --others --exclude-standard; } | sort -u | while read -r f; do [ -f "$f" ] && echo "$f"; done)
+# A running sandboxed command puts empty read-only placeholder files (.bashrc, .mcp.json, ...) in
+# the checkout; pre-commit cannot open them. Skip untracked files that are both empty and read-only.
+untracked() { git ls-files --others --exclude-standard | while read -r f; do [ -s "$f" ] || [ -w "$f" ] && echo "$f"; done; }
+
+mapfile -t changed < <( { git diff --name-only HEAD; untracked; } | sort -u | while read -r f; do [ -f "$f" ] && echo "$f"; done)
 [ ${#changed[@]} -gt 0 ] && step uv run --frozen pre-commit run --files "${changed[@]}"
 step uv run --frozen pyright src/ evals/
 step uv run --frozen pytest tests/ -q -x -p no:cacheprovider

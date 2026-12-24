@@ -205,6 +205,23 @@ def test_create_with_text_and_default_frameworks(client):
     assert flow.state.frameworks == list(DEFAULT_FRAMEWORKS)
 
 
+def test_lone_surrogate_in_a_document_is_replaced(client):
+    # Python decodes broken PDF text to such characters; UTF-8 cannot hold them.
+    document = ExtractedDocument(
+        filename="scope.pdf", text="VPC \ud800", truncated=False
+    )
+    with patch("api.routers.sessions.extract_scope_document", return_value=document):
+        r = client.post(
+            "/api/sessions/with-document",
+            headers=AUTH,
+            data={"theme": "IAM", "prepared_by": "preparer"},
+            files={"document": ("scope.pdf", b"x", "application/pdf")},
+        )
+    assert r.status_code == 201, r.text
+    flow = get_flow(r.json()["session_id"])
+    assert "VPC \ufffd" in flow.state.business_context
+
+
 def test_unsupported_document_is_415_and_creates_nothing(client):
     r = client.post(
         "/api/sessions/with-document",

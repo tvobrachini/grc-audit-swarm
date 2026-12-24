@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
@@ -15,6 +16,23 @@ _MAX_NOTES = 4000
 
 def _strip(value: str) -> str:
     return value.strip()
+
+
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def replace_surrogates(value: Any) -> Any:
+    """Replace lone surrogates, which JSON can carry but UTF-8 cannot encode.
+
+    Applied to new audits (``_create_and_launch``), and to the text fields of
+    stored ones on the way out: a single such character makes the whole
+    response fail. Text inside a nested artifact is not touched.
+    """
+    if isinstance(value, str):
+        return _SURROGATE_RE.sub("\ufffd", value)
+    if isinstance(value, list):
+        return [replace_surrogates(v) for v in value]
+    return value
 
 
 # Identity fields (prepared_by, human_id, decided_by) may be omitted: with
@@ -35,6 +53,8 @@ class CreateSessionRequest(BaseModel):
     # preparer may not approve gates, override QA or return work on this audit.
     prepared_by: str = _identity_field()
 
+    # Before the length check, which fails on such a character.
+    _surrogates = field_validator("*", mode="before")(replace_surrogates)
     _prepared_by_strip = field_validator("prepared_by")(_strip)
 
 
@@ -97,6 +117,8 @@ class SessionSummary(BaseModel):
     needs_input: bool
     created_at: str
     prepared_by: str = ""
+
+    _surrogates = field_validator("*", mode="before")(replace_surrogates)
 
 
 class GenerationRunSummary(BaseModel):
@@ -236,6 +258,8 @@ class SessionDetail(BaseModel):
     review_decisions: list[ReviewDecisionRecord] = Field(default_factory=list)
     effective: EffectiveView | None = None
     review_decisions_required: bool = False
+
+    _surrogates = field_validator("*", mode="before")(replace_surrogates)
 
 
 class VerifyEvidenceRequest(BaseModel):

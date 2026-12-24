@@ -43,6 +43,11 @@ export function draftScope(session: SessionDetail, phase: number): string {
   return `${session.session_id}/${phase}:${run?.run_id ?? ""}/`;
 }
 
+/** Draft key for whether a finding's card on the fieldwork board is open. */
+export function findingCardKey(session: SessionDetail, controlId: string): string {
+  return `${draftScope(session, 2)}card/${controlId}`;
+}
+
 /** useState whose value outlives the component, until clearDrafts(). */
 export function useDraft<T>(key: string, initial: T): [T, (value: T) => void] {
   const { drafts, setDraft } = useUnsavedWork();

@@ -1,5 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { clsx } from "clsx";
 import { Trash2 } from "lucide-react";
 import {
   api,
@@ -16,7 +18,12 @@ import { FindingsBoard } from "@/components/audit/FindingsBoard";
 import { ReportView } from "@/components/audit/ReportView";
 import { PhaseRecovery } from "@/components/audit/PhaseRecovery";
 import { ExportBar } from "@/components/audit/ExportBar";
-import { draftScope, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import {
+  draftScope,
+  findingCardKey,
+  useReportFailure,
+  useUnsavedWork,
+} from "@/hooks/unsavedWork";
 
 interface Props {
   session: SessionDetail;
@@ -30,6 +37,65 @@ function ArtifactView({ session, phase }: { session: SessionDetail; phase: numbe
   if (phase === 1) return <RACMTree session={session} />;
   if (phase === 2) return <FindingsBoard session={session} />;
   return <ReportView session={session} />;
+}
+
+const REVIEW_VIEWS = [
+  { phase: 3, label: "Report" },
+  { phase: 2, label: "Fieldwork" },
+  { phase: 1, label: "Plan" },
+];
+
+/** The report with the fieldwork and plan behind it, at Gate 3 and after.
+ * Only one is mounted at a time: they share element ids, and text typed in
+ * their forms is kept in UnsavedWorkProvider. */
+function ReviewViews({ session }: { session: SessionDetail }) {
+  const [shown, setShown] = useState(3);
+  const { setDraft } = useUnsavedWork();
+
+  const openFinding = (controlId: string) => {
+    // Flushed, so the card is on the page to scroll to.
+    flushSync(() => {
+      setDraft(findingCardKey(session, controlId), true);
+      setShown(2);
+    });
+    const card = document.getElementById(`decision-finding-${controlId}`);
+    card?.scrollIntoView({ block: "start" });
+    card?.querySelector("button")?.focus({ preventScroll: true });
+  };
+
+  return (
+    <div className="flex h-full flex-col gap-4">
+      <div
+        role="group"
+        aria-label="View"
+        className="flex shrink-0 border-b border-[var(--color-border)]"
+      >
+        {REVIEW_VIEWS.map(({ phase, label }) => (
+          <button
+            key={phase}
+            type="button"
+            aria-pressed={shown === phase}
+            onClick={() => setShown(phase)}
+            className={clsx(
+              "border-b-2 px-3 py-2 text-xs font-medium",
+              shown === phase
+                ? "border-violet-500 text-violet-400"
+                : "border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1">
+        {shown === 3 ? (
+          <ReportView session={session} onOpenFinding={openFinding} />
+        ) : (
+          <ArtifactView session={session} phase={shown} />
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** Keyed by audit and artifact versions: text typed about one (a challenge, a
@@ -134,7 +200,7 @@ function AuditPanel({ session, events, onDeleted }: Props) {
         {status === "WAITING_HUMAN_GATE_2" && <FindingsBoard session={session} />}
 
         {(status === "WAITING_HUMAN_GATE_3" || status === "COMPLETED") && (
-          <ReportView session={session} />
+          <ReviewViews session={session} />
         )}
 
         {problem && (
