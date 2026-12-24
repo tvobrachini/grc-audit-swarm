@@ -460,8 +460,9 @@ class TestTrailVerificationAtExport:
                 "action": "note",
             },
         )
-        flow.state.approval_trail = forged
-        FlowRepository().save(sid, flow)  # must not move the anchor
+        data = session_manager._load()  # save() refuses such a trail
+        data[sid]["state_snapshot"]["approval_trail"] = forged
+        session_manager._save(data)
         r = client.get(f"/api/sessions/{sid}/export/{path}", headers=AUTH)
         assert r.status_code == 409
         assert "anchor_mismatch" in r.json()["detail"]
