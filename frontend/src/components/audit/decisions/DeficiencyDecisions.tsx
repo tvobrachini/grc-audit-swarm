@@ -10,6 +10,7 @@ import {
 } from "@/api/client";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
 import { ReviewerFields } from "./ReviewerFields";
+import { SavedDecision } from "./SavedDecision";
 
 // Mirrors swarm.schema.SCALE_CLASSIFICATIONS.
 const SCALE_CLASSIFICATIONS: Record<string, string[]> = {
@@ -132,6 +133,11 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
           </span>
         )}
       </div>
+
+      <SavedDecision decision={view.classification_decision} />
+      <SavedDecision decision={view.writeup} />
+      <SavedDecision decision={view.management_response} />
+      <SavedDecision decision={remediation} />
 
       {(atGate3 || isCompleted) && (
         <>

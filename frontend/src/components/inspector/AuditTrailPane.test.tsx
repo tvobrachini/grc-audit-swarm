@@ -94,4 +94,51 @@ describe("AuditTrailPane", () => {
       screen.getByText(/Add a completeness procedure for the population/)
     ).toBeInTheDocument();
   });
+
+  it("names a recorded decision, its subject, rationale and state", () => {
+    const entry = {
+      gate: "Review decision (Fieldwork)",
+      human: "M. Alvarez",
+      timestamp: "2026-01-01T00:00:00",
+      action: "review_decision",
+      decision_id: "d1",
+      decision_type: "challenge",
+      subject: "finding:CTRL-001",
+    };
+    const session = makeSession({
+      approval_trail: [
+        entry,
+        {
+          ...entry,
+          decision_id: "d2",
+          decision_type: "engagement_conclusion",
+          subject: "engagement:engagement",
+        },
+      ],
+      review_decisions: [
+        {
+          decision_id: "d1",
+          phase: 2,
+          artifact: "working_papers",
+          draft_digest: "x",
+          subject_type: "finding",
+          subject_id: "CTRL-001",
+          decision_type: "challenge",
+          values: {},
+          rationale: "One quarter only.",
+          decided_by: "M. Alvarez",
+          identity_source: "declared",
+          decided_at: "2026-01-01T00:00:00Z",
+          supersedes: null,
+          state: "superseded",
+        },
+      ],
+    });
+    render(<AuditTrailPane session={session} />);
+    expect(screen.getByText("Challenge (superseded)")).toBeInTheDocument();
+    expect(screen.getByText("finding CTRL-001")).toBeInTheDocument();
+    expect(screen.getByText("One quarter only.")).toBeInTheDocument();
+    expect(screen.getByText("Engagement conclusion")).toBeInTheDocument();
+    expect(screen.getByText("engagement")).toBeInTheDocument();
+  });
 });

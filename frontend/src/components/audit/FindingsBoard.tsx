@@ -301,8 +301,10 @@ export function FindingsBoard({ session }: Props) {
   const toeNotTested = findings.filter((f) => effectiveToe(f) === "Not tested").length;
 
   return (
-    <div className="flex h-full flex-col gap-4">
-      <div className="flex items-start justify-between gap-4">
+    // The column scrolls as a whole, as in ReportView, so the gate panel
+    // cannot squeeze the findings list on a short screen.
+    <div className="flex h-full flex-col gap-4 overflow-y-auto">
+      <div className="flex shrink-0 items-start justify-between gap-4">
         <div>
           <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
             Working Papers — Findings
@@ -352,7 +354,7 @@ export function FindingsBoard({ session }: Props) {
       </div>
 
       {findings.length > 0 && (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex shrink-0 flex-wrap gap-2">
           {Object.entries(counts)
             .filter(([, n]) => n > 0)
             .map(([result, n]) => {
@@ -375,7 +377,7 @@ export function FindingsBoard({ session }: Props) {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto space-y-2">
+      <div className="shrink-0 space-y-2">
         {findings.length === 0 ? (
           <div className="flex h-40 items-center justify-center rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-muted)]">
             No findings yet

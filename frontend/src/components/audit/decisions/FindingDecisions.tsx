@@ -10,6 +10,7 @@ import {
 } from "@/api/client";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
 import { ReviewerFields } from "./ReviewerFields";
+import { SavedDecision } from "./SavedDecision";
 
 // Mirrors swarm.schema.DesignConclusion / OperatingConclusion.
 const TOD_OPTIONS = ["Effective", "Ineffective", "Not tested"];
@@ -172,6 +173,9 @@ export function FindingDecisions({ session, controlId }: Props) {
           </span>
         )}
       </div>
+
+      <SavedDecision decision={view.review} />
+      <SavedDecision decision={view.scope_limitation} />
 
       {(atGate2 || canScopeLimit) && <ReviewerFields />}
 

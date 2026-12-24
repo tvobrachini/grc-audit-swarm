@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, describeError, type RecordDecisionBody, type SessionDetail } from "@/api/client";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
 import { ReviewerFields } from "./ReviewerFields";
+import { SavedDecision } from "./SavedDecision";
 
 // Mirrors swarm.schema.EngagementRating / review_policy.ENGAGEMENT_CONCLUSION_SCALE.
 const SCALE = ["Satisfactory", "Needs improvement", "Unsatisfactory"];
@@ -60,6 +61,8 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
           </span>
         )}
       </div>
+
+      <SavedDecision decision={conclusion} />
 
       {session.status !== "WAITING_HUMAN_GATE_3" ? null : !open ? (
         <button

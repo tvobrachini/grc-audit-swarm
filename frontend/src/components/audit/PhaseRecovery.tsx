@@ -3,6 +3,8 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Loader2, RotateCcw, ShieldCheck } from "lucide-react";
 import { api, describeError, type SessionDetail } from "@/api/client";
 import { PHASE_LABELS, type PhaseProblem } from "@/api/status";
+import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
+import { ReviewerFields } from "./decisions/ReviewerFields";
 
 interface Props {
   session: SessionDetail;
@@ -20,7 +22,7 @@ const INPUT_CLASS =
  */
 export function PhaseRecovery({ session, problem }: Props) {
   const qc = useQueryClient();
-  const [humanId, setHumanId] = useState("");
+  const { name } = useReviewerIdentity();
   const [reason, setReason] = useState("");
   const [showOverride, setShowOverride] = useState(false);
   const label = PHASE_LABELS[problem.phase];
@@ -35,12 +37,12 @@ export function PhaseRecovery({ session, problem }: Props) {
   };
 
   const retry = useMutation({
-    mutationFn: () => api.sessions.retry(session.session_id, problem.phase, humanId.trim()),
+    mutationFn: () => api.sessions.retry(session.session_id, problem.phase, name.trim()),
     onSuccess: refresh,
   });
   const override = useMutation({
     mutationFn: () =>
-      api.sessions.qaOverride(session.session_id, problem.phase, humanId.trim(), reason.trim()),
+      api.sessions.qaOverride(session.session_id, problem.phase, name.trim(), reason.trim()),
     onSuccess: refresh,
   });
   const busy = retry.isPending || override.isPending;
@@ -60,21 +62,15 @@ export function PhaseRecovery({ session, problem }: Props) {
         {session.qa_rejection_reason ?? "No reason recorded."}
       </p>
 
-      <label className="mb-1 block text-xs font-medium text-[var(--color-text-secondary)]">
-        Your name / ID (recorded in the approval trail)
-      </label>
-      <input
-        type="text"
-        value={humanId}
-        onChange={(e) => setHumanId(e.target.value)}
-        placeholder="e.g. jane.doe@company.com"
-        className={INPUT_CLASS}
-      />
+      <p className="mb-1 text-xs font-medium text-[var(--color-text-secondary)]">
+        Reviewer (recorded in the approval trail)
+      </p>
+      <ReviewerFields />
 
       <div className="mt-3 flex flex-wrap gap-2">
         <button
           onClick={() => retry.mutate()}
-          disabled={!humanId.trim() || busy}
+          disabled={!name.trim() || busy}
           className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-50"
         >
           {retry.isPending ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />}
@@ -116,7 +112,7 @@ export function PhaseRecovery({ session, problem }: Props) {
           <div className="mt-2 flex gap-2">
             <button
               onClick={() => override.mutate()}
-              disabled={!humanId.trim() || !reason.trim() || busy}
+              disabled={!name.trim() || !reason.trim() || busy}
               className="flex items-center gap-1.5 rounded-lg bg-amber-700 px-4 py-2 text-sm font-medium text-white hover:bg-amber-800 disabled:opacity-50"
             >
               {override.isPending && <Loader2 size={14} className="animate-spin" />}

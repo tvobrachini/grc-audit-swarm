@@ -18,8 +18,9 @@ export interface SessionSummary {
 }
 
 /** One approval-trail entry. `action` is audit_created | gate_approval | retry |
- * qa_override | return_for_rework; extra keys depend on the action (reason,
- * notes, qa_rejection_reason, artifact_digest, unverified_controls, …). */
+ * qa_override | return_for_rework | review_decision; extra keys depend on the
+ * action (reason, notes, qa_rejection_reason, artifact_digest,
+ * unverified_controls, decision_id, …). */
 export interface TrailEntry {
   gate: string;
   human: string;
@@ -33,6 +34,10 @@ export interface TrailEntry {
   artifact?: string;
   artifact_digest?: string;
   unverified_controls?: string;
+  decision_id?: string;
+  decision_type?: string;
+  /** "<subject_type>:<subject_id>", e.g. "finding:CTRL-001". */
+  subject?: string;
   hash_alg?: string;
   prev_hash?: string;
   entry_hash?: string;

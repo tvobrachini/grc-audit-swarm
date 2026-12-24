@@ -2,10 +2,12 @@ import { clsx } from "clsx";
 import { ShieldCheck, ShieldAlert, ShieldQuestion, ShieldX } from "lucide-react";
 import type {
   GenerationRunSummary,
+  ReviewDecisionRecord,
   SessionDetail,
   TrailEntry,
   TrailVerification,
 } from "@/api/client";
+import { DECISION_LABELS } from "@/api/status";
 
 interface Props {
   session: SessionDetail;
@@ -17,6 +19,7 @@ const ACTIONS: Record<string, { verb: string; dot: string }> = {
   retry: { verb: "Retry requested by", dot: "bg-violet-500" },
   qa_override: { verb: "QA rejection overridden by", dot: "bg-amber-500" },
   return_for_rework: { verb: "Returned for rework by", dot: "bg-red-500" },
+  review_decision: { verb: "Recorded by", dot: "bg-sky-500" },
 };
 
 function Detail({ label, value }: { label: string; value?: string }) {
@@ -29,7 +32,19 @@ function Detail({ label, value }: { label: string; value?: string }) {
   );
 }
 
-function Entry({ entry }: { entry: TrailEntry }) {
+/** "Challenge", or "Challenge (superseded)" once it no longer counts. */
+function decisionLabel(entry: TrailEntry, decision?: ReviewDecisionRecord) {
+  if (!entry.decision_type) return undefined;
+  const label = DECISION_LABELS[entry.decision_type] ?? entry.decision_type;
+  return decision && decision.state !== "active" ? `${label} (${decision.state})` : label;
+}
+
+/** "finding:CTRL-001" → "finding CTRL-001"; the engagement is its own subject. */
+function subjectLabel(subject?: string) {
+  return subject === "engagement:engagement" ? "engagement" : subject?.replace(":", " ");
+}
+
+function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisionRecord }) {
   const action = ACTIONS[entry.action ?? "gate_approval"] ?? {
     verb: "Recorded by",
     dot: "bg-[var(--color-text-muted)]",
@@ -46,6 +61,9 @@ function Entry({ entry }: { entry: TrailEntry }) {
         {action.verb}{" "}
         <span className="text-[var(--color-text-primary)]">{entry.human}</span>
       </p>
+      <Detail label="Decision" value={decisionLabel(entry, decision)} />
+      <Detail label="Subject" value={subjectLabel(entry.subject)} />
+      <Detail label="Rationale" value={decision?.rationale} />
       <Detail label="Reviewer notes" value={entry.notes} />
       <Detail label="Justification" value={entry.reason} />
       <Detail label="QA rejection overridden" value={entry.qa_rejection_reason} />
@@ -253,7 +271,11 @@ export function AuditTrailPane({ session }: Props) {
         </p>
       )}
       {session.approval_trail.map((entry, i) => (
-        <Entry key={i} entry={entry} />
+        <Entry
+          key={i}
+          entry={entry}
+          decision={session.review_decisions.find((d) => d.decision_id === entry.decision_id)}
+        />
       ))}
     </div>
   );

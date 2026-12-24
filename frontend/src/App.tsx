@@ -4,10 +4,11 @@ import { useAuditStream } from "@/hooks/useAuditStream";
 import { AuditSidebar } from "@/components/layout/AuditSidebar";
 import { MiddlePanel } from "@/components/layout/MiddlePanel";
 import { InspectorPanel } from "@/components/layout/InspectorPanel";
+import { LoadError } from "@/components/ui/LoadError";
 
 export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const { data: session } = useAuditDetail(selectedId);
+  const { data: session, isError, isFetched, error, refetch } = useAuditDetail(selectedId);
   const events = useAuditStream(selectedId);
 
   return (
@@ -16,13 +17,36 @@ export default function App() {
 
       {session ? (
         <>
-          <MiddlePanel
-            session={session}
-            events={events}
-            onDeleted={() => setSelectedId(null)}
-          />
+          <div className="flex min-w-0 flex-1 flex-col">
+            {isError && (
+              <div className="px-6 pt-3">
+                <LoadError
+                  title="This audit is not updating — what you see may be out of date"
+                  error={error}
+                  onRetry={() => refetch()}
+                />
+              </div>
+            )}
+            <MiddlePanel
+              session={session}
+              events={events}
+              onDeleted={() => setSelectedId(null)}
+            />
+          </div>
           <InspectorPanel session={session} events={events} />
         </>
+      ) : selectedId ? (
+        <div className="flex flex-1 items-center justify-center p-6">
+          {isFetched ? (
+            <LoadError
+              title="Could not load this audit"
+              error={error}
+              onRetry={() => refetch()}
+            />
+          ) : (
+            <p className="text-sm text-[var(--color-text-muted)]">Loading audit…</p>
+          )}
+        </div>
       ) : (
         <div className="flex flex-1 items-center justify-center">
           <div className="text-center">
