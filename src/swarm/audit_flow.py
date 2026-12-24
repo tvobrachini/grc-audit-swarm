@@ -1,13 +1,15 @@
+import json
 import logging
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from swarm import linters
 from swarm import trail as audit_trail
 from swarm.crews.fieldwork_crew import FieldworkCrew
 from swarm.crews.planning_crew import PlanningCrew
-from swarm.crews.reporting_crew import ReportingCrew
+from swarm.crews.reporting_crew import ReportingCrew, assemble_final_report
 from swarm.crews.result_adapter import CrewResultAdapter
 from swarm.demo import (
     DemoCrew,
@@ -17,6 +19,7 @@ from swarm.demo import (
 from swarm.evidence import (
     unverified_findings,
 )
+from swarm.linters import LintReport, LintViolation
 from swarm.prompt_inputs import (  # noqa: F401 (re-exported for backwards compat)
     deficiency_scale_for_scope,
     deficiency_scale_guidance,
@@ -47,8 +50,10 @@ from swarm.review_decisions import (
     build_decision,
     decision_states,
     effective_view,
+    with_missing_findings,
 )
 from swarm.review_policy import (
+    IncompleteAuditError,
     MissingReviewDecisionsError,
     ReviewBlockedError,
     SegregationOfDutiesError,
@@ -77,6 +82,7 @@ __all__ = [
     "AuditState",
     "DecisionConflictError",
     "DecisionValidationError",
+    "IncompleteAuditError",
     "InvalidTransitionError",
     "MissingReviewDecisionsError",
     "PhaseArtifactMissingError",
@@ -118,7 +124,7 @@ _QA_FEEDBACK = {
     ),
     3: (
         "tone_qa_feedback",
-        " IMPORTANT: A previous draft was rejected for tone — fix all issues: {reason}",
+        " IMPORTANT: A previous draft was rejected — fix all issues: {reason}",
     ),
 }
 
@@ -131,9 +137,12 @@ _REWORK_FEEDBACK = (
 )
 
 _EVIDENCE_REJECTION = (
-    "Deterministic evidence check failed for {controls}: the quoted evidence was "
-    "not found verbatim in the evidence vault record it cites (or that record "
-    "failed its integrity check). Every tested finding needs a verifiable quote; "
+    "Deterministic evidence check failed for {controls}: the quoted evidence "
+    "could not be accepted from the evidence vault record it cites. The quote "
+    "must appear verbatim in that record, and the record must pass its integrity "
+    "check. If part of a read failed, quote only values that were read, not "
+    "totals, reasons or notes that depend on the failed read. From scanner "
+    "records, quote whole lines. Every tested finding needs a verifiable quote; "
     "a finding without a quote must be concluded 'Not tested'."
 )
 
@@ -169,6 +178,22 @@ def _require_text(value: str, what: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{what} is required")
     return value.strip()
+
+
+def _split_ids(raw: str) -> set[str]:
+    """Control IDs from a trail value: comma-joined, or JSON (`_join_ids`)."""
+    try:
+        ids = json.loads(raw)
+    except ValueError:
+        ids = None
+    return set(ids) if isinstance(ids, list) else {c for c in raw.split(",") if c}
+
+
+def _join_ids(ids: list[str]) -> str:
+    """Control IDs as one trail value: comma-joined, or a JSON list when an ID
+    (in a RACM approved before Gate 1 checked them) would not survive that."""
+    joined = ",".join(ids)
+    return joined if _split_ids(joined) == set(ids) else json.dumps(ids)
 
 
 def _identity_source(value: str) -> str:
@@ -437,9 +462,19 @@ class AuditFlow:
         return [d for d in self.state.review_decisions if d.phase == phase]
 
     def _check_review_decisions(self, gate: int) -> None:
-        if gate not in (2, 3) or not self.review_decisions_required():
+        if gate not in (2, 3):
             return
-        missing = self.effective_view().missing_for_gate.get(str(gate), [])
+        view = self.effective_view()
+        missing = view.missing_for_gate.get(str(gate), [])
+        if not self.review_decisions_required():
+            # Older audits need no decisions, except to report a RACM control
+            # that has no working paper.
+            no_paper = {f.control_id for f in view.findings if not f.has_working_paper}
+            missing = [
+                m
+                for m in missing
+                if m.required == ["scope_limitation"] and m.subject_id in no_paper
+            ]
         if missing:
             listed = "; ".join(
                 f"{m.subject_type} {m.subject_id}: {' or '.join(m.required)}"
@@ -485,8 +520,9 @@ class AuditFlow:
             getattr(papers, "findings", None) or [], session_id=self.session_id
         )
 
-    def _accepted_unverified(self) -> set[str]:
-        """Unverified controls a supervisor accepted for the *current* papers.
+    def _accepted_by_override(self, field: str) -> set[str]:
+        """Controls a supervisor accepted for the *current* papers, as listed in
+        the override's ``field`` (unverified_controls | missing_findings).
 
         Only a Fieldwork QA override whose recorded artifact digest matches
         the working papers as they are now counts, so an override can never
@@ -502,13 +538,12 @@ class AuditFlow:
                 and e.get("gate") == f"QA Override ({_PHASE_LABELS[2]})"
                 and e.get("artifact_digest") == digest
             ):
-                raw = e.get("unverified_controls", "")
-                return {c for c in raw.split(",") if c}
+                return _split_ids(e.get(field, ""))
         return set()
 
     def _check_evidence_for_gate_2(self) -> None:
         unverified = self.unverified_evidence()
-        accepted = self._accepted_unverified() if unverified else set()
+        accepted = self._accepted_by_override("unverified_controls")
         not_accepted = [c for c in unverified if c not in accepted]
         if not_accepted:
             raise UnverifiedEvidenceError(
@@ -516,6 +551,71 @@ class AuditFlow:
                 + ", ".join(not_accepted)
                 + " do not verify against the evidence vault. Return the "
                 "fieldwork for rework, or have the evidence restored."
+            )
+
+    def _completeness_violations(
+        self, phase: int, artifact: Any, *, approved: bool = False
+    ) -> list[LintViolation]:
+        """What is missing or contradictory in a phase's artifact.
+
+        Exact ID checks (:mod:`swarm.linters`) that hold whatever
+        ``AUDIT_STRICT_LINTER`` says. Exceptions are judged on the effective
+        working papers. ``approved``: the artifact already passed its gate.
+        Fails closed: an error while checking is a violation.
+        """
+        try:
+            if phase == 1:
+                return linters.racm_completeness(artifact, approved=approved)
+            if phase == 2:
+                if self.state.racm_plan is None:
+                    raise ValueError("there is no approved RACM")
+                return linters.papers_completeness(artifact, self.state.racm_plan)
+            papers = self.effective_working_papers()
+            if papers is None:
+                raise ValueError("there are no working papers")
+            return linters.deficiency_completeness(
+                artifact.deficiency_evaluations, papers
+            )
+        except Exception as exc:
+            logger.exception("Completeness check failed to run")
+            return [
+                LintViolation(
+                    "LINTER_ERROR",
+                    f"PHASE_{phase}",
+                    f"The completeness check could not run ({exc}); fails closed.",
+                )
+            ]
+
+    def _check_completeness(self, gate: int) -> None:
+        """Refuse a gate while this or an earlier artifact is incomplete.
+
+        A RACM control without a finding passes Gate 2 only if an override of
+        these exact papers accepted it. At Gate 3 the scope limitation it needs
+        is checked with the other reviewer decisions.
+        """
+        accepted = self._accepted_by_override("missing_findings")
+        current: list[str] = []
+        earlier: list[str] = []
+        for phase in range(1, gate + 1):
+            for v in self._completeness_violations(
+                phase,
+                getattr(self.state, _ARTIFACT_FIELDS[phase]),
+                approved=phase < gate,
+            ):
+                if v.overridable and (gate == 3 or v.subject_id in accepted):
+                    continue
+                (current if phase == gate else earlier).append(v.message)
+        if current:
+            current.append("Return the phase for rework.")
+        if earlier:
+            earlier.append(
+                "This is in an artifact already approved at an earlier gate, so "
+                "it needs a new audit."
+            )
+        if current or earlier:
+            raise IncompleteAuditError(
+                f"{_GATE_LABELS[gate]} cannot be approved: "
+                + " ".join(current + earlier)
             )
 
     def _approve_gate(
@@ -545,6 +645,7 @@ class AuditFlow:
             raise PhaseArtifactMissingError(
                 f"{_GATE_LABELS[gate]} has no {field} to approve."
             )
+        self._check_completeness(gate)
         self._check_review_decisions(gate)
 
         # The approval seals the artifact and the decisions of this phase
@@ -740,12 +841,16 @@ class AuditFlow:
         gate approval still follows. The override, the approver and the
         justification are recorded in the approval trail together with the QA
         rejection being overridden, the digest of the accepted artifact and
-        (Fieldwork) the controls whose evidence quotes did not verify.
+        (Fieldwork) the controls whose evidence quotes did not verify and the
+        RACM controls without a finding, which the reviewer decisions then
+        still ask for. Any other completeness failure cannot be overridden: no
+        reviewer decision could resolve it (ADR-011), so the phase is retried.
 
         Raises:
             InvalidTransitionError: unless the flow is in QA_REJECTED_PHASE_n.
             SegregationOfDutiesError: if ``human_id`` prepared the audit.
             PhaseArtifactMissingError: if the phase produced no artifact to accept.
+            IncompleteAuditError: if the artifact contradicts itself or another.
             ValueError: if ``human_id``/``reason`` are blank or ``phase`` invalid.
         """
         if phase not in _PHASE_LABELS:
@@ -762,6 +867,14 @@ class AuditFlow:
                 f"Phase {phase} has no {_ARTIFACT_FIELDS[phase]} to accept — "
                 "retry the phase instead."
             )
+        violations = self._completeness_violations(phase, artifact)
+        blocking = [v.message for v in violations if not v.overridable]
+        if blocking:
+            raise IncompleteAuditError(
+                f"{' '.join(blocking)} No reviewer decision can resolve this — "
+                "retry the phase instead."
+            )
+        missing = [v.subject_id for v in violations]
         overridden = self.state.qa_rejection_reason or ""
         extra = {
             "reason": reason,
@@ -771,7 +884,9 @@ class AuditFlow:
         }
         unverified = self.unverified_evidence() if phase == 2 else []
         if unverified:
-            extra["unverified_controls"] = ",".join(unverified)
+            extra["unverified_controls"] = _join_ids(unverified)
+        if missing:
+            extra["missing_findings"] = _join_ids(missing)
         extra.update(self._run_provenance_extra(phase))
         self.machine.override_qa(phase)
         self._commit_status()
@@ -788,6 +903,11 @@ class AuditFlow:
             if unverified
             else ""
         )
+        if missing:
+            note += (
+                f" Accepted without a working paper for: {', '.join(missing)}; "
+                "record each as a scope limitation before Gate 3."
+            )
         self.state.current_human_dossier = (
             f"{_PHASE_LABELS[phase]} QA rejection overridden by {human_id}: {reason}."
             f"{note} Review the artifact before approving the gate."
@@ -864,26 +984,18 @@ class AuditFlow:
         """Run the deterministic Audit Factory linters (`D1`–`D14` + `TRAP-1`–`TRAP-5`)
         on the phase artifact (`racm_plan`, `working_papers`, or `final_report`).
         """
-        from swarm.linters import (
-            LintReport,
-            LintViolation,
-            lint_racm,
-            lint_report,
-            lint_working_papers,
-        )
-
         target = (
             artifact
             if artifact is not None
             else getattr(self.state, _ARTIFACT_FIELDS[phase], None)
         )
         if target is None:
-            return LintReport()
+            return LintReport(ran=False)
         try:
             if phase == 1:
-                return lint_racm(target)
+                return linters.lint_racm(target)
             if phase == 2 and self.state.racm_plan is not None:
-                return lint_working_papers(
+                return linters.lint_working_papers(
                     target,
                     racm=self.state.racm_plan,
                     session_id=self.session_id,
@@ -897,7 +1009,7 @@ class AuditFlow:
                         self.state.business_context,
                         self.state.frameworks,
                     )
-                    return lint_report(
+                    return linters.lint_report(
                         target,
                         papers=papers,
                         racm=self.state.racm_plan,
@@ -922,8 +1034,8 @@ class AuditFlow:
                         )
                     ]
                 )
-            logger.debug("Deterministic linter skipped for phase %d: %s", phase, exc)
-        return LintReport()
+            logger.exception("Deterministic linter did not run for phase %d", phase)
+        return LintReport(ran=False)
 
     def _run_crew_with_qa(
         self,
@@ -932,13 +1044,15 @@ class AuditFlow:
         inputs: dict[str, Any],
         *,
         qa_task: str,
-        artifact_task: str,
+        artifact_from: Callable[[CrewResultAdapter], Any],
     ) -> bool:
         """Run a phase crew with one automatic QA-driven retry.
 
         After the QA agent, Fieldwork artifacts also go through the
-        deterministic evidence check; a failure there counts as a QA
-        rejection (same retry-once path, same supervisor override).
+        deterministic evidence check, and every artifact through the
+        completeness check; a failure there counts as a QA rejection (same
+        retry-once path; see ``override_qa_rejection`` for what a supervisor
+        may accept).
 
         On success stores the artifact in state and returns True, leaving the
         machine in RUNNING_PHASE_n for the caller to complete. On failure it
@@ -954,6 +1068,7 @@ class AuditFlow:
         rejection: str | None = None
         qa_rejected = False
         evidence_rejected = False
+        incomplete = False
         linter_rejected = False
         artifact: Any = None
         # Generation provenance for this attempted run (ADR-010): started
@@ -968,7 +1083,7 @@ class AuditFlow:
                 result = build_crew().kickoff(inputs=inputs)
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic
-                artifact = adapter.get(artifact_task).pydantic
+                artifact = artifact_from(adapter)
             except Exception as exc:
                 logger.exception("%s %s failed", label, run)
                 gen_run.ended_at = _now()
@@ -978,22 +1093,36 @@ class AuditFlow:
 
             qa_reason = _qa_rejection(qa_output)
             evidence_reason = self._evidence_rejection(phase, artifact)
-            lint_result = self.lint_phase_artifact(phase, artifact)
-            gen_run.linter_passed = lint_result.passed
+            violations: list[LintViolation] = []
+            lint_result = LintReport(ran=False)
+            if artifact is not None:
+                violations = self._completeness_violations(phase, artifact)
+                lint_result = self.lint_phase_artifact(phase, artifact)
+            completeness_reason = LintReport(violations).to_feedback()
+            gen_run.linter_passed = lint_result.passed if lint_result.ran else None
             gen_run.linter_violations = [v.rule_id for v in lint_result.errors]
 
             linter_reason = (
-                lint_result.to_feedback()
-                if (
-                    not lint_result.passed
-                    and os.environ.get("AUDIT_STRICT_LINTER", "").strip() == "1"
-                )
-                else None
+                LintReport(
+                    [v for v in lint_result.errors if v not in violations]
+                ).to_feedback()
+                if os.environ.get("AUDIT_STRICT_LINTER", "").strip() == "1"
+                else ""
             )
             qa_rejected = qa_reason is not None
             evidence_rejected = evidence_reason is not None
-            linter_rejected = linter_reason is not None
-            reasons = [r for r in (qa_reason, evidence_reason, linter_reason) if r]
+            incomplete = bool(completeness_reason)
+            linter_rejected = bool(linter_reason)
+            reasons = [
+                r
+                for r in (
+                    qa_reason,
+                    evidence_reason,
+                    completeness_reason,
+                    linter_reason,
+                )
+                if r
+            ]
             rejection = " ".join(reasons) if reasons else None
             if rejection is None:
                 break
@@ -1034,6 +1163,8 @@ class AuditFlow:
                 by_parts.append("rejected by the QA reviewer")
             if evidence_rejected:
                 by_parts.append("failed the deterministic evidence check")
+            if incomplete:
+                by_parts.append("failed the completeness check")
             if linter_rejected:
                 by_parts.append("failed the deterministic audit linter")
             by = (
@@ -1117,8 +1248,11 @@ class AuditFlow:
         return fieldwork_inputs(self.state.theme, self.state.racm_plan)
 
     def effective_working_papers(self) -> WorkingPaperSchema | None:
-        """Working papers overlaid with active Gate 2 reviewer decisions (`D5`)."""
+        """Working papers overlaid with active Gate 2 reviewer decisions (`D5`),
+        with a "Not tested" finding for each RACM control they leave out."""
         papers = self.state.working_papers
+        if papers is not None:
+            papers = with_missing_findings(papers, self.state.racm_plan)
         if papers is None or not self.state.review_decisions:
             return papers
         return effective_working_papers(papers, self.effective_view())
@@ -1159,7 +1293,7 @@ class AuditFlow:
             lambda: self._build_crew(1, event_callback),
             inputs,
             qa_task="qa_gate_task",
-            artifact_task="racm_drafting_task",
+            artifact_from=lambda out: out.get("racm_drafting_task").pydantic,
         )
         if not ok:
             return
@@ -1201,7 +1335,7 @@ class AuditFlow:
             lambda: self._build_crew(2, event_callback),
             inputs,
             qa_task="eval_qa_gate_task",
-            artifact_task="execution_evaluation_task",
+            artifact_from=lambda out: out.get("execution_evaluation_task").pydantic,
         )
         if not ok:
             return
@@ -1256,7 +1390,7 @@ class AuditFlow:
             lambda: self._build_crew(3, event_callback),
             inputs,
             qa_task="tone_qa_task",
-            artifact_task="final_report_assembly_task",
+            artifact_from=assemble_final_report,
         )
         if not ok:
             return

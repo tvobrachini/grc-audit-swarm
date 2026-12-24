@@ -31,7 +31,7 @@ from flow_builders import (  # type: ignore[import-not-found]
 )
 
 from swarm.crews._compat import interpolate_only
-from swarm.schema import QA_PushbackSchema
+from swarm.schema import AuditFindingSchema, QA_PushbackSchema
 
 CONFIG_DIR = Path(__file__).parent.parent / "src" / "swarm" / "config"
 # Same pattern the crew runtime uses for template variables.
@@ -221,6 +221,15 @@ class TestFieldworkTestPlan:
             rendered = interpolate_only(tasks[name]["description"], inputs)
             assert "ToD: 1. Inspect policy" in rendered, name
 
+    def test_quote_instructions_match_what_the_quote_check_accepts(self):
+        with open(CONFIG_DIR / "fieldwork_tasks.yaml", encoding="utf-8") as f:
+            task = yaml.safe_load(f)["execution_evaluation_task"]["description"]
+        rule = next(ln for ln in task.split("\n") if "exact_quote_from_evidence" in ln)
+        field = AuditFindingSchema.model_fields["exact_quote_from_evidence"]
+        for text in (rule, field.description or ""):
+            assert "whole lines" in text
+            assert "failed read" in text
+
 
 class TestDeficiencyScale:
     @pytest.mark.parametrize(
@@ -381,10 +390,23 @@ class TestReportingContextWiring:
         evaluation = tasks["deficiency_evaluation_task"]
         assert evaluation.kwargs["output_pydantic"] is DeficiencyEvaluationSetSchema
         assert list(tasks)[0] == "deficiency_evaluation_task"
+        # An uncovered Exception is this task's to fix, so it gets the reason.
+        assert "{tone_qa_feedback}" in evaluation.kwargs["description"]
 
     def test_downstream_tasks_see_the_evaluation(self):
         tasks = _build_crew("reporting_crew", "ReportingCrew")
         evaluation = tasks["deficiency_evaluation_task"]
         assert tasks["drafting_task"].kwargs["context"] == [evaluation]
         assert evaluation in tasks["tone_qa_task"].kwargs["context"]
-        assert evaluation in tasks["final_report_assembly_task"].kwargs["context"]
+        # No task writes the final report; QA comes last and sees all its parts.
+        assert list(tasks)[-1] == "tone_qa_task"
+        assert set(tasks) == {
+            "deficiency_evaluation_task",
+            "drafting_task",
+            "executive_summary_task",
+            "generate_oscal_sar_task",
+            "tone_qa_task",
+        }
+        assert (
+            tasks["generate_oscal_sar_task"] in tasks["tone_qa_task"].kwargs["context"]
+        )

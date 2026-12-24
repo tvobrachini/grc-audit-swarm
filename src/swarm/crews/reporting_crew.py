@@ -3,6 +3,7 @@ from pathlib import Path
 import yaml
 
 from swarm.crews._compat import Agent, Crew, Process, Task
+from swarm.crews.result_adapter import CrewResultAdapter
 from swarm.llm_factory import get_crew_llm, get_qa_llm
 from swarm.schema import (
     DeficiencyEvaluationSetSchema,
@@ -10,6 +11,33 @@ from swarm.schema import (
     OSCAL_SAR_Schema,
     QA_PushbackSchema,
 )
+
+
+def assemble_final_report(outputs: CrewResultAdapter) -> FinalReportSchema | None:
+    """The final report, copied from the task outputs the tone QA reviewed.
+
+    No model takes part, so what a person approves at Gate 3 is what QA saw.
+    None if the draft, the summary or the deficiency evaluation is missing.
+    """
+    draft = outputs.get("drafting_task").raw
+    summary = outputs.get("executive_summary_task").raw
+    evaluation = outputs.get("deficiency_evaluation_task").pydantic
+    if not (
+        draft.strip()
+        and summary.strip()
+        and isinstance(evaluation, DeficiencyEvaluationSetSchema)
+    ):
+        return None
+    oscal = outputs.get("generate_oscal_sar_task").pydantic
+    qa = outputs.get("tone_qa_task").pydantic
+    return FinalReportSchema(
+        executive_summary=summary,
+        detailed_report=draft,
+        compliance_tone_approved=getattr(qa, "approved", None) is True,
+        deficiency_evaluations=evaluation.evaluations,
+        deficiency_scale=evaluation.deficiency_scale,
+        oscal_sar=oscal if isinstance(oscal, OSCAL_SAR_Schema) else None,
+    )
 
 
 class ReportingCrew:
@@ -86,33 +114,27 @@ class ReportingCrew:
             agent=concluder,
             context=[drafting],  # only the full report, not working papers too
         )
-        qa = Task(
-            **self.tasks_config["tone_qa_task"],
-            name="tone_qa_task",
-            agent=qa_reviewer,
-            output_pydantic=QA_PushbackSchema,
-            # Review both sections against the proposed classifications.
-            context=[drafting, summary, evaluation],
-        )
         oscal = Task(
             **self.tasks_config["generate_oscal_sar_task"],
             name="generate_oscal_sar_task",
             agent=oscal_engineer,
             output_pydantic=OSCAL_SAR_Schema,
-            context=[drafting],  # Needs the technical details to map to OSCAL
+            # The technical details to map, and what QA judges the wording against
+            context=[drafting, evaluation],
         )
-        assembly = Task(
-            **self.tasks_config["final_report_assembly_task"],
-            name="final_report_assembly_task",
-            agent=writer,
-            output_pydantic=FinalReportSchema,
-            # Assemble from the text, OSCAL and deficiency-evaluation sections.
-            context=[drafting, summary, oscal, evaluation],
+        # Last, so it reviews every part of the report
+        # (see assemble_final_report) against the proposed classifications.
+        qa = Task(
+            **self.tasks_config["tone_qa_task"],
+            name="tone_qa_task",
+            agent=qa_reviewer,
+            output_pydantic=QA_PushbackSchema,
+            context=[drafting, summary, evaluation, oscal],
         )
 
         return Crew(
-            agents=[evaluator, writer, concluder, qa_reviewer, oscal_engineer],
-            tasks=[evaluation, drafting, summary, qa, oscal, assembly],
+            agents=[evaluator, writer, concluder, oscal_engineer, qa_reviewer],
+            tasks=[evaluation, drafting, summary, oscal, qa],
             process=Process.sequential,
             verbose=True,
             max_rpm=20,

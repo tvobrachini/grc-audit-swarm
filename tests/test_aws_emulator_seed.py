@@ -16,7 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from swarm.tools.aws_checks import (  # noqa: E402
     collect_access_key_age,
+    collect_cloudtrail_trails,
+    collect_guardduty_detectors,
     collect_iam_users_mfa,
+    collect_kms_key_rotation,
     collect_password_policy,
     collect_s3_public_access,
 )
@@ -135,6 +138,23 @@ def test_seed_hardened_profile_and_idempotency() -> None:
     assert s3_report["AccountBlockPublicAccess"]["RestrictPublicBuckets"] is True
     assert s3_report["Summary"]["public"] == 0
     assert s3_report["Summary"]["not_public"] >= 2
+
+
+@mock_aws
+@pytest.mark.parametrize("profile", ["misconfigured", "hardened"])
+def test_regional_checks_give_the_expected_verdicts(profile: str) -> None:
+    summary = seed_aws_emulator.seed_emulator(
+        endpoint_url=None, region="us-east-1", profile=profile
+    )
+    actual = {
+        name: collect(boto3.client(service, region_name="us-east-1"))["Verdict"]
+        for name, service, collect in (
+            ("cloudtrail", "cloudtrail", collect_cloudtrail_trails),
+            ("kms_key_rotation", "kms", collect_kms_key_rotation),
+            ("guardduty", "guardduty", collect_guardduty_detectors),
+        )
+    }
+    assert actual == {name: summary["expected_verdicts"][name] for name in actual}
 
 
 def test_seed_emulator_rejects_unknown_profile() -> None:

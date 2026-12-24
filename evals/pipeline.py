@@ -38,11 +38,12 @@ from evals.answer_key import AnswerKey, Scenario
 from evals.aws_sim import simulated_account
 from swarm.audit_flow import AuditFlow
 from swarm.crews.result_adapter import CrewResultAdapter
+from swarm.demo import scale_from_guidance
 from swarm.evidence import EvidenceAssuranceProtocol
 from swarm.schema import (
     Control,
     ControlTestStep,
-    FinalReportSchema,
+    DeficiencyEvaluationSetSchema,
     QA_PushbackSchema,
     Risk,
     RiskControlMatrixSchema,
@@ -82,11 +83,7 @@ AUTOMATED_CONCLUSION = (
 )
 
 QA_TASK = {1: "qa_gate_task", 2: "eval_qa_gate_task", 3: "tone_qa_task"}
-ARTIFACT_TASK = {
-    1: "racm_drafting_task",
-    2: "execution_evaluation_task",
-    3: "final_report_assembly_task",
-}
+ARTIFACT_TASK = {1: "racm_drafting_task", 2: "execution_evaluation_task"}
 EVIDENCE_TOOLS = (
     "get_iam_password_policy",
     "list_iam_users_with_mfa",
@@ -242,37 +239,51 @@ class ReplayCrew:
         self._run = run
         self._attempts = attempts
 
-    def _artifact(self, inputs: dict[str, Any]) -> Any:
+    def _outputs(self, inputs: dict[str, Any]) -> list[SimpleNamespace]:
         theme = str(inputs.get("theme", ""))
         if self.phase == 1:
-            return expand_racm(self._run["planning"]["racm"], theme)
+            racm = expand_racm(self._run["planning"]["racm"], theme)
+            return [SimpleNamespace(name=ARTIFACT_TASK[1], pydantic=racm)]
         if self.phase == 2:
             vault_ids = run_evidence_tools()
             papers = resolve_placeholders(
                 self._run["fieldwork"]["working_papers"], vault_ids
             )
             papers.setdefault("theme", theme)
-            return WorkingPaperSchema.model_validate(papers)
+            return [
+                SimpleNamespace(
+                    name=ARTIFACT_TASK[2],
+                    pydantic=WorkingPaperSchema.model_validate(papers),
+                )
+            ]
         spec = self._run.get("reporting") or {}
-        return FinalReportSchema.model_validate(
-            {
-                "executive_summary": "[EVAL REPLAY] Canned report for harness tests.",
-                "detailed_report": "[EVAL REPLAY] Canned report for harness tests.",
-                "compliance_tone_approved": True,
-                "deficiency_evaluations": spec.get("deficiency_evaluations") or [],
-                "deficiency_scale": spec.get("deficiency_scale"),
-            }
-        )
+        text = "[EVAL REPLAY] Canned report for harness tests."
+        return [
+            SimpleNamespace(
+                name="deficiency_evaluation_task",
+                pydantic=DeficiencyEvaluationSetSchema.model_validate(
+                    {
+                        "deficiency_scale": spec.get("deficiency_scale")
+                        or scale_from_guidance(
+                            str(inputs.get("deficiency_scale_guidance", ""))
+                        ),
+                        "evaluations": spec.get("deficiency_evaluations") or [],
+                    }
+                ),
+            ),
+            SimpleNamespace(name="drafting_task", raw=text),
+            SimpleNamespace(name="executive_summary_task", raw=text),
+            SimpleNamespace(name="generate_oscal_sar_task", pydantic=None),
+        ]
 
     def kickoff(self, inputs: dict[str, Any]) -> Any:
         attempt = self._attempts.get(self.phase, 0)
         self._attempts[self.phase] = attempt + 1
         key = {1: "planning", 2: "fieldwork", 3: "reporting"}[self.phase]
         qa = _qa_for_attempt((self._run.get(key) or {}).get("qa"), attempt)
-        artifact = self._artifact(inputs)
         return SimpleNamespace(
             tasks_output=[
-                SimpleNamespace(name=ARTIFACT_TASK[self.phase], pydantic=artifact),
+                *self._outputs(inputs),
                 SimpleNamespace(name=QA_TASK[self.phase], pydantic=qa),
             ],
             token_usage=None,

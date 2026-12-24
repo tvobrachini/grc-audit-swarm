@@ -112,7 +112,8 @@ class TestStrictLinterFailClosedAndAttribution:
         racm = make_racm()
         with patch("swarm.linters.lint_racm", side_effect=RuntimeError("boom")):
             report = flow.lint_phase_artifact(1, racm)
-        assert report.passed is True
+        assert report.ran is False
+        assert report.passed is False
         assert report.errors == []
 
     def test_strict_linter_rejection_blames_linter_not_evidence_check(
