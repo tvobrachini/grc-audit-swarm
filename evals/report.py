@@ -59,6 +59,17 @@ def _unfinished_reason(pipeline: dict[str, Any]) -> str:
     return next((t for t in reversed(texts) if t), "no reason recorded")
 
 
+def run_problems(pipeline: dict[str, Any]) -> list[str]:
+    """Why a run is not complete, one line each; empty if it is."""
+    out = []
+    if not pipeline["completed"]:
+        reason = _unfinished_reason(pipeline)
+        out.append(f"stopped at {pipeline['final_status']}: {reason}")
+    if pipeline.get("files_error"):
+        out.append(f"files not written: {pipeline['files_error']}")
+    return [" ".join(text.split()) for text in out]
+
+
 def incomplete(
     scenario_results: list[dict[str, Any]],
     qa_scores: dict[str, Any] | None,
@@ -66,11 +77,10 @@ def incomplete(
 ) -> list[str]:
     """One line per thing that did not finish; empty for a complete evaluation."""
     lines = [
-        f"{s['id']} run {r['run']} stopped at {r['pipeline']['final_status']}: "
-        + " ".join(_unfinished_reason(r["pipeline"]).split())
+        f"{s['id']} run {r['run']} {problem}"
         for s in scenario_results
         for r in s["runs"]
-        if not r["pipeline"]["completed"]
+        for problem in run_problems(r["pipeline"])
     ]
     errors = (qa_scores or {}).get("errors") or []
     if errors:

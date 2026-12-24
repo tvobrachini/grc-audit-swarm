@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -258,6 +259,128 @@ def test_an_interruption_keeps_the_finished_scenarios(monkeypatch, tmp_path):
     assert "not run yet: s09-sox-change-and-logging, QA seeding" in md
     data = json.loads(next(tmp_path.glob("*.json")).read_text())
     assert [len(s["runs"]) for s in data["scenarios"]] == [2, 2]
+
+
+def _summary(out: Path) -> dict:
+    return json.loads(next(out.glob("*.json")).read_text())
+
+
+def test_an_interrupted_scenario_keeps_its_finished_runs_and_calls(
+    monkeypatch, tmp_path, capsys
+):
+    call = {
+        "model_id": "gemini/m",
+        "served_model": "m",
+        "input_tokens": 10,
+        "output_tokens": 1,
+        "tokens_estimated": False,
+    }
+    monkeypatch.setattr(pipeline, "model_calls", lambda _crew: [call])
+    kickoff = pipeline.ReplayCrew.kickoff
+    started = []
+
+    def interrupted(self, inputs):
+        started.append(self.phase)
+        if started.count(2) == 2:  # fieldwork of run 2, in the first scenario
+            raise KeyboardInterrupt
+        return kickoff(self, inputs)
+
+    monkeypatch.setattr(pipeline.ReplayCrew, "kickoff", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _replay(tmp_path, "s01", "--skip-qa-seeding")
+    data = _summary(tmp_path)
+    assert data["aggregate"]["runs_completed"] == 1
+    assert data["incomplete"] == [f"not run yet: {S01.id} (after run 1 of 2)"]
+    assert data["usage"]["total"]["calls"] == len(started) == 5
+    assert data["usage"]["crashed"] == 1  # the interrupted call may be billed
+    out = capsys.readouterr().out
+    assert f"{S01.id} run 1: COMPLETED." in out
+    assert "Ended early by KeyboardInterrupt. Report: " in out
+
+
+def test_an_interrupted_qa_seeding_keeps_the_reviews_so_far(monkeypatch, tmp_path):
+    def reviewer(_decisions):
+        answers = iter([True] * 3)
+
+        def review(*_):
+            if (approved := next(answers, None)) is None:
+                raise KeyboardInterrupt
+            return {"approved": approved, "calls": []}
+
+        return review
+
+    monkeypatch.setattr(eval_run, "replay_reviewer", reviewer)
+    with pytest.raises(KeyboardInterrupt):
+        _replay(tmp_path, "s06")
+    data = _summary(tmp_path)
+    assert data["incomplete"] == ["not run yet: QA seeding (after review 3 of 12)"]
+    saved = json.loads(next(tmp_path.glob("*/qa_seeding.json")).read_text())
+    assert len(saved["decisions"]) == 3
+
+
+def test_an_error_in_mid_run_is_not_a_refusal(monkeypatch, tmp_path, capsys):
+    score = eval_run.score_record
+
+    def broken(record, *args):
+        if record["run"] == 2:
+            raise KeyError("area")
+        return score(record, *args)
+
+    monkeypatch.setattr(eval_run, "score_record", broken)
+    with pytest.raises(KeyError):
+        _replay(tmp_path, "s01", "--skip-qa-seeding")
+    assert "refused" not in capsys.readouterr().err
+    assert _summary(tmp_path)["aggregate"]["runs_total"] == 1
+
+
+def _disk_full(monkeypatch, name: str, after: int) -> None:
+    """Writes of files named ``name`` (a pattern) stop half-way, from number ``after`` + 1 on."""
+    write_text = Path.write_text
+    written = []
+
+    def failing(self, data, *args, **kwargs):
+        if re.match(name, self.name):
+            written.append(self)
+            if len(written) > after:
+                write_text(self, data[:20], *args, **kwargs)
+                raise OSError(28, "No space left on device")
+        return write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", failing)
+
+
+def test_a_failed_write_keeps_the_good_run_json(monkeypatch, tmp_path, capsys):
+    _disk_full(monkeypatch, r"run\.json", after=1)
+    code, _, data = _replay(tmp_path, "s06", "--skip-qa-seeding")
+    assert code == 3
+    raw = tmp_path / data["scenarios"][0]["runs"][0]["raw_file"]
+    assert json.loads(raw.read_text())["racm"]
+    out = capsys.readouterr().out
+    assert (
+        f"Not finished: {data['scenarios'][0]['id']} run 1 files not written: " in out
+    )
+    assert "No space left on device" in out
+
+
+@pytest.mark.parametrize("suffix", ["json", "md"])
+def test_a_failed_write_keeps_the_last_good_summary(monkeypatch, tmp_path, suffix):
+    _disk_full(monkeypatch, rf"\d{{4}}-.*replay\.{suffix}", after=1)
+    with pytest.raises(OSError):
+        _replay(tmp_path, "s01,s06", "--skip-qa-seeding")
+    assert _summary(tmp_path)["aggregate"]["runs_total"] >= 1
+    assert "## Reading this report" in next(tmp_path.glob("*.md")).read_text()
+
+
+def test_missing_run_files_are_in_the_headline(monkeypatch, tmp_path, capsys):
+    def broken(*_):
+        raise ValueError("bad sheet")
+
+    monkeypatch.setattr(eval_run, "write_run_files", broken)
+    code, md, _ = _replay(tmp_path, "s06", "--skip-qa-seeding")
+    assert code == 3
+    line = "run 1 files not written: ValueError: bad sheet"
+    assert line in md.split("## Aggregate")[0]
+    assert line in capsys.readouterr().out
 
 
 def _call(monkeypatch, usage: dict, *replies: str) -> dict:
