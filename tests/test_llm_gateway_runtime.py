@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -584,6 +585,14 @@ class TestDirectHttpxGateway:
                 },
                 "max_tokens limit of 8192",
             ),
+            (
+                "anthropic/claude-3-5-haiku-latest",
+                {
+                    "content": [{"type": "text", "text": '{"approved": true}'}],
+                    "stop_reason": "model_context_window_exceeded",
+                },
+                "at the model's context window.",
+            ),
         ],
     )
     def test_cut_off_reply_raises_naming_model_and_limit(
@@ -649,6 +658,91 @@ class TestDirectHttpxGateway:
             f"Provider returned an error for {model_id}: "
             "No capacity for [redacted], see [url]"
         )
+
+    # Each body also holds a reply that would validate as an approval.
+    @pytest.mark.parametrize(
+        ("model_id", "top_level", "choice", "expected"),
+        [
+            ("openai/gpt-4o-mini", {"error": {"message": "Boom"}}, {}, "Boom"),
+            (
+                "openai/gpt-4o-mini",
+                {},
+                {"finish_reason": "error", "error": {"message": "Boom"}},
+                "Boom",
+            ),
+            ("openai/gpt-4o-mini", {}, {"error": {"message": "Boom"}}, "Boom"),
+            (
+                "openai/gpt-4o-mini",
+                {},
+                {"finish_reason": "error"},
+                "no details given",
+            ),
+            (
+                "anthropic/claude-3-5-haiku-latest",
+                {"error": {"message": "Boom"}},
+                {},
+                "Boom",
+            ),
+        ],
+    )
+    def test_error_beside_a_valid_reply_is_not_accepted(
+        self,
+        monkeypatch,
+        model_id: str,
+        top_level: dict[str, Any],
+        choice: dict[str, Any],
+        expected: str,
+    ):
+        reply = '{"approved": true}'
+        body = {
+            "choices": [{"message": {"content": reply}, **choice}],
+            "content": [{"type": "text", "text": reply}],
+            **top_level,
+        }
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        with pytest.raises(LLMResponseError, match=expected):
+            _invoke(model_id)
+
+    @pytest.mark.parametrize(
+        "model_id", ["openai/gpt-4o-mini", "anthropic/claude-3-5-haiku-latest"]
+    )
+    def test_null_error_is_not_an_error(self, monkeypatch, model_id: str):
+        reply = '{"approved": true}'
+        body = {
+            "error": None,
+            "choices": [{"message": {"content": reply}, "error": None}],
+            "content": [{"type": "text", "text": reply}],
+        }
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        assert _invoke(model_id).approved is True
+
+    def test_long_provider_message_is_redacted_then_truncated(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key-0123456789")
+        # The key straddles the 500-character bound.
+        message = "x" * 490 + "test-key-0123456789" + "x" * 40_000
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(
+                return_value=_mock_httpx_response({"error": {"message": message}})
+            ),
+        )
+
+        started = time.monotonic()
+        with pytest.raises(LLMResponseError) as exc_info:
+            _invoke("openai/gpt-4o-mini")
+
+        assert time.monotonic() - started < 2.0
+        assert "test-key" not in str(exc_info.value)
+        assert str(exc_info.value).endswith("...")
+        assert len(str(exc_info.value)) < 600
 
     @pytest.mark.parametrize("failure", ["status", "connect"])
     def test_retry_log_names_only_the_host(self, monkeypatch, caplog, failure: str):

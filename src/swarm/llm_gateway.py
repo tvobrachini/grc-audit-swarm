@@ -260,17 +260,20 @@ class LLMResponseError(RuntimeError):
     """The provider answered HTTP 200 without a usable reply (error body or cut-off reply)."""
 
 
-def _raise_for_error_body(
-    model_id: str, data: dict[str, Any], api_key: str | None
-) -> None:
-    """Raise the provider's message from an ``error`` body, without the API key or any URL."""
-    error = data.get("error")
+_MAX_PROVIDER_MESSAGE_LEN = 500
+
+
+def _raise_if_error(model_id: str, error: Any, api_key: str | None) -> None:
+    """Raise the provider's message from an ``error`` value, without the API key or any URL."""
     if not error:
         return
-    message = str(error.get("message") or error) if isinstance(error, dict) else error
-    text = re.sub(r"\w+://\S+", "[url]", str(message))
+    text = str(error.get("message") or error) if isinstance(error, dict) else str(error)
+    # Redact before truncating, so a cut can never leave part of a key or URL.
     if api_key:
         text = text.replace(api_key, "[redacted]")
+    text = re.sub(r"\b\w+://\S+", "[url]", text)
+    if len(text) > _MAX_PROVIDER_MESSAGE_LEN:
+        text = text[: _MAX_PROVIDER_MESSAGE_LEN - 3] + "..."
     raise LLMResponseError(f"Provider returned an error for {model_id}: {text}")
 
 
@@ -416,11 +419,15 @@ class ZeroFrameworkLLMGateway:
                 url, headers=headers, payload=payload, timeout=timeout
             )
             data = resp.json()
+            _raise_if_error(spec.model_id, data.get("error"), resolved_key)
             blocks = data.get("content") or []
-            if not blocks:
-                _raise_for_error_body(spec.model_id, data, resolved_key)
-            if data.get("stop_reason") == "max_tokens":
+            stop_reason = data.get("stop_reason")
+            if stop_reason == "max_tokens":
                 _raise_cut_off(spec.model_id, payload["max_tokens"])
+            if stop_reason == "model_context_window_exceeded":
+                raise LLMResponseError(
+                    f"Reply from {spec.model_id} was cut off at the model's context window."
+                )
             text_parts = [
                 b.get("text", "")
                 for b in blocks
@@ -456,11 +463,16 @@ class ZeroFrameworkLLMGateway:
             payload["max_tokens"] = 8192
         resp = _post_with_retry(url, headers=headers, payload=payload, timeout=timeout)
         data = resp.json()
+        _raise_if_error(spec.model_id, data.get("error"), resolved_key)
         choices = data.get("choices") or []
-        if not choices:
-            _raise_for_error_body(spec.model_id, data, resolved_key)
-        elif choices[0].get("finish_reason") == "length":
-            _raise_cut_off(spec.model_id, payload.get("max_tokens"))
+        if choices:
+            finish_reason = choices[0].get("finish_reason")
+            error = choices[0].get("error")
+            if finish_reason == "error":
+                error = error or "no details given"
+            _raise_if_error(spec.model_id, error, resolved_key)
+            if finish_reason == "length":
+                _raise_cut_off(spec.model_id, payload.get("max_tokens"))
         message = choices[0].get("message", {}) if choices else {}
         raw_json_str = _extract_json_text(message.get("content", ""))
         usage = data.get("usage") or {}
