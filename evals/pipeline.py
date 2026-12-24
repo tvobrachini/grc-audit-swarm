@@ -84,10 +84,18 @@ AUTOMATED_CONCLUSION = (
 
 QA_TASK = {1: "qa_gate_task", 2: "eval_qa_gate_task", 3: "tone_qa_task"}
 ARTIFACT_TASK = {1: "racm_drafting_task", 2: "execution_evaluation_task"}
+# Every AWS read the Fieldwork agent has. A tool missing here, or one whose
+# evidence no area of the answer key cites, fails tests/test_answer_key_v1_1.py.
 EVIDENCE_TOOLS = (
     "get_iam_password_policy",
     "list_iam_users_with_mfa",
     "list_public_s3_buckets",
+    "get_root_account_summary",
+    "get_access_key_age",
+    "get_cloudtrail_trails",
+    "get_kms_key_rotation",
+    "get_guardduty_detectors",
+    "get_iam_access_analyzer",
 )
 _TOOL_PLACEHOLDER = re.compile(r"^@tool:(\w+)$")
 
@@ -195,17 +203,22 @@ def _qa_for_attempt(spec: Any, attempt: int) -> QA_PushbackSchema:
     return QA_PushbackSchema.model_validate(spec or {"approved": True})
 
 
-def collect_evidence() -> dict[str, dict[str, str]]:
-    """Run every evidence tool once (the real agent tools, against whatever
-    AWS the tools are wired to); return tool name -> {vault_id, output}."""
+def collect_evidence(
+    tools: tuple[str, ...] = EVIDENCE_TOOLS,
+) -> dict[str, dict[str, str]]:
+    """Run each evidence tool once (the real agent tools, against whatever
+    AWS the tools are wired to); return tool name -> {vault_id, output}. The
+    vault ID is empty when a failed read gave the agent nothing to cite."""
     from swarm.tools import aws_tools
 
     collected: dict[str, dict[str, str]] = {}
-    for name in EVIDENCE_TOOLS:
+    for name in tools:
         output = getattr(aws_tools, name).run("")
         first = output.split("\n", 1)[0]
         collected[name] = {
-            "vault_id": first.removeprefix("Vault ID: ").strip(),
+            "vault_id": first.removeprefix("Vault ID: ").strip()
+            if first.startswith("Vault ID: ")
+            else "",
             "output": output,
         }
     return collected

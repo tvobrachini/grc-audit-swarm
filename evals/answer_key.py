@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -77,6 +78,11 @@ class Area(BaseModel):
                     "an area with no evidence tool needs default_expectation "
                     "'Not tested'"
                 )
+        if (self.evidence_kind == "none") == bool(self.evidence_sources):
+            raise ValueError(
+                "evidence_sources must name the tools' sources when a tool "
+                "covers the area, and be empty when none does"
+            )
         return self
 
 
@@ -106,6 +112,13 @@ class AnswerKey(BaseModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> AnswerKey:
+        if self.reviewed != (self.status == "REVIEWED") or (
+            self.reviewed and not self.reviewed_on
+        ):
+            raise ValueError(
+                "status REVIEWED needs reviewed_by and reviewed_on, and a key "
+                "that is not REVIEWED must not name a reviewer"
+            )
         ids = [s.id for s in self.scenarios]
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate scenario id")
@@ -149,6 +162,12 @@ class AnswerKey(BaseModel):
                 + "."
             )
         return UNREVIEWED_BANNER
+
+    def uncovered_sources(self, sources: Iterable[str]) -> list[str]:
+        """The evidence sources that no control area of this key cites: the
+        key was written before those tools existed and must be updated."""
+        cited = {s for a in self.areas.values() for s in a.evidence_sources}
+        return sorted(set(sources) - cited)
 
     def scenario(self, scenario_id: str) -> Scenario:
         for s in self.scenarios:

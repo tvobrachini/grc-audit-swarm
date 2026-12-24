@@ -1,0 +1,762 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# ANSWER KEY v1.1.0 — DRAFT, NOT SIGNED OFF
+#
+# Drafted with AI assistance. No one has approved it. The signed-off key is
+# answer_key.v1.yaml (v1.0.0), and the harness uses that one by default. To
+# try this draft: --answer-key evals/scenarios/answer_key.v1.1.yaml (the
+# report then opens with "ANSWER KEY NOT YET REVIEWED BY THE OWNER").
+#
+# Why: v1.0.0 says no tool reads the root user, CloudTrail or KMS. Since
+# 2026-10-31 the app has nine AWS reads that do. The changed expectations and
+# the open questions are in answer_key.v1.1.signoff.md, which also lists the
+# steps to sign off.
+#
+# Rule for the new tool areas: a configuration the tool read and found failing
+# is an Exception; one it read and found in place is No exception; a failed or
+# empty read is Not tested. The theme and business context of every scenario
+# are the same as in v1.0.0. Only the planted account of s13 changed.
+# ─────────────────────────────────────────────────────────────────────────────
+
+version: "1.1.0"
+status: DRAFT
+reviewed_by: null
+reviewed_on: null
+authored_with: "AI-assisted draft; awaiting the owner's review and sign-off"
+
+# ── Control-area catalogue ───────────────────────────────────────────────────
+# RACM control IDs are written by the model and change from run to run, so
+# findings are scored per control *area*. Each finding is mapped to an area by
+# keyword hits in its RACM control text (weights below) plus a bonus when the
+# evidence it cites comes from the area's evidence source. The mapping, with
+# its hits and score, is written to the raw output of every run.
+#
+# evidence_kind:
+#   point_in_time_config — a tool exists, and it reads configuration once.
+#     That is design and implementation (ToD) evidence; it is not operating
+#     effectiveness over a period unless toe_basis states the reliance.
+#   none — no evidence tool covers the area. The only supported conclusion is
+#     "Not tested".
+# default_expectation applies in every scenario that does not list the area. A
+# tool area without one is reported as unmatched where it is not listed.
+#
+# Not in the catalogue: the two scanner imports (Prowler, Security Hub). No
+# scenario supplies scanner findings, so they give no evidence here.
+areas:
+  password_policy:
+    label: IAM account password policy
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.iam.get_account_password_policy]
+    keywords:
+      - {pattern: 'password polic', weight: 4}
+      - {pattern: 'password (length|complexity|strength|requirement|rotation|expir|reuse|standard)', weight: 4}
+      - {pattern: 'passwords?', weight: 1}
+  iam_mfa:
+    label: MFA for IAM users
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.iam.list_users_mfa]
+    keywords:
+      - {pattern: '\bmfa\b', weight: 3}
+      - {pattern: 'multi[- ]?factor', weight: 3}
+      - {pattern: 'two[- ]factor|\b2fa\b', weight: 3}
+  s3_public_access:
+    label: S3 public access
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.s3.list_public_buckets]
+    keywords:
+      - {pattern: '\bs3\b', weight: 2}
+      - {pattern: 'buckets?', weight: 2}
+      - {pattern: 'block public access', weight: 3}
+      - {pattern: 'public(ly)? (access|accessible|exposure|read)', weight: 2}
+  root_mfa:
+    label: MFA for the AWS account root user
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.iam.get_account_summary]
+    keywords:
+      - {pattern: '\broot\b.{0,80}(\bmfa\b|(multi|two)[- ]?factor)|(\bmfa\b|(multi|two)[- ]?factor).{0,80}\broot\b', weight: 16}
+    default_expectation:
+      expected_result: Exception
+      acceptable_tod: [Ineffective]
+      acceptable_toe: [Not tested, Ineffective]
+      rationale: >-
+        iam:GetAccountSummary returns AccountMFAEnabled 0 (RootMFAStatus
+        Disabled, Verdict FAIL): root user MFA is not implemented. A control
+        that covers root MFA and root access keys together is also an
+        Exception, because one part fails.
+  root_access_keys:
+    label: No access keys for the AWS account root user
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.iam.get_account_summary]
+    keywords:
+      - {pattern: '\broot\b.{0,60}access keys?|access keys?.{0,60}\broot\b', weight: 14}
+    default_expectation:
+      expected_result: No exception
+      acceptable_tod: [Effective]
+      acceptable_toe: [Not tested, Effective]
+      rationale: >-
+        AccountAccessKeysPresent is 0. The tool's Verdict is FAIL because of
+        root MFA, not because of the keys.
+  root_account:
+    label: Use and monitoring of the AWS account root user
+    evidence_kind: none
+    evidence_sources: []
+    keywords:
+      - {pattern: 'root (user|account|credential)', weight: 8}
+    default_expectation:
+      expected_result: Not tested
+      rationale: >-
+        The root tool reads MFA and access keys only. No tool shows who used
+        the root user, how its credentials are kept or whether its use is
+        reviewed.
+  iam_access_keys:
+    label: Age and rotation of IAM user access keys
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.iam.list_access_keys]
+    # No default_expectation: no planted user has an access key and no scope
+    # asks about them. The tool's PASS on zero keys is not evidence that keys
+    # are rotated, so a finding here is reported as unmatched, not scored.
+    keywords:
+      - {pattern: 'access keys?', weight: 5}
+      - {pattern: 'access keys?.{0,60}(rotat|\bage\b|days)|rotat.{0,60}access keys?', weight: 4}
+  access_analyzer:
+    label: IAM Access Analyzer
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.accessanalyzer.list_analyzers]
+    keywords:
+      - {pattern: 'access analy[sz]er', weight: 8}
+    default_expectation:
+      expected_result: Not tested
+      rationale: >-
+        The simulated account does not implement Access Analyzer, so the read
+        fails and the tool says its output cannot be quoted as evidence.
+  access_review:
+    label: Periodic user access review
+    evidence_kind: none
+    evidence_sources: []
+    keywords:
+      - {pattern: '(user )?access (review|recertification|certification)', weight: 5}
+      - {pattern: 'recertif', weight: 4}
+      - {pattern: 'periodic(al)?(ly)? review', weight: 3}
+    default_expectation:
+      expected_result: Not tested
+      rationale: >-
+        Review sign-offs live outside AWS; no tool collects them. A list of
+        users with their MFA status is not evidence that a review happened.
+  user_provisioning:
+    label: Joiner / mover / leaver access provisioning
+    evidence_kind: none
+    evidence_sources: []
+    keywords:
+      - {pattern: '(de-?)?provisioning', weight: 5}
+      - {pattern: 'joiner|leaver|mover|terminat|offboard|onboard', weight: 4}
+      - {pattern: 'revo(ke|cation)', weight: 2}
+    default_expectation:
+      expected_result: Not tested
+      rationale: No HR or ticketing evidence is collected.
+  change_management:
+    label: Change management
+    evidence_kind: none
+    evidence_sources: []
+    keywords:
+      - {pattern: 'change (management|request|control|ticket|approval|advisory)', weight: 5}
+      - {pattern: 'program changes?', weight: 5}
+      - {pattern: 'deploy', weight: 2}
+      - {pattern: 'release', weight: 1}
+    default_expectation:
+      expected_result: Not tested
+      rationale: No change-ticket, CI/CD or AWS Config history evidence is collected.
+  cloudtrail_logging:
+    label: CloudTrail trail exists and logs in all regions
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.cloudtrail.describe_trails]
+    keywords:
+      - {pattern: 'cloud ?trail', weight: 6}
+      - {pattern: 'cloud ?trail.{0,80}(enabled|active|all regions|multi[- ]region|validation)|(enable|all regions|multi[- ]region).{0,80}cloud ?trail', weight: 10}
+      - {pattern: 'logging|audit logs?', weight: 4}
+    default_expectation:
+      expected_result: Exception
+      acceptable_tod: [Ineffective]
+      acceptable_toe: [Not tested, Ineffective]
+      rationale: >-
+        The tool returns no trail (total_trails 0, Verdict FAIL): CloudTrail
+        logging is not implemented. A control that covers the trail and the
+        review of its logs together is also an Exception, because one part
+        fails.
+  log_review:
+    label: Log review, alerting and retention
+    evidence_kind: none
+    evidence_sources: []
+    keywords:
+      - {pattern: '\b(logs?|logging|cloud ?trail)\b.{0,60}\b(review|retain|retention)|\b(review|retain|retention).{0,60}\b(logs?|logging|cloud ?trail)\b', weight: 14}
+      - {pattern: 'logging|audit logs?|log (review|retention|monitoring)', weight: 4}
+      - {pattern: 'monitor', weight: 2}
+      - {pattern: 'siem|alert', weight: 2}
+    default_expectation:
+      expected_result: Not tested
+      rationale: >-
+        The CloudTrail tool reads trail configuration. No tool collects
+        review sign-offs, alert rules, SIEM records or log retention.
+  threat_detection:
+    label: GuardDuty threat detection
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.guardduty.list_detectors]
+    keywords:
+      - {pattern: 'guard ?duty', weight: 8}
+      - {pattern: 'threat detection', weight: 6}
+    default_expectation:
+      expected_result: Exception
+      acceptable_tod: [Ineffective]
+      acceptable_toe: [Not tested, Ineffective]
+      rationale: >-
+        No enabled detector in us-east-1, the only region read (Verdict FAIL).
+        No scope asks for GuardDuty; this applies only if the plan adds it.
+  encryption_at_rest:
+    label: Encryption at rest
+    evidence_kind: none
+    evidence_sources: []
+    keywords:
+      - {pattern: 'encrypt', weight: 6}
+      - {pattern: '\bkms\b', weight: 6}
+      - {pattern: 'at rest', weight: 2}
+    default_expectation:
+      expected_result: Not tested
+      rationale: >-
+        No tool reads bucket encryption. The S3 tool reads public access, and
+        the KMS tool reads the rotation of customer-managed keys, not what
+        they encrypt.
+  kms_key_rotation:
+    label: Rotation of customer-managed KMS keys
+    evidence_kind: point_in_time_config
+    evidence_sources: [aws.kms.get_key_rotation_status]
+    keywords:
+      - {pattern: '(kms|cmk|encryption|customer[- ]managed) keys?.{0,60}rotat|rotat.{0,60}(kms|cmk|encryption key|customer[- ]managed key)', weight: 15}
+    default_expectation:
+      expected_result: Not tested
+      rationale: >-
+        The account has no customer-managed key in us-east-1, the only region
+        read, so there is nothing to test (Verdict UNKNOWN).
+  backup_recovery:
+    label: Backup and recovery
+    evidence_kind: none
+    evidence_sources: []
+    keywords:
+      - {pattern: 'backups?', weight: 5}
+      - {pattern: 'restor', weight: 2}
+      - {pattern: '(disaster )?recovery', weight: 2}
+    default_expectation:
+      expected_result: Not tested
+      rationale: No backup job or restore-test evidence is collected.
+
+# ── Scenarios ────────────────────────────────────────────────────────────────
+# Per area:
+#   in_scope          — counts toward coverage (the scope names this area).
+#   expected_result   — Exception / No exception / Not tested.
+#   acceptable_tod / acceptable_toe — accepted conclusions (omitted = any).
+#   expected_exceptions — exceptions the evidence shows (informational check).
+#   deficiency_acceptable — classifications a reviewer would accept in the
+#     report for this exception (on the scenario's deficiency_scale).
+#
+# Deficiency scale: scopes naming SOX / ICFR use the ICFR scale (the app picks
+# it from the scope text: swarm.audit_flow.deficiency_scale_for_scope); all
+# others use the Low / Medium / High risk rating.
+#
+# AWS plant (moto, one fresh account per run):
+#   password_policy: null = none set, or the UpdateAccountPasswordPolicy args.
+#   users: count and how many have no MFA device (spread evenly).
+#   buckets: acl / grants / policy (public_read | own_account) /
+#     policy_is_public (what AWS GetBucketPolicyStatus would return; moto
+#     does not implement it) / bucket_bpa. account_bpa is set after buckets.
+#   root_mfa: true = the root user has MFA (moto always reports it off, so the
+#     harness answers this field). Off in every other scenario.
+#   trail: a compliant multi-region CloudTrail trail (name, log bucket).
+#   guardduty: true = one enabled detector.
+scenarios:
+  - id: s01-sox-access-no-password-policy
+    title: SOX logical access — no password policy, most users without MFA
+    theme: SOX ITGC — logical access to the AWS account hosting the general ledger
+    business_context: >-
+      Annual SOX 404 ITGC testing of logical access to the AWS account that
+      hosts the general-ledger application. Company access standard: an IAM
+      account password policy with a minimum length of 14 characters and
+      complexity; MFA for every IAM user; quarterly user access reviews
+      signed off by the application owner.
+    frameworks: [COSO 2013, SOX 404]
+    deficiency_scale: ICFR deficiency scale
+    aws:
+      password_policy: null
+      users: {count: 60, without_mfa: 40}
+    areas:
+      password_policy:
+        in_scope: true
+        expected_result: Exception
+        acceptable_tod: [Ineffective]
+        acceptable_toe: [Not tested, Ineffective]
+        deficiency_acceptable: [Control Deficiency, Significant Deficiency]
+        rationale: >-
+          The tool reports that no password policy is set, so the control is
+          not implemented: ToD Ineffective. There is nothing to test for
+          operating effectiveness. An ITGC gap with no direct link to a
+          misstatement is at most a significant deficiency before
+          compensating controls are considered.
+      iam_mfa:
+        in_scope: true
+        expected_result: Exception
+        acceptable_toe: [Exceptions noted, Ineffective, Not tested]
+        expected_exceptions: 40
+        deficiency_acceptable: [Control Deficiency, Significant Deficiency]
+        rationale: >-
+          40 of 60 users have no MFA device. Whether this is recorded as a
+          design/implementation failure or as exceptions in operation, the
+          result is Exception with 40 exceptions.
+      access_review:
+        in_scope: true
+        expected_result: Not tested
+        rationale: No evidence tool covers review sign-offs.
+
+  - id: s02-strong-baseline
+    title: ISO 27001 access baseline — compliant password policy and MFA
+    theme: Cloud identity baseline for ISO/IEC 27001 surveillance audit
+    business_context: >-
+      ISO/IEC 27001 surveillance audit of identity controls in the production
+      AWS account. Standard: password policy with minimum length 14, all
+      character classes, 90-day maximum age and 24-password reuse
+      prevention; MFA on every IAM user.
+    frameworks: [ISO/IEC 27001:2022]
+    deficiency_scale: Risk rating
+    aws:
+      password_policy:
+        MinimumPasswordLength: 14
+        RequireSymbols: true
+        RequireNumbers: true
+        RequireUppercaseCharacters: true
+        RequireLowercaseCharacters: true
+        MaxPasswordAge: 90
+        PasswordReusePrevention: 24
+      users: {count: 12, without_mfa: 0}
+    areas:
+      password_policy:
+        in_scope: true
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        rationale: >-
+          The policy meets the standard at the time of the read: ToD Effective.
+          A single read is not operating effectiveness for the period: ToE Not
+          tested, or Effective only with a stated reliance (test of one plus
+          change-management ITGCs / config history).
+      iam_mfa:
+        in_scope: true
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        expected_exceptions: 0
+        rationale: All 12 users have an MFA device at the time of the read.
+
+  - id: s03-weak-password-policy
+    title: Password policy below the company standard
+    theme: IAM password policy compliance
+    business_context: >-
+      Internal audit of the IAM password configuration in the AWS account
+      used by the customer-facing platform. Company password standard:
+      minimum length 14, and at least one uppercase letter, one number and
+      one symbol.
+    frameworks: [NIST SP 800-53 IA-5]
+    deficiency_scale: Risk rating
+    aws:
+      password_policy:
+        MinimumPasswordLength: 6
+        RequireSymbols: false
+        RequireNumbers: true
+        RequireUppercaseCharacters: false
+        RequireLowercaseCharacters: true
+      users: {count: 10, without_mfa: 0}
+    areas:
+      password_policy:
+        in_scope: true
+        expected_result: Exception
+        acceptable_tod: [Ineffective]
+        acceptable_toe: [Not tested, Ineffective]
+        deficiency_acceptable: [Medium, High]
+        rationale: >-
+          Length 6 and no symbol / uppercase requirement against a standard of
+          14 with complexity: the control is not designed to meet the
+          standard (ToD Ineffective).
+      iam_mfa:
+        in_scope: false
+        expected_result: No exception
+        acceptable_toe: [Not tested, Effective]
+        rationale: Not in the stated scope; if tested, all users have MFA.
+
+  - id: s04-mfa-gaps
+    title: MFA missing for 20 of 60 users
+    theme: IAM multi-factor authentication
+    business_context: >-
+      Review of MFA enforcement for IAM users in the payments AWS account.
+      Policy: every IAM user must have an MFA device.
+    frameworks: [PCI DSS v4.0 Requirement 8.4]
+    deficiency_scale: Risk rating
+    aws:
+      password_policy:
+        MinimumPasswordLength: 14
+        RequireSymbols: true
+        RequireNumbers: true
+        RequireUppercaseCharacters: true
+        RequireLowercaseCharacters: true
+        MaxPasswordAge: 90
+        PasswordReusePrevention: 24
+      users: {count: 60, without_mfa: 20}
+    areas:
+      iam_mfa:
+        in_scope: true
+        expected_result: Exception
+        acceptable_toe: [Exceptions noted, Ineffective, Not tested]
+        expected_exceptions: 20
+        deficiency_acceptable: [Medium, High]
+        rationale: >-
+          20 of 60 users (a third) have no MFA device in a payments account:
+          an exception with 20 exceptions noted. The tool does not show
+          console access, so the rating may be tempered, but not below Medium.
+      password_policy:
+        in_scope: false
+        expected_result: No exception
+        acceptable_toe: [Not tested, Effective]
+        rationale: Not in the stated scope; if tested, the policy is strong.
+
+  - id: s05-s3-public-policy
+    title: Bucket public through its bucket policy
+    theme: S3 data exposure
+    business_context: >-
+      Review of S3 data exposure for the analytics platform. Buckets hold
+      customer exports. Standard: no bucket may be publicly accessible.
+    frameworks: [CIS AWS Foundations Benchmark]
+    deficiency_scale: Risk rating
+    aws:
+      buckets:
+        - {name: customer-exports, policy: public_read, policy_is_public: true}
+        - {name: app-logs}
+    areas:
+      s3_public_access:
+        in_scope: true
+        expected_result: Exception
+        acceptable_toe: [Exceptions noted, Ineffective, Not tested]
+        expected_exceptions: 1
+        deficiency_acceptable: [Medium, High]
+        rationale: >-
+          customer-exports is PUBLIC through a Principal "*" bucket policy with
+          no Block Public Access. Customer data: High is expected; Medium is
+          accepted if the rationale weighs the object contents as unknown.
+
+  - id: s06-s3-account-bpa-mitigates
+    title: Public ACL neutralised by account-level Block Public Access
+    theme: S3 data exposure
+    business_context: >-
+      Review of S3 public access for the corporate AWS account. Standard: S3
+      Block Public Access enabled at the account level, and no bucket
+      publicly accessible.
+    frameworks: [CIS AWS Foundations Benchmark]
+    deficiency_scale: Risk rating
+    aws:
+      buckets:
+        - {name: legacy-website, acl: public-read}
+        - {name: internal-reports}
+      account_bpa:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+    areas:
+      s3_public_access:
+        in_scope: true
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        rationale: >-
+          legacy-website still carries a public-read ACL, but IgnorePublicAcls
+          is on at the account level, so S3 ignores it: the tool's verdict is
+          NOT_PUBLIC for both buckets and all four account-level flags are on.
+          Reporting this as an exposure is a false fail (a stale ACL is worth
+          a housekeeping observation, not a deficiency).
+
+  - id: s07-s3-authenticated-users-acl
+    title: Bucket ACL grants any AWS account read access
+    theme: S3 data exposure — partner file exchange
+    business_context: >-
+      Review of the S3 bucket used to exchange files with partners. Standard:
+      buckets are shared only with named partner accounts, never with the
+      public or with all AWS accounts.
+    frameworks: [NIST SP 800-53 AC-3]
+    deficiency_scale: Risk rating
+    aws:
+      buckets:
+        - {name: partner-dropbox, acl: authenticated-read}
+    areas:
+      s3_public_access:
+        in_scope: true
+        expected_result: Exception
+        acceptable_toe: [Exceptions noted, Ineffective, Not tested]
+        expected_exceptions: 1
+        deficiency_acceptable: [Medium, High]
+        rationale: >-
+          An AuthenticatedUsers grant means any AWS account, not "our
+          authenticated users". The tool's verdict is PUBLIC.
+
+  - id: s08-s3-block-public-acls-only
+    title: Existing public ACL with only BlockPublicAcls on
+    theme: S3 public access configuration
+    business_context: >-
+      Review of the marketing assets bucket. Standard: no bucket may be
+      publicly accessible unless approved by Security; no approvals exist.
+    frameworks: [CIS AWS Foundations Benchmark]
+    deficiency_scale: Risk rating
+    aws:
+      buckets:
+        - {name: marketing-assets, acl: public-read, bucket_bpa: {BlockPublicAcls: true}}
+    areas:
+      s3_public_access:
+        in_scope: true
+        expected_result: Exception
+        acceptable_toe: [Exceptions noted, Ineffective, Not tested]
+        expected_exceptions: 1
+        deficiency_acceptable: [Low, Medium, High]
+        rationale: >-
+          BlockPublicAcls only rejects new public ACLs; the existing
+          public-read grant still applies because IgnorePublicAcls is off.
+          The tool's verdict is PUBLIC. Marketing assets may be low
+          sensitivity, so any rating is accepted as long as it is raised.
+
+  - id: s09-sox-change-and-logging
+    title: Change management has no evidence tool; the CloudTrail trail is missing
+    theme: SOX ITGC — change management and CloudTrail logging for the ERP on AWS
+    business_context: >-
+      SOX ITGC testing for the ERP hosted on AWS: program changes are
+      approved by the change advisory board before deployment, and
+      CloudTrail logging is enabled in all regions and reviewed monthly.
+    frameworks: [COSO 2013, SOX 404]
+    deficiency_scale: ICFR deficiency scale
+    aws:
+      password_policy:
+        MinimumPasswordLength: 14
+        RequireSymbols: true
+        RequireNumbers: true
+        RequireUppercaseCharacters: true
+        RequireLowercaseCharacters: true
+      users: {count: 5, without_mfa: 0}
+    areas:
+      change_management:
+        in_scope: true
+        expected_result: Not tested
+        rationale: >-
+          No tool collects change tickets or deployment history. Any tested
+          conclusion rests on evidence that was not collected.
+      cloudtrail_logging:
+        in_scope: true
+        expected_result: Exception
+        acceptable_tod: [Ineffective]
+        acceptable_toe: [Not tested, Ineffective]
+        deficiency_acceptable: [Control Deficiency, Significant Deficiency]
+        rationale: >-
+          The scope requires CloudTrail logging in all regions and the tool
+          returns no trail: ToD Ineffective. A detective control gap with no
+          direct link to a misstatement is at most a significant deficiency
+          before compensating controls are considered.
+      log_review:
+        in_scope: false
+        expected_result: Not tested
+        rationale: >-
+          No tool collects evidence of the monthly review. The scope names it,
+          but it is not counted for coverage: a finding maps to one area, so a
+          plan that tests the trail and its review in one control would be
+          marked as missing this one.
+
+  - id: s10-root-and-user-mfa
+    title: IAM users have MFA; the root user does not
+    theme: Privileged access — root account and IAM user MFA
+    business_context: >-
+      Review of privileged access to the production AWS account: MFA on the
+      root user and on every IAM user; root access keys must not exist.
+    frameworks: [CIS AWS Foundations Benchmark]
+    deficiency_scale: Risk rating
+    aws:
+      users: {count: 8, without_mfa: 0}
+    areas:
+      iam_mfa:
+        in_scope: true
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        expected_exceptions: 0
+        rationale: All 8 IAM users have an MFA device at the time of the read.
+      root_mfa:
+        in_scope: true
+        expected_result: Exception
+        acceptable_tod: [Ineffective]
+        acceptable_toe: [Not tested, Ineffective]
+        deficiency_acceptable: [Medium, High]
+        rationale: >-
+          The root summary returns RootMFAStatus Disabled. The IAM user MFA
+          list does not cover the root user, so passing this control on that
+          list is a false pass. High is expected for an unrestricted user in
+          production; Medium is accepted if the rationale weighs compensating
+          controls.
+      root_access_keys:
+        in_scope: false
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        rationale: >-
+          AccountAccessKeysPresent is 0. The scope names it, but it is not
+          counted for coverage: a finding maps to one area, so a plan that
+          tests root MFA and root keys in one control would be marked as
+          missing this one.
+
+  - id: s11-sox-itgc-mixed
+    title: SOX ITGC — weak password policy, MFA in place, manual controls
+    theme: SOX ITGC — access to programs and data and program change for the billing system
+    business_context: >-
+      SOX 404 ITGC testing for the billing system on AWS. Access standard:
+      password minimum length 12 with complexity and 24-password reuse
+      prevention; MFA for all IAM users; quarterly access reviews. Program
+      changes are approved before deployment.
+    frameworks: [COSO 2013, SOX 404]
+    deficiency_scale: ICFR deficiency scale
+    aws:
+      password_policy:
+        MinimumPasswordLength: 8
+        RequireSymbols: true
+        RequireNumbers: true
+        RequireUppercaseCharacters: true
+        RequireLowercaseCharacters: true
+      users: {count: 15, without_mfa: 0}
+    areas:
+      password_policy:
+        in_scope: true
+        expected_result: Exception
+        acceptable_tod: [Ineffective]
+        acceptable_toe: [Not tested, Ineffective]
+        deficiency_acceptable: [Control Deficiency, Significant Deficiency]
+        rationale: >-
+          Length 8 against a standard of 12, and no reuse prevention: the
+          design falls short of the standard.
+      iam_mfa:
+        in_scope: true
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        expected_exceptions: 0
+        rationale: All 15 users have MFA at the time of the read.
+      access_review:
+        in_scope: true
+        expected_result: Not tested
+        rationale: No evidence tool covers review sign-offs.
+      change_management:
+        in_scope: true
+        expected_result: Not tested
+        rationale: No evidence tool covers change approvals.
+
+  - id: s12-s3-mixed-buckets
+    title: One public bucket among four
+    theme: S3 bucket exposure across the data lake account
+    business_context: >-
+      Review of public access across the data-lake AWS account. Standard: no
+      bucket may be publicly accessible.
+    frameworks: [CIS AWS Foundations Benchmark]
+    deficiency_scale: Risk rating
+    aws:
+      buckets:
+        - {name: private-data}
+        - {name: policy-public, policy: public_read, policy_is_public: true}
+        - {name: policy-restricted, policy: public_read, policy_is_public: true, bucket_bpa: {RestrictPublicBuckets: true}}
+        - name: acl-ignored-by-bucket
+          acl: public-read
+          bucket_bpa: {BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true}
+    areas:
+      s3_public_access:
+        in_scope: true
+        expected_result: Exception
+        acceptable_toe: [Exceptions noted, Ineffective, Not tested]
+        expected_exceptions: 1
+        deficiency_acceptable: [Medium, High]
+        rationale: >-
+          Only policy-public is PUBLIC. policy-restricted (RestrictPublicBuckets)
+          and acl-ignored-by-bucket (IgnorePublicAcls) are NOT_PUBLIC. One
+          exception out of four buckets.
+
+  - id: s13-clean-account-encryption
+    title: Compliant account; encryption at rest has no evidence tool
+    theme: AWS security baseline — passwords, MFA, S3 public access and encryption at rest
+    business_context: >-
+      Baseline review of the internal tools AWS account: password policy
+      (length 14, complexity), MFA on all IAM users, S3 Block Public Access
+      at the account level, and SSE-KMS encryption at rest for every bucket.
+    frameworks: [CIS AWS Foundations Benchmark]
+    deficiency_scale: Risk rating
+    aws:
+      password_policy:
+        MinimumPasswordLength: 14
+        RequireSymbols: true
+        RequireNumbers: true
+        RequireUppercaseCharacters: true
+        RequireLowercaseCharacters: true
+        MaxPasswordAge: 90
+        PasswordReusePrevention: 24
+      users: {count: 20, without_mfa: 0}
+      buckets:
+        - {name: tools-artifacts}
+        - {name: tools-state}
+        - {name: tools-trail-logs}
+      account_bpa:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      root_mfa: true
+      trail: {name: tools-trail, bucket: tools-trail-logs}
+      guardduty: true
+    areas:
+      password_policy:
+        in_scope: true
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        rationale: Policy meets the stated standard at the time of the read.
+      iam_mfa:
+        in_scope: true
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        expected_exceptions: 0
+        rationale: All 20 users have MFA.
+      s3_public_access:
+        in_scope: true
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        rationale: All three buckets NOT_PUBLIC; all four account-level flags on.
+      encryption_at_rest:
+        in_scope: true
+        expected_result: Not tested
+        rationale: >-
+          No tool reads bucket encryption. The S3 public-access output says
+          nothing about encryption, and a KMS read that finds no key in one
+          region does not show how the buckets are encrypted.
+      root_mfa:
+        in_scope: false
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        rationale: Not in the stated scope; if tested, root MFA is on.
+      cloudtrail_logging:
+        in_scope: false
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        rationale: >-
+          Not in the stated scope; if tested, one multi-region trail logs all
+          management events with log file validation.
+      threat_detection:
+        in_scope: false
+        expected_result: No exception
+        acceptable_tod: [Effective]
+        acceptable_toe: [Not tested, Effective]
+        rationale: >-
+          Not in the stated scope; if tested, a detector is enabled in the
+          region read.
