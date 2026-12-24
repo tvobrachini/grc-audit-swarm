@@ -16,6 +16,7 @@ function verification(overrides: Partial<TrailVerification>): TrailVerification 
     anchored: false,
     head_hash: null,
     changed_since_approval: [],
+    decisions_changed: [],
     detail: "",
     ...overrides,
   };

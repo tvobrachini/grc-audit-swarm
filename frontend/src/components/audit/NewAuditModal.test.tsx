@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -74,5 +75,33 @@ describe("NewAuditModal", () => {
         frameworks: ["COSO 2013", "NIST SP 800-53", "CIS Controls"],
       })
     );
+  });
+
+  it("takes focus, closes on Escape and gives focus back", async () => {
+    const user = userEvent.setup();
+    function Opener() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button onClick={() => setOpen(true)}>New</button>
+          {open && <NewAuditModal onClose={() => setOpen(false)} onCreated={vi.fn()} />}
+        </>
+      );
+    }
+    renderWithClient(<Opener />);
+    await user.click(screen.getByRole("button", { name: "New" }));
+    expect(screen.getByPlaceholderText(/S3 Exposure Assessment/i)).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New" })).toHaveFocus();
+  });
+
+  it("names the close button", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    renderWithClient(<NewAuditModal onClose={onClose} onCreated={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalled();
   });
 });

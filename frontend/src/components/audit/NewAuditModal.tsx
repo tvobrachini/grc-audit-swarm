@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, describeError, getReviewerToken, setReviewerToken } from "@/api/client";
@@ -32,6 +32,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   const [reviewerToken, setReviewerTokenInput] = useState(getReviewerToken);
   const [frameworks, setFrameworks] = useState(DEFAULT_FRAMEWORKS);
   const [scopeFile, setScopeFile] = useState<File | null>(null);
+  const themeRef = useRef<HTMLInputElement>(null);
   const documentTooLarge = scopeFile !== null && scopeFile.size > MAX_DOCUMENT_BYTES;
 
   const mutation = useMutation({
@@ -54,17 +55,32 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
     },
   });
 
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    themeRef.current?.focus();
+    return () => opener?.focus();
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   const toggleFramework = (fw: string) =>
     setFrameworks((prev) =>
       prev.includes(fw) ? prev.filter((f) => f !== fw) : [...prev, fw]
     );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
       <div
-        className="w-full max-w-lg rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-surface)] p-6 shadow-2xl"
+        className="max-h-full w-full max-w-lg overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-surface)] p-6 shadow-2xl"
         role="dialog"
         aria-modal="true"
+        aria-label="New Audit"
       >
         <div className="mb-5 flex items-center justify-between">
           <h2 className="text-base font-semibold text-[var(--color-text-primary)]">
@@ -72,6 +88,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
           </h2>
           <button
             onClick={onClose}
+            aria-label="Close"
             className="rounded p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
           >
             <X size={16} />
@@ -84,6 +101,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               Audit Theme
             </label>
             <input
+              ref={themeRef}
               type="text"
               value={theme}
               onChange={(e) => setTheme(e.target.value)}

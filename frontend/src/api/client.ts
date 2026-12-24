@@ -57,6 +57,8 @@ export interface TrailVerification {
   anchored: boolean;
   head_hash: string | null;
   changed_since_approval: string[];
+  /** Decisions that no longer match their trail entry ("decision_changed"). */
+  decisions_changed: string[];
   detail: string;
 }
 
@@ -128,9 +130,8 @@ export interface DeficiencyView {
 export interface GenerationRunSummary {
   run_id: string;
   phase: number;
-  artifact: string;
   started_at: string;
-  completed_at: string | null;
+  ended_at: string | null;
   provider: string;
   model: string;
   qa_provider: string;
@@ -144,8 +145,6 @@ export interface GenerationRunSummary {
   demo_mode: boolean;
   attempts: number;
   outcome: string;
-  artifact_digest: string | null;
-  qa_verdict_summary: string | null;
 }
 
 export interface ReviewerChangeRate {

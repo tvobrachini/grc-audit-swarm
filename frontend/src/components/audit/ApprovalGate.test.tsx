@@ -223,4 +223,10 @@ describe("ApprovalGate", () => {
     expect(screen.getByText(/Gate 2 — Fieldwork Review/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /approve & proceed/i })).toBeInTheDocument();
   });
+
+  it("labels the name and token inputs", () => {
+    renderWithClient(<ApprovalGate session={makeSession({ status: "WAITING_HUMAN_GATE_2" })} />);
+    expect(screen.getByLabelText(/Approver name \/ ID/)).toHaveAttribute("type", "text");
+    expect(screen.getByLabelText(/Reviewer token/)).toHaveAttribute("type", "password");
+  });
 });

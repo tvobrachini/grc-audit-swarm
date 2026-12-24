@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle, ClipboardList, Loader2, Undo2 } from "lucide-react";
 import { ApiError, api, describeError } from "@/api/client";
@@ -44,6 +44,7 @@ function ApprovalGateInner({ session }: Props) {
   const qc = useQueryClient();
   const [showReturn, setShowReturn] = useState(false);
   const [notes, setNotes] = useState("");
+  const nameId = useId();
   const { name, setName, token, setToken } = useReviewerIdentity();
   const gateInfo = GATE_INFO[session.status];
   const missing = gateInfo ? session.effective?.missing_for_gate[String(gateInfo.gate)] : undefined;
@@ -127,12 +128,16 @@ function ApprovalGateInner({ session }: Props) {
         </div>
       )}
 
-      <label className="mb-1 block text-[11px] font-medium text-[var(--color-text-secondary)]">
+      <label
+        htmlFor={nameId}
+        className="mb-1 block text-[11px] font-medium text-[var(--color-text-secondary)]"
+      >
         Approver name / ID — a different person from the preparer (and, at Gate
         3, from the Gate 2 approver)
       </label>
       <div className="mb-2 flex gap-2">
         <input
+          id={nameId}
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -144,6 +149,7 @@ function ApprovalGateInner({ session }: Props) {
           value={token}
           onChange={(e) => setToken(e.target.value)}
           placeholder="Reviewer token (optional)"
+          aria-label="Reviewer token (optional)"
           autoComplete="off"
           className="flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none focus:border-amber-500"
         />
