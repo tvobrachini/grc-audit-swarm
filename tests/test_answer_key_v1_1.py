@@ -258,8 +258,10 @@ def test_draft_is_not_signed_off_and_is_not_the_default():
 )
 def test_key_with_a_partial_sign_off_does_not_load(change):
     data = yaml.safe_load(DRAFT_PATH.read_text(encoding="utf-8"))
+    unsigned = {**data, "status": "DRAFT", "reviewed_by": None, "reviewed_on": None}
+    AnswerKey.model_validate(unsigned)
     with pytest.raises(ValueError, match="status REVIEWED needs"):
-        AnswerKey.model_validate({**data, **change})
+        AnswerKey.model_validate({**unsigned, **change})
 
 
 @pytest.mark.parametrize(

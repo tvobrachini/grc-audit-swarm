@@ -49,6 +49,6 @@ IAM access key age gets no expectation. No simulated user has an access key, and
 1. Edit `answer_key.v1.1.yaml` where you disagree.
 2. Set `status: REVIEWED`, `reviewed_by` and `reviewed_on`, and replace the DRAFT header. The key does not load if only some of the three fields are set.
 3. Point `DEFAULT_ANSWER_KEY` in `evals/answer_key.py` at the new file.
-4. Update the eight tests that describe v1.0.0 as the default (in `test_llm_eval.py`, `test_llm_eval_scoring.py` and `test_answer_key_v1_1.py`), with a `TEST-CHANGE:` line in the commit, and `docs/EVALUATION.md`.
+4. Update the nine tests that describe v1.0.0 as the default or v1.1.0 as a draft (in `test_llm_eval.py`, `test_llm_eval_scoring.py` and `test_answer_key_v1_1.py`), with a `TEST-CHANGE:` line in the commit, and `docs/EVALUATION.md`.
 
 Until then the harness uses v1.0.0, because it is the only approved key. Sign off before the first real-model run: v1.0.0 scores root and CloudTrail findings wrongly.
