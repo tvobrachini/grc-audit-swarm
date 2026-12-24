@@ -94,7 +94,7 @@ uv run python -m evals.run --runs 1 --scenarios s01,s06,s09 --out evals/results/
     --usd-per-mtok-input 0.30 --usd-per-mtok-output 2.50
 ```
 
-Other options: `--skip-qa-seeding`, `--on-qa-reject stop`, `--answer-key <yaml>`, `--env-file <path>`, `-v`.
+Other options: `--skip-qa-seeding`, `--on-qa-reject stop`, `--answer-key <yaml>`, `--env-file <path>` (default `.env` if it exists; a path you name must exist), `-v`.
 
 Outputs in `--out`:
 

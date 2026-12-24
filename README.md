@@ -147,7 +147,7 @@ More screenshots (QA rejection / retry / override, control attributes, return-fo
 
 - **Decision support only.** The output is a draft for a qualified auditor, not an audit opinion, and does not replace engagement supervision.
 - **Not benchmarked yet.** No measured accuracy, precision, time-saving or cost figures exist for the LLM layer; the harness is built and the answer key is signed off, but no real-model run has been published.
-- **QA is another LLM,** run at temperature 0 to reduce (not remove) variance. A QA approval does not show the output is correct.
+- **QA is another LLM,** run at temperature 0, where the model accepts one, to reduce (not remove) variance. A QA approval does not show the output is correct.
 - **Reviewer identity is self-declared by default,** compared as typed names against one shared API token. Optional per-reviewer tokens (`REVIEWER_TOKENS_FILE`) tie each action to an issued token instead; that is not SSO and has no MFA. See [Security and data handling](docs/SECURITY-AND-DATA.md#per-reviewer-tokens).
 - **The approval trail is tamper-evident, not tamper-proof.** Its hash chain detects edits and reordering; detecting entries cut from the end depends on where you keep a separate anchor file, which this repository does not configure for you.
 - **AWS evidence coverage is focused on core cloud security and ITGCs:** IAM password policy, IAM user MFA, IAM root account summary, IAM access key age/rotation, S3 Block Public Access, CloudTrail multi-region trails, KMS CMK rotation, GuardDuty detectors, and IAM Access Analyzer, plus imported Prowler and AWS Security Hub findings.

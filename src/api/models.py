@@ -112,8 +112,9 @@ class GenerationRunSummary(BaseModel):
     model: str
     qa_provider: str
     qa_model: str
-    temperature: float
-    qa_temperature: float
+    # None: no temperature was sent (the model takes none, or no model was called)
+    temperature: float | None
+    qa_temperature: float | None
     crewai_version: str  # legacy name; holds the agent-runtime version label
     app_version: str
     prompt_fingerprint: str
