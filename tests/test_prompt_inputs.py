@@ -31,7 +31,7 @@ from flow_builders import (  # type: ignore[import-not-found]
 )
 
 from swarm.crews._compat import interpolate_only
-from swarm.schema import QA_PushbackSchema
+from swarm.schema import AuditFindingSchema, QA_PushbackSchema
 
 CONFIG_DIR = Path(__file__).parent.parent / "src" / "swarm" / "config"
 # Same pattern the crew runtime uses for template variables.
@@ -220,6 +220,15 @@ class TestFieldworkTestPlan:
         ):
             rendered = interpolate_only(tasks[name]["description"], inputs)
             assert "ToD: 1. Inspect policy" in rendered, name
+
+    def test_quote_instructions_match_what_the_quote_check_accepts(self):
+        with open(CONFIG_DIR / "fieldwork_tasks.yaml", encoding="utf-8") as f:
+            task = yaml.safe_load(f)["execution_evaluation_task"]["description"]
+        rule = next(ln for ln in task.split("\n") if "exact_quote_from_evidence" in ln)
+        field = AuditFindingSchema.model_fields["exact_quote_from_evidence"]
+        for text in (rule, field.description or ""):
+            assert "whole lines" in text
+            assert "failed read" in text
 
 
 class TestDeficiencyScale:

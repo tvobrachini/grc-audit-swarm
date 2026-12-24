@@ -95,11 +95,13 @@ one space — with other control characters dropped and titles/ids capped at
 240 characters. A crafted field therefore cannot add a separate, quotable
 line (for example a forged `[PASS]` finding) to the evidence text.
 
-A quote from one of these summaries must be one or more **whole lines**
-(leading spaces may be left out); a part of a line is refused. The importers
-record this rule in the vault record's metadata (`quote_rule`). Every line
-starts with something the importer wrote, such as the finding's real status, so
-text inside a field cannot be quoted as a result, whatever it says. Compliance
+A quote from one of these summaries must be one or more consecutive **whole
+lines** (spaces and line-break style at the ends of a line do not matter); a
+part of a line is refused. The importers record this rule in the vault record's
+metadata (`quote_rule`). On every line with scanner text, something the importer
+wrote comes first: the finding's real status (`[FAIL] severity=…`), or the real
+counts for a check or generator (`- [1 FAIL] check <id> (<title>)`). Text inside
+a field therefore cannot be quoted without the real result before it. Compliance
 mappings are on their own line, which keeps the finding line short enough to
 copy. Square brackets and double quotes inside a field become `(`, `)` and `'`,
 and invisible characters are dropped, so that a reader can tell field text from

@@ -49,8 +49,9 @@ _UUID_RE = re.compile(
 _MIN_QUOTE_LENGTH = 15
 
 # ``metadata.quote_rule`` of a record that holds third-party text (scanner
-# findings): only whole lines can be quoted. Every line starts with something the
-# importer wrote, so text inside a field cannot be passed off as a result.
+# findings): only whole lines can be quoted. On every line the importer writes the
+# real status or counts before any scanner text, so that text inside a field
+# cannot be passed off as a result.
 WHOLE_LINES = "whole_lines"
 
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
@@ -232,20 +233,17 @@ def _quotable_parts(payload: str, record: dict[str, Any]) -> list[str]:
 
 def _quote_matches(quote: str, text: str, record: dict[str, Any]) -> bool:
     """Whether ``text`` contains the quote, under the record's quote rule."""
-    if quote not in text:
-        return False
     rule = (record.get("metadata") or {}).get("quote_rule")
     if rule is None:
-        return True
+        return quote in text
     if rule != WHOLE_LINES:
         return False
-    # Indentation around the quote may be left out.
-    lines = text.split("\n")
-    wanted = quote.strip()
-    size = wanted.count("\n") + 1
+    # Whitespace at the ends of a line (indentation, a CR) does not matter.
+    lines = [line.strip() for line in text.split("\n")]
+    wanted = [line.strip() for line in quote.strip().split("\n")]
     return any(
-        "\n".join(lines[i : i + size]).strip() == wanted
-        for i in range(len(lines) - size + 1)
+        lines[i : i + len(wanted)] == wanted
+        for i in range(len(lines) - len(wanted) + 1)
     )
 
 

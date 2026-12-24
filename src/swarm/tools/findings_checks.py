@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -268,7 +269,9 @@ def _normalize_ocsf_record(rec: dict) -> NormalizedFinding:
     unmapped = _dict_field(rec, "unmapped")
     resources = _list_field(rec, "resources")
 
-    check_id = metadata.get("event_code") or finding_info.get("uid")
+    check_id = clean_field(metadata.get("event_code") or "") or clean_field(
+        finding_info.get("uid") or ""
+    )
     if not check_id:
         raise ValueError(
             "OCSF record has neither metadata.event_code nor finding_info.uid"
@@ -289,7 +292,7 @@ def _normalize_ocsf_record(rec: dict) -> NormalizedFinding:
     resource_uid = first_resource.get("uid") or first_resource.get("name")
 
     return NormalizedFinding(
-        check_id=clean_field(check_id),
+        check_id=check_id,
         title=clean_field(finding_info.get("title") or check_id),
         status=_known_status(status, _PROWLER_STATUSES),
         severity=clean_field(str(severity).lower(), _TRUNCATE_SHORT),
@@ -302,12 +305,12 @@ def _normalize_ocsf_record(rec: dict) -> NormalizedFinding:
 
 
 def _normalize_legacy_record(rec: dict) -> NormalizedFinding:
-    check_id = rec.get("CheckID")
+    check_id = clean_field(rec.get("CheckID") or "")
     if not check_id:
         raise ValueError("legacy Prowler record has no CheckID")
     resource_uid = rec.get("ResourceArn") or rec.get("ResourceId")
     return NormalizedFinding(
-        check_id=clean_field(check_id),
+        check_id=check_id,
         title=clean_field(rec.get("CheckTitle") or check_id),
         status=_known_status(rec.get("Status"), _PROWLER_STATUSES),
         severity=clean_field(
@@ -432,11 +435,29 @@ def _parse_prowler_records(raw_text: str) -> ProwlerParseResult:
     )
 
 
-def _status_counts(statuses: list[str]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for s in statuses:
-        counts[s] = counts.get(s, 0) + 1
-    return counts
+def _status_counts(statuses: list[str]) -> list[str]:
+    """``["2 FAIL", "7 PASS"]``."""
+    return [f"{count} {status}" for status, count in sorted(Counter(statuses).items())]
+
+
+def _summary_line(total: str, statuses: list[str], errors: list[str]) -> str:
+    parts = [f"Summary: {total}", *_status_counts(statuses)]
+    if errors:
+        parts.append(f"{len(errors)} unparseable record(s) skipped")
+    return ", ".join(parts)
+
+
+def _error_lines(errors: list[str]) -> list[str]:
+    if not errors:
+        return []
+    lines = ["", "Unparseable records (skipped, not counted as findings):"]
+    lines += [f"- {err}" for err in errors[:MAX_DETAIL_LINES]]
+    if len(errors) > MAX_DETAIL_LINES:
+        lines.append(
+            f"... {len(errors) - MAX_DETAIL_LINES} further unparseable record(s) "
+            f"not listed (limit: {MAX_DETAIL_LINES})."
+        )
+    return lines
 
 
 def _counts_by_severity(findings: list[tuple[str, str]]) -> str:
@@ -447,8 +468,7 @@ def _counts_by_severity(findings: list[tuple[str, str]]) -> str:
         severity = severity.lower() if severity.lower() in _SEVERITY_RANK else "other"
         by_severity.setdefault(severity, []).append(status)
     return "; ".join(
-        f"{severity} "
-        + ", ".join(f"{v} {k}" for k, v in sorted(_status_counts(statuses).items()))
+        f"{severity} " + ", ".join(_status_counts(statuses))
         for severity, statuses in by_severity.items()
     )
 
@@ -460,19 +480,16 @@ def build_prowler_summary(result: ProwlerParseResult) -> str:
     ``swarm.tools.findings_tools``), so the audit agents can copy any line
     of it verbatim and have the vault confirm the quote.
     """
-    counts = _status_counts([f.status for f in result.findings])
     lines: list[str] = [
         f"Prowler findings import (format: {result.format}, "
         f"tool version: {result.tool_version or 'not present in file'}, "
         f"latest finding timestamp in file: {result.generated_at or 'not present in file'})",
         HONESTY_NOTE,
         "",
-        f"Summary: {len(result.findings)} findings parsed, "
-        + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
-        + (
-            f", {len(result.errors)} unparseable record(s) skipped"
-            if result.errors
-            else ""
+        _summary_line(
+            f"{len(result.findings)} findings parsed",
+            [f.status for f in result.findings],
+            result.errors,
         ),
         "",
     ]
@@ -513,9 +530,10 @@ def build_prowler_summary(result: ProwlerParseResult) -> str:
     omitted = 0
     for check_id in ordered[:MAX_CHECKS]:
         group = sorted(by_check[check_id], key=finding_key)
-        check_counts = _status_counts([f.status for f in group])
-        counts_str = ", ".join(f"{v} {k}" for k, v in sorted(check_counts.items()))
-        lines.append(f"- {check_id} ({group[0].title}): {counts_str}")
+        # Counts before the scanner's text: a line that opened with an id could
+        # be made to read like the result of a passing check.
+        counts = ", ".join(_status_counts([f.status for f in group]))
+        lines.append(f"- [{counts}] check {check_id} ({group[0].title})")
         shown = 0
         for f in group:
             if id(f) not in detailed:
@@ -544,13 +562,7 @@ def build_prowler_summary(result: ProwlerParseResult) -> str:
             "lines and the overall Summary line above include them."
         )
 
-    if result.errors:
-        lines.append("")
-        lines.append("Unparseable records (skipped, not counted as findings):")
-        for err in result.errors[:MAX_DETAIL_LINES]:
-            lines.append(f"- {err}")
-
-    return "\n".join(lines)
+    return "\n".join(lines + _error_lines(result.errors))
 
 
 # ─── AWS Security Hub (ASFF) ──────────────────────────────────────────────────
@@ -612,7 +624,7 @@ def collect_securityhub_findings(
 
 
 def _normalize_asff_record(rec: dict) -> NormalizedSecurityHubFinding:
-    finding_id = rec.get("Id")
+    finding_id = clean_field(rec.get("Id") or "", _TRUNCATE_RESOURCE)
     if not finding_id:
         raise ValueError("ASFF record has no Id")
     compliance = _dict_field(rec, "Compliance")
@@ -640,7 +652,7 @@ def _normalize_asff_record(rec: dict) -> NormalizedSecurityHubFinding:
         return clean_field(str(value).upper(), _TRUNCATE_SHORT)
 
     return NormalizedSecurityHubFinding(
-        finding_id=clean_field(finding_id, _TRUNCATE_RESOURCE),
+        finding_id=finding_id,
         title=clean_field(rec.get("Title") or finding_id),
         compliance_status=_known_status(
             compliance.get("Status") or "NOT_AVAILABLE", _ASFF_STATUSES
@@ -692,7 +704,6 @@ def build_securityhub_summary(
     Registered verbatim as evidence (see ``swarm.tools.findings_tools``),
     same as :func:`build_prowler_summary`.
     """
-    counts = _status_counts([f.compliance_status for f in result.findings])
     filter_desc = clean_field(
         ", ".join(
             f"{name}={[c['Value'] for c in conds]}"
@@ -706,18 +717,15 @@ def build_securityhub_summary(
         + f"filters: {filter_desc})",
         HONESTY_NOTE,
         "",
-        f"Summary: {len(result.findings)} findings read"
-        + (
-            " (truncated at the configured limit; more findings exist)"
-            if truncated
-            else ""
-        )
-        + ", "
-        + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
-        + (
-            f", {len(result.errors)} unparseable record(s) skipped"
-            if result.errors
-            else ""
+        _summary_line(
+            f"{len(result.findings)} findings read"
+            + (
+                " (truncated at the configured limit; more findings exist)"
+                if truncated
+                else ""
+            ),
+            [f.compliance_status for f in result.findings],
+            result.errors,
         ),
         "",
         "Findings:",
@@ -737,7 +745,7 @@ def build_securityhub_summary(
             resource += f" (+{f.extra_resources} more resource(s))"
         region = f.region or "unknown region"
         lines.append(
-            f"- [{f.compliance_status}] {f.generator_id} ({f.title}) "
+            f"    [{f.compliance_status}] {f.generator_id} ({f.title}) "
             f"severity={f.severity_label} product={f.product_name} region={region} "
             f"resource={resource} record_state={f.record_state} "
             f'workflow_status={f.workflow_status} description="{f.description}" '
@@ -745,7 +753,7 @@ def build_securityhub_summary(
         )
         if f.related_requirements:
             lines.append(
-                f"  [{f.compliance_status}] related requirements: "
+                f"    [{f.compliance_status}] related requirements: "
                 + "; ".join(f.related_requirements)
             )
     rest = ordered[MAX_DETAIL_LINES:]
@@ -773,14 +781,7 @@ def build_securityhub_summary(
                 + "."
             )
         for generator_id, found in generators[:MAX_CHECKS]:
-            counts = _status_counts([status for _, status in found])
-            counts_str = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
-            lines.append(f"  - generator {generator_id}: {counts_str}")
+            counts = ", ".join(_status_counts([status for _, status in found]))
+            lines.append(f"  - [{counts}] generator {generator_id}")
 
-    if result.errors:
-        lines.append("")
-        lines.append("Unparseable records (skipped, not counted as findings):")
-        for err in result.errors[:MAX_DETAIL_LINES]:
-            lines.append(f"- {err}")
-
-    return "\n".join(lines)
+    return "\n".join(lines + _error_lines(result.errors))

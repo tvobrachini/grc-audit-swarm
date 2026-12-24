@@ -71,7 +71,8 @@ class TestImportProwlerFindings:
         vault_id, raw = _split(result)
         assert "s3_bucket_level_public_access_block" in raw
         assert EvidenceAssuranceProtocol.verify_exact_quote(
-            vault_id, _line(raw, "- s3_bucket_level_public_access_block")
+            vault_id,
+            _line(raw, "- [1 FAIL, 1 PASS] check s3_bucket_level_public_access_block"),
         )
         assert not EvidenceAssuranceProtocol.verify_exact_quote(
             vault_id, "s3_bucket_level_public_access_block"

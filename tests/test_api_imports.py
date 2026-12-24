@@ -62,7 +62,7 @@ class TestUnknownSession:
 
 
 def _check_line(body: dict) -> str:
-    start = "- s3_bucket_level_public_access_block"
+    start = "- [1 FAIL, 1 PASS] check s3_bucket_level_public_access_block"
     return next(ln for ln in body["summary"].split("\n") if ln.startswith(start))
 
 
