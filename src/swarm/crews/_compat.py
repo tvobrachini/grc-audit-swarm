@@ -254,7 +254,9 @@ class Crew:
         inp = dict(inputs or {})
         receipt_start = len(self.gateway.receipts)
         completed_by_name: dict[str, NativeTaskOutput] = {}
+        # An attribute too, so the tasks that finished survive a later task's error.
         outputs: list[NativeTaskOutput] = []
+        self.tasks_output = outputs
 
         for idx, task in enumerate(self.tasks, start=1):
             t_name = getattr(task, "name", None) or f"task_{idx}"

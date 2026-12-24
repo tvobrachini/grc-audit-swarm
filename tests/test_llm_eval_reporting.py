@@ -3,6 +3,7 @@ Offline: replay crews stand in for the model and AWS is moto."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 from openpyxl import load_workbook
+from pydantic import ValidationError
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -34,15 +36,13 @@ def _replay(out: Path, scenarios: str, *extra: str) -> tuple[int, str, dict]:
     return code, next(out.glob("*.md")).read_text(), data
 
 
-def _crash(monkeypatch, phase: int, times: int) -> None:
-    """Make the first ``times`` kickoffs of ``phase`` fail in each run."""
+def _crash(monkeypatch, phase: int, error: BaseException) -> None:
+    """Make every kickoff of ``phase`` fail."""
     kickoff = pipeline.ReplayCrew.kickoff
 
     def failing(self, inputs):
-        done = self._attempts.get(-1, 0)  # shared by the crews of one run
-        if self.phase == phase and done < times:
-            self._attempts[-1] = done + 1
-            raise RuntimeError("HTTP 401 | invalid\nx-api-key")
+        if self.phase == phase:
+            raise error
         return kickoff(self, inputs)
 
     monkeypatch.setattr(pipeline.ReplayCrew, "kickoff", failing)
@@ -51,7 +51,7 @@ def _crash(monkeypatch, phase: int, times: int) -> None:
 def test_unfinished_runs_are_incomplete_and_not_qa_rejections(
     monkeypatch, tmp_path, capsys
 ):
-    _crash(monkeypatch, phase=1, times=99)
+    _crash(monkeypatch, 1, RuntimeError("HTTP 500 | invalid\nreply"))
     code, md, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
     assert code == 3
     out = capsys.readouterr().out
@@ -59,23 +59,39 @@ def test_unfinished_runs_are_incomplete_and_not_qa_rejections(
     assert "missing: 4;" in out  # password policy and MFA, in both runs
     assert "INCOMPLETE" in md
     # The error text is one table cell: escaped, on one line.
-    assert "Planning crew error: HTTP 401 \\| invalid x-api-key |" in md
+    assert "Planning crew error: HTTP 500 \\| invalid reply |" in md
     run = data["scenarios"][0]["runs"][0]
-    assert run["qa_in_pipeline"]["1"] == {"attempts": 2, "qa_rejections": 0}
+    assert run["qa_in_pipeline"]["1"] == {"attempts": 1, "qa_rejections": 0}
     assert run["rejections"] == []
 
 
-def test_one_crash_is_retried_once_and_recorded(monkeypatch, tmp_path, capsys):
-    _crash(monkeypatch, phase=2, times=1)
+def test_a_crash_ends_the_run_and_is_not_retried(monkeypatch, tmp_path, capsys):
+    _crash(monkeypatch, 2, RuntimeError("malformed reply"))
     code, md, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
-    assert code == 0
-    assert "Phases that crashed and were retried once: 2." in capsys.readouterr().out
-    assert "| 2 | error_retried | Fieldwork crew error:" in md
+    assert code == 3
+    assert "run 1 stopped at ERROR_PHASE_2: Fieldwork crew error: malformed" in (
+        capsys.readouterr().out
+    )
+    assert "| 2 | error | Fieldwork crew error: malformed reply |" in md
     run = data["scenarios"][0]["runs"][0]
-    assert run["pipeline"]["completed"]
+    assert run["qa_in_pipeline"]["2"]["attempts"] == 1
     raw = json.loads((tmp_path / run["raw_file"]).read_text())
-    retries = [e for e in raw["approval_trail"] if e["action"] == "retry"]
-    assert [e["previous_status"] for e in retries] == ["ERROR_PHASE_2"]
+    assert not [e for e in raw["approval_trail"] if e["action"] == "retry"]
+
+
+def test_a_harness_error_keeps_the_events_before_it(monkeypatch, tmp_path):
+    def broken(*_):
+        raise RuntimeError("boom")
+
+    # s09 run 1: the harness overrides a rejection in phase 2, then this fails.
+    monkeypatch.setattr(pipeline.AuditFlow, "_reporting_inputs", broken)
+    code, _, data = _replay(tmp_path, "s09", "--skip-qa-seeding")
+    assert code == 3
+    run = data["scenarios"][0]["runs"][0]
+    assert run["pipeline"]["harness_error"] == "RuntimeError: boom"
+    events = [(e["phase"], e["event"]) for e in run["pipeline"]["events"]]
+    assert (2, "qa_overridden") in events
+    assert run["counts"]["rejections_overridden"] == 1
 
 
 def test_a_rejection_says_who_made_it_and_why(tmp_path, capsys):
@@ -244,18 +260,20 @@ def test_an_interruption_keeps_the_finished_scenarios(monkeypatch, tmp_path):
     assert [len(s["runs"]) for s in data["scenarios"]] == [2, 2]
 
 
-def _call(monkeypatch, usage: dict, content: str = '{"approved": true}') -> dict:
-    """The record of a one-task crew whose provider answers ``content``."""
+def _call(monkeypatch, usage: dict, *replies: str) -> dict:
+    """The record of a crew of two tasks, whose provider answers ``replies``."""
     from swarm.crews._compat import LLM, Agent, Crew, Task
     from swarm.schema import QA_PushbackSchema
 
-    body = {
-        "model": "served-model-2026-12",
-        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
-        "usage": usage,
-    }
+    contents = iter(replies or ['{"approved": true}'] * 2)
 
     def post(url, **_):
+        message = {"content": next(contents)}
+        body = {
+            "model": "served-model-2026-12",
+            "choices": [{"message": message, "finish_reason": "stop"}],
+            "usage": usage,
+        }
         return httpx.Response(200, json=body, request=httpx.Request("POST", url))
 
     monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
@@ -265,7 +283,9 @@ def _call(monkeypatch, usage: dict, content: str = '{"approved": true}') -> dict
         for name in ("first_task", "qa_gate_task")
     ]
     log: list[dict] = []
-    pipeline.RecordingCrew(Crew(agents=[agent], tasks=tasks), 1, log).kickoff({})
+    crew = pipeline.RecordingCrew(Crew(agents=[agent], tasks=tasks), 1, log)
+    with contextlib.suppress(ValidationError):
+        crew.kickoff({})
     return log[0]
 
 
@@ -278,6 +298,15 @@ def test_call_receipts_name_the_served_model_and_estimated_tokens(monkeypatch):
     assert (call["input_tokens"], call["tokens_estimated"]) == (900, False)
     assert "cost_usd" not in call  # it comes from placeholder prices
     assert _call(monkeypatch, {})["calls"][0]["tokens_estimated"] is True
+
+
+def test_a_crash_keeps_the_drafts_that_were_finished(monkeypatch):
+    record = _call(monkeypatch, {}, '{"approved": true}', "Wrong: no MFA.")
+    assert "Wrong: no MFA." in record["error"]
+    assert record["outputs"] == {
+        "first_task": {"approved": True, "rejection_reason": None}
+    }
+    assert len(record["calls"]) == 1
 
 
 def test_output_tokens_include_thinking_counted_only_in_the_total(monkeypatch):

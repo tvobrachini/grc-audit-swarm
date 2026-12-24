@@ -491,8 +491,7 @@ def main(argv: list[str] | None = None) -> int:
         seeds = 0 if args.skip_qa_seeding else len(SEEDS) * args.runs
         print(
             f"COST WARNING: real model calls. {len(scenarios)} scenario(s) x "
-            f"{args.runs} run(s) x 3 phase crews (up to 2 attempts each, and one "
-            "retry of a phase that crashes), plus "
+            f"{args.runs} run(s) x 3 phase crews (up to 2 attempts each), plus "
             f"{seeds} QA-seed reviews. Each crew run makes several LLM calls; "
             "watch your provider's usage dashboard."
         )

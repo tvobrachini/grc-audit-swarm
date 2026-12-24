@@ -107,7 +107,6 @@ def headline(results: dict[str, Any]) -> list[str]:
         f"Rejected drafts the harness overrode: {c['rejections_overridden']} (the QA "
         f"model rejected {c['qa_model_overridden']}, only a code check rejected "
         f"{c['rejections_overridden'] - c['qa_model_overridden']}).",
-        f"Phases that crashed and were retried once: {c['crashes_retried']}.",
     ]
     return lines
 
