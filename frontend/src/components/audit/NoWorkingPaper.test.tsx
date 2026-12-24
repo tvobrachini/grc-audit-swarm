@@ -111,7 +111,9 @@ describe("RACM controls without a working paper", () => {
 
     const gap = within(card("CTRL-02"));
     expect(gap.getByRole("button", { name: "Challenge" })).toBeInTheDocument();
-    await user.type(gap.getByLabelText("Your name / ID"), "M. Alvarez");
+    // Pasted, not typed: every key would render all the cards again.
+    await user.click(gap.getByLabelText("Your name / ID"));
+    await user.paste("M. Alvarez");
     await user.click(gap.getByRole("button", { name: "Sign off" }));
     await waitFor(() =>
       expect(record).toHaveBeenCalledWith(

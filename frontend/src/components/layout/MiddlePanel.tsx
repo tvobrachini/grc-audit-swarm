@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import {
@@ -15,7 +16,7 @@ import { FindingsBoard } from "@/components/audit/FindingsBoard";
 import { ReportView } from "@/components/audit/ReportView";
 import { PhaseRecovery } from "@/components/audit/PhaseRecovery";
 import { ExportBar } from "@/components/audit/ExportBar";
-import { useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import { draftScope, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
 
 interface Props {
   session: SessionDetail;
@@ -31,11 +32,20 @@ function ArtifactView({ session, phase }: { session: SessionDetail; phase: numbe
   return <ReportView session={session} />;
 }
 
-/** Keyed by audit: text typed on one audit (a challenge, a justification) must
- * never be on screen, or submittable, on another. Drafts are kept per audit
- * in UnsavedWorkProvider. */
+/** Keyed by audit and artifact versions: text typed about one (a challenge, a
+ * justification) must never be on screen, or submittable, on another. Drafts
+ * are kept in UnsavedWorkProvider; those about a replaced artifact are dropped. */
 export function MiddlePanel(props: Props) {
-  return <AuditPanel key={props.session.session_id} {...props} />;
+  const { session } = props;
+  const { keepDrafts } = useUnsavedWork();
+  const scopes = [1, 2, 3].map((phase) => draftScope(session, phase));
+  useEffect(() => {
+    keepDrafts(
+      session.session_id,
+      [1, 2, 3].map((phase) => draftScope(session, phase))
+    );
+  }, [session, keepDrafts]);
+  return <AuditPanel key={scopes.join()} {...props} />;
 }
 
 function AuditPanel({ session, events, onDeleted }: Props) {

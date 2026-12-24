@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Quote } from "lucide-react";
 import { clsx } from "clsx";
 import { api, type FindingView, type SessionDetail } from "@/api/client";
-import { useDraft } from "@/hooks/unsavedWork";
+import { draftScope, useDraft } from "@/hooks/unsavedWork";
 import { ApprovalGate } from "./ApprovalGate";
 import { FindingDecisions } from "./decisions/FindingDecisions";
 import { NoWorkingPaper } from "./decisions/NoWorkingPaper";
@@ -128,7 +128,7 @@ function FindingCard({
   // Fixed at mount: a poll that changes the result must not collapse the card.
   const [openAtFirst] = useState(result !== "No exception");
   const [open, setOpen] = useDraft(
-    `${session.session_id}/card/${finding.control_id}`,
+    `${draftScope(session, 2)}card/${finding.control_id}`,
     openAtFirst
   );
   // Once opened, the body is hidden rather than unmounted when the card is
@@ -190,7 +190,7 @@ function FindingCard({
         )}
       </button>
 
-      {opened && (
+      {(open || opened) && (
         <div
           hidden={!open}
           className="border-t border-[var(--color-border)]/50 px-4 py-3 space-y-3"

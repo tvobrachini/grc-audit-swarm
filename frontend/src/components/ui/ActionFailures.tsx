@@ -16,7 +16,7 @@ export function ActionFailures() {
             {f.auditName}: {f.action} failed
           </p>
           <p className="mt-0.5 break-words text-[var(--color-text-secondary)]">
-            {f.message} Open that audit to try again.
+            {f.message} {f.hint}
           </p>
         </div>
         <button

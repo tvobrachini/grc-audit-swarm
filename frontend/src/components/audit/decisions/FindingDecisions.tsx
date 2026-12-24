@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, MessageSquareWarning, ShieldAlert } from "lucide-react";
 import { clsx } from "clsx";
 import {
@@ -9,7 +9,12 @@ import {
 } from "@/api/client";
 import { DECISION_LABELS } from "@/api/status";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
-import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import {
+  draftScope,
+  useDraft,
+  useReportFailure,
+  useUnsavedWork,
+} from "@/hooks/unsavedWork";
 import { NewerDecision } from "./NewerDecision";
 import { ReviewerFields } from "./ReviewerFields";
 import { SavedDecision } from "./SavedDecision";
@@ -41,10 +46,10 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
   const { name } = useReviewerIdentity();
   const effective = session.effective;
   const view = effective?.findings.find((f) => f.control_id === controlId);
-  const { clearDrafts } = useUnsavedWork();
+  const { drafts, clearDrafts } = useUnsavedWork();
   const reportFailure = useReportFailure(session);
-  const draftKey = `${session.session_id}/finding/${controlId}/`;
-  const [dialog, setDialog] = useDraft<Dialog>(`${draftKey}dialog`, null);
+  const draftKey = `${draftScope(session, 2)}finding/${controlId}/`;
+  const [openDialog, setDialog] = useDraft<Dialog>(`${draftKey}dialog`, null);
   // The decision on record when the form was opened.
   const [base, setBase] = useDraft<string | null>(`${draftKey}base`, null);
   const [tod, setTod] = useDraft(`${draftKey}tod`, "");
@@ -52,18 +57,24 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
   const [rationale, setRationale] = useDraft(`${draftKey}rationale`, "");
 
   const record = useMutation({
+    mutationKey: [draftKey],
+    onMutate: () => drafts,
     mutationFn: (body: RecordDecisionBody) =>
       api.sessions.decisions.record(session.session_id, body),
-    onSuccess: () => {
+    onSuccess: (_, __, submitted) => {
       qc.invalidateQueries({ queryKey: ["session", session.session_id] });
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      clearDrafts(draftKey);
+      clearDrafts(draftKey, submitted);
     },
     onError: (error, body) => {
       onSaveError?.();
       reportFailure(`${DECISION_LABELS[body.decision_type]} on ${controlId}`, error);
     },
   });
+
+  // From the shared cache: also true for a save sent before the reviewer left
+  // this audit and came back.
+  const saving = useIsMutating({ mutationKey: [draftKey] }) > 0;
 
   if (!effective || !view) return null;
 
@@ -73,6 +84,14 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
   const scopeIsStale = view.scope_limitation
     ? effective.stale_decision_ids.includes(view.scope_limitation.decision_id)
     : false;
+
+  // Sign-off and challenge belong to Gate 2, scope limitations to Gate 3
+  // (review_policy.DECISION_RECORDABLE_STATUSES); after that it is read-only.
+  const atGate2 = session.status === "WAITING_HUMAN_GATE_2";
+  const atGate3 = session.status === "WAITING_HUMAN_GATE_3";
+  const canScopeLimit = atGate3 && view.effective.result === "Not tested";
+  // A challenge left open at Gate 2 has no place at Gate 3.
+  const dialog = openDialog === "challenge" && !atGate2 ? null : openDialog;
 
   const openChallenge = () => {
     if (dialog === "challenge") return; // already open: keep what was typed
@@ -129,11 +148,6 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
   const newer = dialog && onRecord && onRecord.decision_id !== base ? onRecord : null;
 
   const canSubmitName = !!name.trim();
-  // Sign-off and challenge belong to Gate 2, scope limitations to Gate 3
-  // (review_policy.DECISION_RECORDABLE_STATUSES); after that it is read-only.
-  const atGate2 = session.status === "WAITING_HUMAN_GATE_2";
-  const atGate3 = session.status === "WAITING_HUMAN_GATE_3";
-  const canScopeLimit = atGate3 && view.effective.result === "Not tested";
   const statusLabel =
     view.review_status === "signed_off"
       ? `Signed off by ${view.review?.decided_by ?? ""}`
@@ -198,7 +212,7 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
           <>
             <button
               onClick={signOff}
-              disabled={!canSubmitName || record.isPending}
+              disabled={!canSubmitName || !!newer || saving}
               className="flex items-center gap-1.5 rounded-lg border border-green-700/40 px-3 py-1.5 text-xs text-green-400 hover:bg-green-900/20 disabled:opacity-50"
             >
               <CheckCircle2 size={12} />
@@ -206,7 +220,7 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
             </button>
             <button
               onClick={openChallenge}
-              disabled={!canSubmitName || record.isPending}
+              disabled={!canSubmitName || saving}
               className="flex items-center gap-1.5 rounded-lg border border-amber-700/40 px-3 py-1.5 text-xs text-amber-400 hover:bg-amber-900/20 disabled:opacity-50"
             >
               <MessageSquareWarning size={12} />
@@ -222,7 +236,7 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
               setBase(view.scope_limitation?.decision_id ?? null);
               setDialog("scope_limitation");
             }}
-            disabled={!canSubmitName || record.isPending}
+            disabled={!canSubmitName || saving}
             className="flex items-center gap-1.5 rounded-lg border border-sky-700/40 px-3 py-1.5 text-xs text-sky-400 hover:bg-sky-900/20 disabled:opacity-50"
           >
             <ShieldAlert size={12} />
@@ -288,7 +302,7 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
           <div className="flex gap-2">
             <button
               onClick={submitChallenge}
-              disabled={!canSubmitName || !rationale.trim() || !!newer || record.isPending}
+              disabled={!canSubmitName || !rationale.trim() || !!newer || saving}
               className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 disabled:opacity-50"
             >
               Submit challenge
@@ -318,7 +332,7 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
           <div className="flex gap-2">
             <button
               onClick={submitScopeLimitation}
-              disabled={!canSubmitName || !rationale.trim() || !!newer || record.isPending}
+              disabled={!canSubmitName || !rationale.trim() || !!newer || saving}
               className="rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-600 disabled:opacity-50"
             >
               Record scope limitation

@@ -1,7 +1,12 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, describeError, type RecordDecisionBody, type SessionDetail } from "@/api/client";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
-import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import {
+  draftScope,
+  useDraft,
+  useReportFailure,
+  useUnsavedWork,
+} from "@/hooks/unsavedWork";
 import { NewerDecision } from "./NewerDecision";
 import { ReviewerFields } from "./ReviewerFields";
 import { SavedDecision } from "./SavedDecision";
@@ -13,9 +18,9 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
   const qc = useQueryClient();
   const { name } = useReviewerIdentity();
   const conclusion = session.effective?.engagement_conclusion ?? null;
-  const { clearDrafts } = useUnsavedWork();
+  const { drafts, clearDrafts } = useUnsavedWork();
   const reportFailure = useReportFailure(session);
-  const draftKey = `${session.session_id}/engagement/`;
+  const draftKey = `${draftScope(session, 3)}engagement/`;
   const [open, setOpen] = useDraft(`${draftKey}open`, false);
   // The decision on record when the form was opened.
   const [base, setBase] = useDraft<string | null>(`${draftKey}base`, null);
@@ -23,14 +28,20 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
   const [rationale, setRationale] = useDraft(`${draftKey}rationale`, "");
 
   const record = useMutation({
+    mutationKey: [draftKey],
+    onMutate: () => drafts,
     mutationFn: (body: RecordDecisionBody) => api.sessions.decisions.record(session.session_id, body),
-    onSuccess: () => {
+    onSuccess: (_, __, submitted) => {
       qc.invalidateQueries({ queryKey: ["session", session.session_id] });
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      clearDrafts(draftKey);
+      clearDrafts(draftKey, submitted);
     },
     onError: (error) => reportFailure("Engagement conclusion", error),
   });
+
+  // From the shared cache: also true for a save sent before the reviewer left
+  // this audit and came back.
+  const saving = useIsMutating({ mutationKey: [draftKey] }) > 0;
 
   if (!session.effective) return null;
   const isStale = conclusion
@@ -114,7 +125,7 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
           <div className="flex gap-2">
             <button
               onClick={submit}
-              disabled={!name.trim() || !rationale.trim() || !!newer || record.isPending}
+              disabled={!name.trim() || !rationale.trim() || !!newer || saving}
               className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-600 disabled:opacity-50"
             >
               Record conclusion

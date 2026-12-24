@@ -1,10 +1,15 @@
 import { useId } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle, ClipboardList, Loader2, Undo2 } from "lucide-react";
 import { ApiError, api, describeError } from "@/api/client";
 import type { MissingDecision, SessionDetail } from "@/api/client";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
-import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import {
+  draftScope,
+  useDraft,
+  useReportFailure,
+  useUnsavedWork,
+} from "@/hooks/unsavedWork";
 
 interface Props {
   session: SessionDetail;
@@ -60,12 +65,12 @@ function ApprovalGateInner({ session }: Props) {
   const qc = useQueryClient();
   const { clearDrafts } = useUnsavedWork();
   const reportFailure = useReportFailure(session);
-  const draftKey = `${session.session_id}/${session.status}/`;
+  const gateInfo = GATE_INFO[session.status];
+  const draftKey = `${draftScope(session, gateInfo?.gate)}gate/`;
   const [showReturn, setShowReturn] = useDraft(`${draftKey}showReturn`, false);
   const [notes, setNotes] = useDraft(`${draftKey}notes`, "");
   const nameId = useId();
   const { name, setName, token, setToken } = useReviewerIdentity();
-  const gateInfo = GATE_INFO[session.status];
   const missing = gateInfo ? missingDecisions(session, gateInfo.gate) : undefined;
 
   const refresh = () => {
@@ -74,6 +79,7 @@ function ApprovalGateInner({ session }: Props) {
   };
 
   const approveMutation = useMutation({
+    mutationKey: [draftKey, "approve"],
     mutationFn: () =>
       api.sessions.approve(session.session_id, gateInfo.gate, name.trim()),
     onSuccess: () => {
@@ -91,6 +97,7 @@ function ApprovalGateInner({ session }: Props) {
   });
 
   const returnMutation = useMutation({
+    mutationKey: [draftKey, "return"],
     mutationFn: () =>
       api.sessions.returnForRework(
         session.session_id,
@@ -110,17 +117,20 @@ function ApprovalGateInner({ session }: Props) {
     onError: (error) => reportFailure(`Gate ${gateInfo.gate} return for rework`, error),
   });
 
+  // From the shared cache: also true for an action sent before the reviewer
+  // left this audit and came back.
+  const approving = useIsMutating({ mutationKey: [draftKey, "approve"] }) > 0;
+  const busy = useIsMutating({ mutationKey: [draftKey] }) > 0;
+
   // Don't render gate if an action was already sent this session
   if (!gateInfo || approveMutation.isSuccess || returnMutation.isSuccess) return null;
-
-  const busy = approveMutation.isPending || returnMutation.isPending;
 
   if (busy) {
     return (
       <div className="flex items-center gap-2 rounded-xl border border-amber-700/40 bg-amber-900/10 px-5 py-4">
         <Loader2 size={14} className="animate-spin text-amber-400" />
         <span className="text-sm text-amber-300">
-          {approveMutation.isPending ? "Submitting approval..." : "Returning for rework..."}
+          {approving ? "Submitting approval..." : "Returning for rework..."}
         </span>
       </div>
     );
@@ -217,7 +227,7 @@ function ApprovalGateInner({ session }: Props) {
               Return for rework
             </button>
             <button
-              onClick={() => setShowReturn(false)}
+              onClick={() => clearDrafts(draftKey)}
               className="rounded-lg px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]"
             >
               Cancel

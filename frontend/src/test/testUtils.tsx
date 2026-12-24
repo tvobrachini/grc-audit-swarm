@@ -7,6 +7,7 @@ import type {
   DeficiencyView,
   EffectiveView,
   FindingView,
+  GenerationRunSummary,
   SessionDetail,
 } from "@/api/client";
 
@@ -51,6 +52,23 @@ export function makeSession(overrides: Partial<SessionDetail> = {}): SessionDeta
     effective: null,
     review_decisions_required: false,
     ...overrides,
+  };
+}
+
+/** One finished generation run of a phase. */
+export function makeRun(run_id: string, phase: number): GenerationRunSummary {
+  return {
+    run_id,
+    phase,
+    started_at: "2026-01-01T00:00:00",
+    ended_at: "2026-01-01T00:01:00",
+    provider: "p",
+    model: "m",
+    qa_provider: "p",
+    qa_model: "m",
+    demo_mode: false,
+    attempts: 1,
+    outcome: "qa_approved",
   };
 }
 

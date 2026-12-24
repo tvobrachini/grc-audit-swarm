@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { clsx } from "clsx";
 import {
   api,
@@ -9,7 +9,12 @@ import {
 } from "@/api/client";
 import { DECISION_LABELS } from "@/api/status";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
-import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import {
+  draftScope,
+  useDraft,
+  useReportFailure,
+  useUnsavedWork,
+} from "@/hooks/unsavedWork";
 import { NewerDecision } from "./NewerDecision";
 import { ReviewerFields } from "./ReviewerFields";
 import { SavedDecision } from "./SavedDecision";
@@ -53,7 +58,7 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
   );
   const { drafts, setDraft, clearDrafts } = useUnsavedWork();
   const reportFailure = useReportFailure(session);
-  const draftKey = `${session.session_id}/deficiency/${deficiencyId}/`;
+  const draftKey = `${draftScope(session, 3)}deficiency/${deficiencyId}/`;
   const [dialog, setDialog] = useDraft<Dialog | null>(`${draftKey}dialog`, null);
   // A form is open, though maybe hidden behind another one, from the moment
   // its base (the decision then on record) is stored until it is saved or
@@ -63,16 +68,22 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
   const closeForm = (form: Dialog) => clearDrafts(`${draftKey}${form}/`);
 
   const record = useMutation({
+    mutationKey: [draftKey],
+    onMutate: () => drafts,
     mutationFn: (body: RecordDecisionBody) =>
       api.sessions.decisions.record(session.session_id, body),
-    onSuccess: (_, body) => {
+    onSuccess: (_, body, submitted) => {
       qc.invalidateQueries({ queryKey: ["session", session.session_id] });
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      closeForm(body.decision_type as Dialog);
+      clearDrafts(`${draftKey}${body.decision_type}/`, submitted);
     },
     onError: (error, body) =>
       reportFailure(`${DECISION_LABELS[body.decision_type]} on ${deficiencyId}`, error),
   });
+
+  // From the shared cache: also true for a save sent before the reviewer left
+  // this audit and came back.
+  const saving = useIsMutating({ mutationKey: [draftKey] }) > 0;
 
   if (!effective || !view) return null;
 
@@ -168,14 +179,14 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
               <>
                 <button
                   onClick={() => openForm("classify")}
-                  disabled={!canSubmitName || record.isPending}
+                  disabled={!canSubmitName || saving}
                   className="rounded-lg border border-violet-700/40 px-3 py-1.5 text-xs text-violet-400 hover:bg-violet-900/20 disabled:opacity-50"
                 >
                   Classify
                 </button>
                 <button
                   onClick={() => openForm("writeup")}
-                  disabled={!canSubmitName || record.isPending}
+                  disabled={!canSubmitName || saving}
                   className="rounded-lg border border-violet-700/40 px-3 py-1.5 text-xs text-violet-400 hover:bg-violet-900/20 disabled:opacity-50"
                 >
                   {view.writeup ? "Edit write-up" : "Write-up"}
@@ -184,7 +195,7 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
             )}
             <button
               onClick={() => openForm("management_response")}
-              disabled={!canSubmitName || record.isPending}
+              disabled={!canSubmitName || saving}
               className="rounded-lg border border-violet-700/40 px-3 py-1.5 text-xs text-violet-400 hover:bg-violet-900/20 disabled:opacity-50"
             >
               {view.management_response
@@ -194,7 +205,7 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
             {isCompleted && (
               <button
                 onClick={() => openForm("remediation_verification")}
-                disabled={!canSubmitName || record.isPending}
+                disabled={!canSubmitName || saving}
                 className="rounded-lg border border-emerald-700/40 px-3 py-1.5 text-xs text-emerald-400 hover:bg-emerald-900/20 disabled:opacity-50"
               >
                 {remediation ? "Update remediation" : "Verify remediation"}
@@ -228,7 +239,7 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
             draftKey={`${draftKey}classify/`}
             onCancel={() => closeForm("classify")}
             onSubmit={(body) => record.mutate(body)}
-            pending={record.isPending || !!newer}
+            pending={saving || !!newer}
           />
         </div>
       )}
@@ -242,7 +253,7 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
             draftKey={`${draftKey}writeup/`}
             onCancel={() => closeForm("writeup")}
             onSubmit={(body) => record.mutate(body)}
-            pending={record.isPending || !!newer}
+            pending={saving || !!newer}
           />
         </div>
       )}
@@ -256,7 +267,7 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
             draftKey={`${draftKey}management_response/`}
             onCancel={() => closeForm("management_response")}
             onSubmit={(body) => record.mutate(body)}
-            pending={record.isPending || !!newer}
+            pending={saving || !!newer}
           />
         </div>
       )}
@@ -270,7 +281,7 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
             draftKey={`${draftKey}remediation_verification/`}
             onCancel={() => closeForm("remediation_verification")}
             onSubmit={(body) => record.mutate(body)}
-            pending={record.isPending || !!newer}
+            pending={saving || !!newer}
           />
         </div>
       )}

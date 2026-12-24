@@ -1,9 +1,14 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Loader2, RotateCcw, ShieldCheck } from "lucide-react";
 import { api, describeError, type SessionDetail } from "@/api/client";
 import { PHASE_LABELS, type PhaseProblem } from "@/api/status";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
-import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import {
+  draftScope,
+  useDraft,
+  useReportFailure,
+  useUnsavedWork,
+} from "@/hooks/unsavedWork";
 import { ReviewerFields } from "./decisions/ReviewerFields";
 
 interface Props {
@@ -25,7 +30,7 @@ export function PhaseRecovery({ session, problem }: Props) {
   const { name } = useReviewerIdentity();
   const { clearDrafts } = useUnsavedWork();
   const reportFailure = useReportFailure(session);
-  const draftKey = `${session.session_id}/recovery${problem.phase}/`;
+  const draftKey = `${draftScope(session, problem.phase)}recovery/`;
   const [reason, setReason] = useDraft(`${draftKey}reason`, "");
   const [showOverride, setShowOverride] = useDraft(`${draftKey}showOverride`, false);
   const label = PHASE_LABELS[problem.phase];
@@ -40,11 +45,13 @@ export function PhaseRecovery({ session, problem }: Props) {
   };
 
   const retry = useMutation({
+    mutationKey: [draftKey],
     mutationFn: () => api.sessions.retry(session.session_id, problem.phase, name.trim()),
     onSuccess: refresh,
     onError: (error) => reportFailure(`Retry ${label}`, error),
   });
   const override = useMutation({
+    mutationKey: [draftKey],
     mutationFn: () =>
       api.sessions.qaOverride(session.session_id, problem.phase, name.trim(), reason.trim()),
     onSuccess: () => {
@@ -53,7 +60,7 @@ export function PhaseRecovery({ session, problem }: Props) {
     },
     onError: (error) => reportFailure(`QA override (${label})`, error),
   });
-  const busy = retry.isPending || override.isPending;
+  const busy = useIsMutating({ mutationKey: [draftKey] }) > 0;
   const error = retry.error ?? override.error;
 
   return (
@@ -127,7 +134,7 @@ export function PhaseRecovery({ session, problem }: Props) {
               Accept draft with override
             </button>
             <button
-              onClick={() => setShowOverride(false)}
+              onClick={() => clearDrafts(draftKey)}
               disabled={busy}
               className="rounded-lg px-3 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]"
             >
