@@ -110,13 +110,18 @@ _GATE_LABELS = {
 }
 _ARTIFACT_FIELDS = {1: "racm_plan", 2: "working_papers", 3: "final_report"}
 
-# Every task of a phase gets the same feedback, so each must be told to leave
-# out the items about the other documents, and not to answer the reviewer.
-_FEEDBACK_SCOPE = (
-    "\nApply the items that concern the document you are writing and ignore items "
-    "about other documents. Never mention this feedback, the rework or earlier "
-    "drafts in your output."
+# Per phase: how a task must use the feedback it gets. Only Reporting sends it
+# to several tasks. In the other phases one task gets it, so it must not leave
+# any item out.
+_NO_MENTION = (
+    "Never mention this feedback, the rework or earlier drafts in your output."
 )
+_FEEDBACK_RULES = {
+    1: f"\n{_NO_MENTION}",
+    2: f"\n{_NO_MENTION}",
+    3: "\nApply the items that concern the document you are writing and ignore "
+    f"items about other documents. {_NO_MENTION}",
+}
 
 # Per phase: the crew input that carries QA feedback into the drafting prompt,
 # and the text used to fill it (auto-retry and human-initiated retry alike).
@@ -124,17 +129,17 @@ _QA_FEEDBACK = {
     1: (
         "qa_feedback",
         " IMPORTANT: A previous draft was rejected for the following "
-        "reason — fix all issues before re-drafting: {reason}" + _FEEDBACK_SCOPE,
+        "reason — fix all issues before re-drafting: {reason}" + _FEEDBACK_RULES[1],
     ),
     2: (
         "qa_feedback",
         " IMPORTANT: A previous evaluation was rejected — fix the ToD/ToE "
-        "conclusions and evidence issues: {reason}" + _FEEDBACK_SCOPE,
+        "conclusions and evidence issues: {reason}" + _FEEDBACK_RULES[2],
     ),
     3: (
         "tone_qa_feedback",
         " IMPORTANT: A previous draft was rejected — fix all issues: {reason}"
-        + _FEEDBACK_SCOPE,
+        + _FEEDBACK_RULES[3],
     ),
 }
 
@@ -143,7 +148,7 @@ _QA_FEEDBACK = {
 # feedback input the QA retries use.
 _REWORK_FEEDBACK = (
     " IMPORTANT: The human reviewer returned the previous draft for rework. "
-    "Address every review note before re-drafting: {notes}" + _FEEDBACK_SCOPE
+    "Address every review note before re-drafting: {notes}"
 )
 
 _EVIDENCE_REJECTION = (
@@ -945,7 +950,9 @@ class AuditFlow:
             and last.get("gate") == f"Return for rework ({label})"
         ):
             notes = (last.get("notes") or "").strip()
-            return _REWORK_FEEDBACK.format(notes=notes) if notes else None
+            if not notes:
+                return None
+            return _REWORK_FEEDBACK.format(notes=notes) + _FEEDBACK_RULES[phase]
         if (
             last.get("action") != "retry"
             or last.get("gate") != f"Retry ({label})"

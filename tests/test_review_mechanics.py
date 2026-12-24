@@ -110,7 +110,7 @@ class TestReturnForRework:
         assert "Weak ToE" in retry_feedback
 
     @pytest.mark.parametrize("phase", [1, 2, 3])
-    def test_each_task_is_told_which_feedback_items_to_apply(self, phase):
+    def test_tasks_are_told_how_to_use_the_feedback(self, phase):
         """Shows only that the text reaches the tasks, not that a model obeys it."""
         artifact = _MAKE[phase]()
         approved = [crew_result(phase, APPROVED, artifact)]
@@ -148,12 +148,15 @@ class TestReturnForRework:
                 name: task["description"].replace("{" + key + "}", feedback)
                 for name, task in tasks.items()
             }
-            for instruction in (
-                "Apply the items that concern the document you are writing",
-                "ignore items about other documents",
-                "Never mention this feedback, the rework or earlier drafts",
+            # In phases 1 and 2 one task gets the feedback: an item it ignored
+            # would reach nobody.
+            several = receiving if phase == 3 else set()
+            for instruction, expected in (
+                ("Never mention this feedback, the rework or earlier", receiving),
+                ("Apply the items that concern the document you are", several),
+                ("ignore items about other documents", several),
             ):
-                assert {n for n, p in prompts.items() if instruction in p} == receiving
+                assert {n for n, p in prompts.items() if instruction in p} == expected
 
     def test_notes_do_not_leak_into_next_phase(self):
         flow = _at_gate(1)

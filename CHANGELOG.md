@@ -26,7 +26,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - The model family is read from the model's name, not from the server that runs it: `ollama/qwen3` was recorded as `meta`, and `openai/qwen3` as `openai`. Gemma, Phi and Grok are recognised. The same model under another provider or tag is refused as its own reviewer when families are enforced.
 - With `AUDIT_ENFORCE_CROSS_FAMILY=1`, a refused model pair ends the phase in `ERROR_PHASE_n`. The audit used to stay in `RUNNING_PHASE_n`.
 - Corrected statements in the architecture, case study, security and decision documents that no longer matched the code.
-- Feedback from QA or a reviewer now tells each drafting task to apply only the items about its own document and not to mention the feedback or earlier drafts. An Executive Summary had ended with a note listing the rework items.
+- Feedback from QA or a reviewer now tells the drafting tasks not to mention the feedback or earlier drafts. In Reporting, where several tasks get it, each is also told to apply only the items about its own document. An Executive Summary had ended with a note listing the rework items.
 
 **Evaluation**
 - `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.
