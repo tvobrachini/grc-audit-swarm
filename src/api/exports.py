@@ -24,7 +24,7 @@ from __future__ import annotations
 import io
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -647,6 +647,35 @@ def _finding_review_section(view: EffectiveView) -> list[str]:
     return lines
 
 
+def _weak_evidence_section(
+    unverified: Collection[str], accepted: Collection[str]
+) -> list[str]:
+    """One line per control whose quote does not verify now, or did not when a
+    supervisor accepted the working papers."""
+    if not (unverified or accepted):
+        return []
+    lines = [
+        "## Findings with Weak Evidence",
+        "",
+        "> Evidence quotes were checked against the evidence vault at export.",
+        "",
+    ]
+    for cid in dict.fromkeys([*unverified, *sorted(accepted)]):
+        if cid not in unverified:
+            text = (
+                "the evidence quote did not verify when the fieldwork was accepted "
+                "by QA override (see Approval Trail); it verifies now."
+            )
+        else:
+            text = "the evidence quote is missing or does not verify in the vault"
+            if cid in accepted:
+                text += "; it was accepted by QA override (see Approval Trail)"
+            text += "."
+        lines.append(sanitize_report(f"- **{_one_line(cid)}** — {text}"))
+    lines.append("")
+    return lines
+
+
 _WRITEUP_PARTS = ("criteria", "condition", "cause", "effect", "recommendation")
 _AGREEMENT_TEXT = {
     "agree": "Management agrees",
@@ -828,7 +857,12 @@ def report_markdown(
     ctx: ExportContext,
     view: EffectiveView | None = None,
     trail_verification: Mapping[str, Any] | None = None,
+    *,
+    unverified: Collection[str] = (),
+    accepted: Collection[str] = (),
 ) -> str:
+    """``unverified``: controls whose quote does not verify now. ``accepted``:
+    controls whose unverified quote an override accepted."""
     exec_summary_heading = (
         "## Executive Summary (AI-drafted summary)"
         if _has_reviewer_decisions(view)
@@ -852,6 +886,7 @@ def report_markdown(
         *(_engagement_section(view) if view else []),
         *_deficiency_section(report, ctx, view),
         *(_findings_detail_section(view) if view else []),
+        *_weak_evidence_section(unverified, accepted),
         *(_finding_review_section(view) if view else []),
         "## Approval Trail",
         "",

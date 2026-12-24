@@ -7,9 +7,13 @@ import { DeficiencyDecisions } from "./decisions/DeficiencyDecisions";
 import { FindingDecisions } from "./decisions/FindingDecisions";
 import { EngagementConclusion } from "./decisions/EngagementConclusion";
 import { NoWorkingPaper } from "./decisions/NoWorkingPaper";
+import { WeakEvidence } from "./WeakEvidence";
 
 interface Props {
   session: SessionDetail;
+  /** Shows a finding on the fieldwork board. Without it (a rejected draft,
+   * where the board is not on offer) there is no weak evidence summary. */
+  onOpenFinding?: (controlId: string) => void;
 }
 
 interface DeficiencyEvaluation {
@@ -103,7 +107,7 @@ function DeficiencyCard({
   );
 }
 
-export function ReportView({ session }: Props) {
+export function ReportView({ session, onOpenFinding }: Props) {
   const report = session.final_report;
   const completed = session.status === "COMPLETED";
   const summary = text(report?.executive_summary);
@@ -132,6 +136,8 @@ export function ReportView({ session }: Props) {
               : "Final report draft"}
         </h3>
       </div>
+
+      {onOpenFinding && <WeakEvidence session={session} onOpenFinding={onOpenFinding} />}
 
       <div className="shrink-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)]">
         {report ? (
@@ -203,8 +209,8 @@ export function ReportView({ session }: Props) {
 }
 
 /** Untested controls, where Gate 3 asks for a scope limitation decision
- * (always for a key control). Shown here because the findings board is only
- * on screen at Gate 2. */
+ * (always for a key control). Shown here as well as on the findings board,
+ * next to the report that has to state them. */
 function ScopeLimitations({ session }: { session: SessionDetail }) {
   const untested = (session.effective?.findings ?? []).filter(
     (f) => f.effective.result === "Not tested"

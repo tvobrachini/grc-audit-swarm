@@ -340,7 +340,7 @@ export function RACMTree({ session }: Props) {
             )}
           </h3>
           <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
-            {session.current_human_dossier}
+            {session.phase === 3 ? "Approved at Gate 1." : session.current_human_dossier}
           </p>
         </div>
         {risks.length > 0 && (
@@ -367,7 +367,8 @@ export function RACMTree({ session }: Props) {
         )}
       </div>
 
-      <ApprovalGate key={session.status} session={session} />
+      {/* Gate 3 is approved on the report, not on the plan. */}
+      {session.phase !== 3 && <ApprovalGate key={session.status} session={session} />}
     </div>
   );
 }

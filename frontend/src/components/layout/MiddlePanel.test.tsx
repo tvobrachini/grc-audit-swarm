@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { api, setReviewerToken, type SessionDetail } from "@/api/client";
 import {
+  makeDecision,
   makeDeficiencyView,
   makeEffective,
   makeFindingView,
@@ -26,6 +27,7 @@ vi.mock("@/api/client", async () => {
         qaOverride: vi.fn(),
         decisions: { record: vi.fn(), list: vi.fn() },
       },
+      evidence: { verify: vi.fn() },
     },
   };
 });
@@ -81,6 +83,9 @@ const nameInputs = () => screen.getAllByPlaceholderText("Your name / ID");
 beforeEach(() => {
   setReviewerToken("");
   mockedApi.sessions.retry.mockReset();
+  mockedApi.evidence.verify.mockReset();
+  mockedApi.evidence.verify.mockResolvedValue({ vault_id: "v", verified: true });
+  Element.prototype.scrollIntoView = vi.fn();
 });
 
 describe("MiddlePanel: switching audits", () => {
@@ -206,5 +211,140 @@ describe("MiddlePanel: drafts within one audit", () => {
     fail(new Error("Not saved"));
 
     expect(await screen.findByText("Not saved")).toBeVisible();
+  });
+});
+
+describe("MiddlePanel: fieldwork and plan behind the report", () => {
+  const conclusions = {
+    tod_conclusion: "Effective",
+    toe_conclusion: "Effective",
+    result: "No exception",
+    preliminary_deficiency: false,
+  };
+  const paper = (control_id: string) => ({
+    ...conclusions,
+    control_id,
+    vault_id_reference: `vault-${control_id}`,
+    exact_quote_from_evidence: `quote for ${control_id}`,
+    test_conclusion: "Fine.",
+  });
+  const trail = (action: string, extra: object) => ({
+    gate: "g",
+    human: "T. Lead",
+    timestamp: "2026-01-01T00:00:00Z",
+    action,
+    artifact: "working_papers",
+    ...extra,
+  });
+
+  function reviewed(overrides: Partial<SessionDetail> = {}): SessionDetail {
+    return makeSession({
+      status: "WAITING_HUMAN_GATE_3",
+      phase: 3,
+      racm_plan: {
+        risks: [
+          { risk_id: "RISK-01", description: "Open buckets", regulatory_mapping: [], controls: [] },
+        ],
+      },
+      working_papers: { findings: [paper("CTRL-001"), paper("CTRL-002")] },
+      final_report: { executive_summary: "The summary." },
+      effective: makeEffective({
+        findings: [
+          makeFindingView({
+            draft: conclusions,
+            effective: conclusions,
+            review_status: "challenged",
+            review: makeDecision({ decision_type: "challenge", rationale: "Sample too small." }),
+          }),
+          makeFindingView({ control_id: "CTRL-002", draft: conclusions, effective: conclusions }),
+        ],
+      }),
+      ...overrides,
+    });
+  }
+
+  it.each(["WAITING_HUMAN_GATE_3", "COMPLETED"])(
+    "opens on the report and shows both read-only at %s",
+    async (status) => {
+      const user = userEvent.setup();
+      renderPanel(reviewed({ status }));
+      expect(screen.getByText("The summary.")).toBeInTheDocument();
+      expect(await screen.findByText(/Every evidence quote verifies/)).toBeInTheDocument();
+
+      screen.getByRole("button", { name: "Report" }).focus();
+      await user.tab();
+      await user.keyboard("{Enter}");
+      expect(screen.getByRole("button", { name: "Fieldwork" })).toHaveAttribute(
+        "aria-pressed",
+        "true"
+      );
+      expect(screen.queryByText("The summary.")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /CTRL-001/ }));
+      expect(screen.getByText(/quote for CTRL-001/)).toBeVisible();
+      expect(screen.getByText("Sample too small.")).toBeVisible();
+      const forms = /^(re-)?sign off|^challenge|^approve|^return/i;
+      expect(screen.queryByRole("button", { name: forms })).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Plan" }));
+      expect(screen.getByText("Open buckets")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: forms })).not.toBeInTheDocument();
+    }
+  );
+
+  it("keeps unsaved text in the report's forms", async () => {
+    const user = userEvent.setup();
+    renderPanel(reviewed());
+    await user.click(screen.getByRole("button", { name: "Record engagement conclusion" }));
+    await user.type(screen.getByPlaceholderText("Rationale (required)"), "Half-written");
+    await user.click(screen.getByRole("button", { name: "Fieldwork" }));
+    expect(screen.queryByDisplayValue("Half-written")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Report" }));
+    expect(screen.getByDisplayValue("Half-written")).toBeVisible();
+  });
+
+  it("lists weak evidence above the report and links to the finding", async () => {
+    const user = userEvent.setup();
+    mockedApi.evidence.verify.mockImplementation((vault_id) =>
+      vault_id === "vault-CTRL-001"
+        ? Promise.resolve({ vault_id, verified: false })
+        : Promise.reject(new Error("offline"))
+    );
+    const session = reviewed({
+      approval_trail: [
+        trail("qa_override", {
+          artifact_digest: "old",
+          reason: "Earlier draft.",
+          unverified_controls: "CTRL-009",
+        }),
+        trail("qa_override", {
+          artifact_digest: "now",
+          reason: "Seen on screen.",
+          unverified_controls: "CTRL-001",
+          missing_findings: '["A, B"]',
+        }),
+        trail("gate_approval", { artifact_digest: "now" }),
+      ] as SessionDetail["approval_trail"],
+    });
+    session.effective!.findings.push(
+      makeFindingView({ control_id: "A, B", has_working_paper: false })
+    );
+    renderPanel(session);
+
+    const summary = within(await screen.findByRole("region", { name: "Weak evidence" }));
+    await waitFor(() =>
+      expect(summary.getByText(/^Quote missing/)).toHaveTextContent(/now: CTRL-001$/)
+    );
+    expect(summary.getByText(/^Quote could not be checked/)).toHaveTextContent(/: CTRL-002$/);
+    expect(summary.getByText(/^No working paper/)).toHaveTextContent(/: A, B$/);
+    expect(summary.getByText(/^Fieldwork accepted by T. Lead/)).toHaveTextContent(
+      /"Seen on screen."\): CTRL-001, A, B$/
+    );
+    expect(summary.queryByText("CTRL-009")).not.toBeInTheDocument();
+
+    await user.click(summary.getAllByRole("link", { name: "CTRL-001" })[0]);
+    const card = screen.getByRole("button", { name: /CTRL-001/ });
+    expect(card).toHaveFocus();
+    expect(card).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Quote not verified")).toBeVisible();
   });
 });
