@@ -5,6 +5,7 @@ Uses real AuditFlow instances and a temp sessions file; crews are mocked and
 the phase executor is replaced so no crew runs unless a test asks for it.
 """
 
+import json
 import os
 import sys
 import threading
@@ -401,3 +402,56 @@ class TestSnapshotDetailMigratesArtifacts:
         raw = {"not": "a working paper"}
         assert _migrated_snapshot_artifact(WorkingPaperSchema, raw) == raw
         assert _migrated_snapshot_artifact(WorkingPaperSchema, None) is None
+
+
+class TestLoneSurrogates:
+    """JSON can carry half of a surrogate pair, which no UTF-8 response can hold."""
+
+    @pytest.mark.parametrize(
+        "field", ["theme", "business_context", "name", "prepared_by", "frameworks"]
+    )
+    def test_new_audit_is_cleaned_before_it_is_stored(self, client, executor, field):
+        body: dict = {
+            "theme": "AWS S3",
+            "business_context": "Fintech",
+            "prepared_by": "J. Rivera",
+        }
+        body[field] = ["CIS \ud800"] if field == "frameworks" else "CIS \ud800"
+
+        # json.dumps writes the character as an escape, as a browser does.
+        created = client.post(
+            "/api/sessions",
+            headers={**AUTH, "Content-Type": "application/json"},
+            content=json.dumps(body),
+        )
+
+        assert created.status_code == 201
+        sid = created.json()["session_id"]
+        assert "\\ud800" not in json.dumps(session_manager.get_session(sid))
+        assert client.get("/api/sessions", headers=AUTH).status_code == 200
+        detail = client.get(f"/api/sessions/{sid}", headers=AUTH)
+        assert detail.status_code == 200
+        value = detail.json()[field]
+        assert value == (["CIS \ufffd"] if field == "frameworks" else "CIS \ufffd")
+
+    @pytest.mark.parametrize("cached", [True, False])
+    def test_audit_already_stored_with_one_can_be_listed_and_opened(
+        self, client, cached
+    ):
+        good = _new_session("WAITING_HUMAN_GATE_1")
+        bad = f"sess-{uuid.uuid4()}"
+        flow = AuditFlow(initial_status="WAITING_HUMAN_GATE_1")
+        flow.state.theme = "S3 \ud800"
+        session_manager.save_session(bad, "S3 \ud800 audit", "", prepared_by="J\udfff")
+        FlowRepository().save(bad, flow)
+        if cached:
+            set_flow(bad, flow)
+
+        listed = client.get("/api/sessions", headers=AUTH)
+
+        assert listed.status_code == 200
+        names = {s["session_id"]: s["name"] for s in listed.json()}
+        assert names == {good: "S3 audit", bad: "S3 \ufffd audit"}
+        detail = client.get(f"/api/sessions/{bad}", headers=AUTH)
+        assert detail.status_code == 200
+        assert detail.json()["theme"] == "S3 \ufffd"
