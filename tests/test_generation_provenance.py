@@ -18,7 +18,13 @@ from api.models import GenerationRunSummary
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow, prompt_fingerprint
 from swarm.evidence import EvidenceAssuranceProtocol
-from swarm.llm_factory import LLMConfigurationError, describe_crew_llm, describe_qa_llm
+from swarm.llm_factory import (
+    _PROVIDER_ENV_VARS,
+    LLMConfigurationError,
+    describe_crew_llm,
+    describe_qa_llm,
+)
+from swarm.model_routing import SameFamilyBiasError
 from swarm.provenance import start_generation_run
 from swarm.state.repository import FlowRepository
 from swarm.state.schema import GenerationRun
@@ -347,6 +353,19 @@ class TestRecordedTemperatures:
         run = start_generation_run(1, [])
         assert run.provider == ("demo" if demo else "unknown")
         assert (run.temperature, run.qa_temperature) == (None, None)
+
+    def test_enforced_family_leaves_a_missing_provider_to_the_crew(self, monkeypatch):
+        for var in (*_PROVIDER_ENV_VARS, "DEMO_MODE", "QA_LLM_MODEL"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("AUDIT_ENFORCE_CROSS_FAMILY", "1")
+        assert start_generation_run(1, []).provider == "unknown"
+
+        monkeypatch.setenv("OLLAMA_MODEL", "phi4")
+        with pytest.raises(SameFamilyBiasError):
+            start_generation_run(1, [])
+        monkeypatch.setenv("QA_LLM_MODEL", "ollama/phi4")
+        with pytest.raises(SameFamilyBiasError):
+            start_generation_run(1, [])
 
     def test_stored_record_with_temperatures_still_loads(self, demo_env):
         old = start_generation_run(1, []).model_dump(mode="json")

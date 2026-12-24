@@ -412,6 +412,26 @@ class TestCrossFamilyModelRoutingAndPoLL:
         assert critic.family != ModelFamily.GOOGLE
         assert critic.thinking_budget_tokens == 8192
 
+    @pytest.mark.parametrize(
+        "model_id, family",
+        [
+            ("ollama/qwen3", ModelFamily.QWEN),
+            ("ollama/deepseek-r1", ModelFamily.DEEPSEEK),
+            ("ollama/mistral", ModelFamily.MISTRAL),
+            ("ollama/phi4", ModelFamily.OTHER),
+            ("ollama/llama3.3", ModelFamily.META),
+            ("ollama/codellama", ModelFamily.META),
+            ("openrouter/meta-llama/llama-3.1-8b-instruct", ModelFamily.META),
+        ],
+    )
+    def test_ollama_is_a_provider_not_a_llama_model(self, model_id, family):
+        assert detect_model_family(model_id) == family
+
+    def test_same_model_of_unknown_family_is_not_disjoint(self):
+        with pytest.raises(SameFamilyBiasError):
+            assert_disjoint_family("ollama/phi4", "ollama/phi4")
+        assert_disjoint_family("ollama/phi4", "ollama/granite4")
+
     def test_poll_jury_diversity_and_voting(self):
         specs = build_poll_jury_specs("gemini/gemini-2.5-flash", panel_size=3)
         assert len(specs) == 3

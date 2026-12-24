@@ -201,7 +201,8 @@ def detect_model_family(model_id: str) -> ModelFamily:
         return ModelFamily.GOOGLE
     if any(k in m for k in ("gpt-", "openai", "o1", "o3", "o4")):
         return ModelFamily.OPENAI
-    if any(k in m for k in ("llama", "meta")):
+    # "ollama" is a provider: ollama/qwen3 is not a Llama model.
+    if any(k in m.replace("ollama", "") for k in ("llama", "meta")):
         return ModelFamily.META
     if "deepseek" in m:
         return ModelFamily.DEEPSEEK
@@ -227,7 +228,10 @@ def assert_disjoint_family(drafter_model: str, critic_model: str) -> None:
     """Enforce the hard Panickssery et al. (NeurIPS 2024) disjoint-family invariant."""
     d_fam = detect_model_family(drafter_model)
     c_fam = detect_model_family(critic_model)
-    if d_fam != ModelFamily.OTHER and d_fam == c_fam:
+    # Two models of unknown family can only be told apart by name. The critic's
+    # may carry a second provider prefix (swarm.llm_factory.describe_qa_llm).
+    same_model = f"/{critic_model}".lower().endswith(f"/{drafter_model}".lower())
+    if d_fam == c_fam and (d_fam != ModelFamily.OTHER or same_model):
         raise SameFamilyBiasError(
             f"Self-preference bias violation (Panickssery et al., NeurIPS 2024): "
             f"Drafter ('{drafter_model}', family={d_fam}) and Critic ('{critic_model}', "

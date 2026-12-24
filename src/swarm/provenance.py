@@ -154,7 +154,10 @@ def start_generation_run(phase: int, skill_context: list[Any]) -> GenerationRun:
         )
         cascade_tier = "tier_2_cross_family" if cross_family else "tier_1_system1"
 
-        if os.environ.get("AUDIT_ENFORCE_CROSS_FAMILY", "").strip() == "1":
+        if (
+            os.environ.get("AUDIT_ENFORCE_CROSS_FAMILY", "").strip() == "1"
+            and crew_info["provider"] != "unknown"
+        ):
             assert_disjoint_family(
                 f"{crew_info['provider']}/{crew_info['model']}",
                 f"{qa_info['provider']}/{qa_info['model']}",
