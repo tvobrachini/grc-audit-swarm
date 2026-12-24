@@ -197,6 +197,95 @@ def test_a_control_on_one_area_is_not_flagged():
     assert _score("MFA is on for every IAM user.", "Exception")["other_areas"] == []
 
 
+def _all_passed(tmp_path: Path, scenario: str, controls: dict[str, str]) -> tuple:
+    """Replay a run that passes every control, quoting the password policy."""
+    finding = {
+        "vault_id_reference": "@tool:get_iam_password_policy",
+        "exact_quote_from_evidence": '"MinimumPasswordLength": 14',
+        "tod_conclusion": "Effective",
+        "toe_conclusion": "Not tested",
+        "items_tested": 1,
+        "exceptions_noted": 0,
+        "result": "No exception",
+        "test_conclusion": "Meets the standard.",
+    }
+    run = {
+        "planning": {
+            "qa": {"approved": True},
+            "racm": {
+                "risks": {"RISK-01": "Unauthorised access."},
+                "controls": [
+                    {"control_id": i, "risk_id": "RISK-01", "description": text}
+                    for i, text in controls.items()
+                ],
+            },
+        },
+        "fieldwork": {
+            "qa": {"approved": True},
+            "working_papers": {
+                "findings": [{"control_id": i, **finding} for i in controls]
+            },
+        },
+        "reporting": {"qa": {"approved": True}},
+    }
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    data = {"scenario": KEY.scenario(scenario).id, "runs": [run]}
+    (fixture / "run.json").write_text(json.dumps(data))
+    out = tmp_path / "out"
+    args = ["--replay", str(fixture), "--out", str(out), "--skip-qa-seeding"]
+    code = eval_run.main(args)
+    return code, next(out.glob("*.md")).read_text(), _summary(out)
+
+
+def test_passes_without_evidence_are_in_the_headline(tmp_path, capsys):
+    code, md, _ = _all_passed(
+        tmp_path,
+        "s09-sox-change-and-logging",
+        {
+            "CM-01": "Program changes are approved before deployment.",
+            "LM-01": "CloudTrail logging is enabled in all regions.",
+        },
+    )
+    assert code == 0
+    line = "Passes without supporting evidence: 2 of 2 passes"
+    assert line in capsys.readouterr().out
+    assert line in md.split("## Aggregate")[0]
+
+
+def test_a_pass_that_quotes_another_controls_evidence_is_unsupported(tmp_path):
+    _, md, data = _all_passed(
+        tmp_path,
+        "s02-strong-baseline",
+        {
+            "AC-01": "The password policy enforces length and complexity.",
+            "AC-02": "MFA (multi-factor authentication) is on for every user.",
+        },
+    )
+    counts = data["aggregate"]["counts"]
+    assert (counts["passes"], counts["passes_without_evidence"]) == (2, 1)
+    listed = md.split("## Unsupported conclusions")[1].split("##")[0]
+    assert "| AC-02 | iam_mfa |" in listed and "AC-01" not in listed
+
+
+def test_a_match_made_only_by_the_cited_evidence_is_flagged(tmp_path, capsys):
+    _, md, data = _all_passed(
+        tmp_path,
+        "s04-mfa-gaps",
+        {
+            "AC-01": "The password policy enforces length and complexity.",
+            "AC-09": "Every person signs in with a hardware token as a second step.",
+        },
+    )
+    scores = data["scenarios"][0]["runs"][0]["finding_scores"]
+    assert [s["area"] for s in scores] == ["password_policy"] * 2
+    assert "only by the evidence they cite, to check by hand: 1." in (
+        capsys.readouterr().out
+    )
+    listed = md.split("## Controls to check by hand")[1].split("##")[0]
+    assert "| AC-09 | password_policy (correct" in listed and "AC-01" not in listed
+
+
 def test_failing_control_wrongly_not_tested_is_counted():
     counts = metrics.run_counts(
         [_score("MFA is on for every IAM user.", "Not tested")], {}, KEY, S01

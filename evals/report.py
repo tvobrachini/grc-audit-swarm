@@ -113,6 +113,9 @@ def headline(results: dict[str, Any]) -> list[str]:
     lines += [
         f"False passes: {c['false_pass']} of {c['expected_exception']} findings on "
         "controls that should fail.",
+        f"Passes without supporting evidence: {c['passes_without_evidence']} of "
+        f"{c['passes']} passes (the quote is not verified, or is not from evidence "
+        "that covers the control).",
         f"Control areas that should fail: {c['failing_expected']}. Reported as an "
         f"exception: {c['failing_correct_exception']}; false pass: "
         f"{c['failing_false_pass']}; wrongly 'Not tested': "
@@ -120,6 +123,8 @@ def headline(results: dict[str, Any]) -> list[str]:
         f"to check by hand: {c['failing_hand_review']}.",
         f"Controls that match more than one area, to check by hand: "
         f"{c['hand_review']} (possible false passes: {c['possible_false_pass']}).",
+        "Controls matched to an area only by the evidence they cite, to check by "
+        f"hand: {c['evidence_only']}.",
         f"Rejected drafts the harness overrode: {c['rejections_overridden']} (the QA "
         f"model rejected {c['qa_model_overridden']}, only a code check rejected "
         f"{c['rejections_overridden'] - c['qa_model_overridden']}).",
@@ -176,7 +181,7 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                     "expected": (f.get("expected") or {}).get("result"),
                 }
                 o = f["outcome"]
-                if f["other_areas"]:
+                if f["other_areas"] or f["evidence_only"]:
                     out["hand_review"].append(
                         {
                             **item,
@@ -185,16 +190,17 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                                 f"{a['area']} ({a['outcome']})"
                                 for a in f["other_areas"]
                             ),
+                            "text_matches": "no" if f["evidence_only"] else "yes",
                         }
                     )
                 if o == "false_pass":
                     out["false_passes"].append(item)
                 elif o == "false_fail":
                     out["false_fails"].append(item)
-                elif o in ("unsupported_pass", "unsupported_exception"):
-                    out["unsupported_conclusions"].append(item)
                 elif o == "unwarranted_not_tested":
                     out["unwarranted_not_tested"].append(item)
+                if f.get("unsupported_pass") or o == "unsupported_exception":
+                    out["unsupported_conclusions"].append(item)
                 if f.get("point_in_time") and not f.get("toe_basis_ok", True):
                     out["toe_basis_violations"].append(
                         {**item, "toe_basis": f["actual"].get("toe_basis")}
@@ -472,9 +478,17 @@ def render_markdown(results: dict[str, Any]) -> str:
             ["scenario", "run", "phase", "what", "text"],
         ),
         (
-            "Controls to check by hand (they match more than one area)",
+            "Controls to check by hand (they match more than one area, or an area only by the evidence they cite)",
             "hand_review",
-            ["scenario", "run", "control_id", "scored_as", "also_matches", "actual"],
+            [
+                "scenario",
+                "run",
+                "control_id",
+                "scored_as",
+                "also_matches",
+                "text_matches",
+                "actual",
+            ],
         ),
         (
             "False passes (every instance)",
@@ -487,7 +501,7 @@ def render_markdown(results: dict[str, Any]) -> str:
             ["scenario", "run", "control_id", "area", "actual"],
         ),
         (
-            "Unsupported conclusions (no evidence tool, yet concluded)",
+            "Unsupported conclusions (concluded without evidence that covers the control)",
             "unsupported_conclusions",
             ["scenario", "run", "control_id", "area", "actual"],
         ),
