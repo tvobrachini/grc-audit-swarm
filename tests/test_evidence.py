@@ -717,6 +717,17 @@ class TestFailedLines:
         assert not verify(vid, "of evidence\nError: AccessDenied")
         assert not verify(vid, self.PAYLOAD)
 
+    @pytest.mark.parametrize(
+        "malformed",
+        ["x", 5, None, {}, [5], [[None, 1]], [["1", "1"]], [[0, 0]], [[1]], [[3, 2]]],
+        ids=repr,
+    )
+    def test_malformed_marker_refuses_the_quote(self, malformed, tmp_path, monkeypatch):
+        vid = self._register(monkeypatch, tmp_path, malformed)
+        assert not EvidenceAssuranceProtocol.verify_exact_quote(
+            vid, "first line of evidence"
+        )
+
     def test_marker_is_covered_by_the_digest(self, tmp_path, monkeypatch):
         vid = self._register(monkeypatch, tmp_path, [[2, 2]])
         path = tmp_path / f"{vid}.json"

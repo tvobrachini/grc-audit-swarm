@@ -4,6 +4,7 @@ The decision logic itself is tested in test_aws_checks.py and tests/eval/.
 All AWS API calls are stubbed — no real credentials required.
 """
 
+import datetime
 import json
 import os
 import sys
@@ -375,8 +376,193 @@ def _fake_client(pages=None, **calls):
     return client
 
 
+def _incomplete_records():
+    """(tool, client, quotable "key": value lines of 15+ characters)."""
+    decided = '"Verdict": "FAIL"'
+    region = '"Region": "sa-east-1"'
+    buckets = {"list_buckets": {"Buckets": [{"Name": "payroll"}]}}
+    bpa_on = {
+        "PublicAccessBlockConfiguration": {
+            "BlockPublicAcls": True,
+            "IgnorePublicAcls": True,
+            "BlockPublicPolicy": True,
+            "RestrictPublicBuckets": True,
+        }
+    }
+    flags_on = {
+        '"BlockPublicAcls": true',
+        '"IgnorePublicAcls": true',
+        '"BlockPublicPolicy": true',
+        '"RestrictPublicBuckets": true',
+    }
+    # Block Public Access decides the verdict; policy and ACL were denied.
+    yield (
+        "list_public_s3_buckets",
+        _fake_client(
+            buckets,
+            get_caller_identity=[{"Account": "1"}],
+            get_public_access_block=[bpa_on, bpa_on],
+        ),
+        flags_on
+        | {
+            '"status": "configured"',
+            '"Bucket": "payroll"',
+            '"Verdict": "NOT_PUBLIC"',
+            '"EffectivePublic": false',
+        },
+    )
+    # Policy and ACL decide it; Block Public Access was denied.
+    yield (
+        "list_public_s3_buckets",
+        _fake_client(
+            buckets,
+            get_bucket_policy_status=[{"PolicyStatus": {"IsPublic": False}}],
+            get_bucket_acl=[{"Grants": []}],
+        ),
+        {
+            '"Bucket": "payroll"',
+            '"Verdict": "NOT_PUBLIC"',
+            '"EffectivePublic": false',
+            '"PolicyIsPublic": false',
+            '"PublicAclGrants": []',
+        },
+    )
+    yield (
+        "list_iam_users_with_mfa",
+        _fake_client({"list_users": {"Users": [{"UserName": "carol"}]}}),
+        {'"UserName": "carol"'},
+    )
+    old = datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC)
+    # Two keys: one expired, one whose creation date AWS did not return.
+    yield (
+        "get_access_key_age",
+        _fake_client(
+            {"list_users": {"Users": [{"UserName": "carol"}]}},
+            list_access_keys=[
+                {
+                    "AccessKeyMetadata": [
+                        {"AccessKeyId": "K1", "Status": "Active", "CreateDate": old},
+                        {"AccessKeyId": "K2", "Status": "Active"},
+                    ]
+                }
+            ],
+        ),
+        {
+            decided,
+            '"UserName": "carol"',
+            '"AccessKeyIdSuffix": "K1"',
+            '"AccessKeyIdSuffix": "K2"',
+            '"Status": "Active"',
+            f'"AgeDays": {(datetime.datetime.now(datetime.UTC) - old).days}',
+            '"ExceedsMaxAge": true',
+        },
+    )
+    trail = {
+        "Name": "main-trail",
+        "TrailARN": "arn:main-trail",
+        "IsMultiRegionTrail": False,
+        "LogFileValidationEnabled": False,
+    }
+    trail_facts = {
+        decided,
+        region,
+        '"Name": "main-trail"',
+        '"TrailARN": "arn:main-trail"',
+        '"IsMultiRegionTrail": false',
+        '"IsLogging": false',
+        '"LogFileValidationEnabled": false',
+    }
+    # Event selectors denied, then answered without any selector.
+    for selectors in (DENIED, [{}]):
+        yield (
+            "get_cloudtrail_trails",
+            _fake_client(
+                describe_trails=[{"trailList": [trail]}],
+                get_trail_status=[{"IsLogging": False}],
+                get_event_selectors=selectors,
+            ),
+            trail_facts,
+        )
+    yield (
+        "get_kms_key_rotation",
+        _fake_client(
+            {"list_keys": {"Keys": [{"KeyId": "key-0001"}, {"KeyId": "key-0002"}]}},
+            describe_key=[
+                {"KeyMetadata": {"KeyManager": "CUSTOMER", "KeyState": "Enabled"}},
+                DENIED,
+            ],
+            get_key_rotation_status=[{"KeyRotationEnabled": False}],
+        ),
+        {
+            decided,
+            region,
+            '"KeyId": "key-0001"',
+            '"KeyId": "key-0002"',
+            '"KeyState": "Enabled"',
+            '"KeySpec": "SYMMETRIC_DEFAULT"',
+            '"KeyRotationEnabled": false',
+        },
+    )
+    yield (
+        "get_guardduty_detectors",
+        _fake_client(
+            {"list_detectors": {"DetectorIds": ["det-1", "det-2"]}},
+            get_detector=[
+                {"Status": "ENABLED", "FindingPublishingFrequency": "SIX_HOURS"},
+                {"FindingPublishingFrequency": "SIX_HOURS"},
+            ],
+        ),
+        {
+            '"Verdict": "PASS"',
+            region,
+            '"DetectorId": "det-1"',
+            '"DetectorId": "det-2"',
+            '"Status": "ENABLED"',
+            '"FindingPublishingFrequency": "SIX_HOURS"',
+        },
+    )
+    analyzer = {"arn": "arn:a", "type": "ACCOUNT", "status": "ACTIVE"}
+    client = _fake_client()
+    client.get_paginator.side_effect = lambda _: MagicMock(
+        paginate=MagicMock(
+            side_effect=lambda **kwargs: _analyzer_pages(analyzer, **kwargs)
+        )
+    )
+    yield (
+        "get_iam_access_analyzer",
+        client,
+        {
+            decided,
+            region,
+            '"Name": "reads"',
+            '"Name": "denied"',
+            '"Arn": "arn:reads"',
+            '"Arn": "arn:denied"',
+            '"Type": "ACCOUNT"',
+            '"Status": "ACTIVE"',
+            '"ActiveFindingsCount": 1',
+        },
+    )
+
+
+def _analyzer_pages(analyzer, analyzerArn=None, **_):
+    if analyzerArn is None:
+        return [
+            {
+                "analyzers": [
+                    analyzer | {"name": "reads", "arn": "arn:reads"},
+                    analyzer | {"name": "denied", "arn": "arn:denied"},
+                ]
+            }
+        ]
+    if analyzerArn == "arn:denied":
+        raise DENIED
+    return [{"findings": [{"id": "f"}]}]
+
+
 def _run(tool_name, client, tmp_path, monkeypatch):
     """Run a tool; return (its output, the one vault record it wrote)."""
+    tmp_path.mkdir(exist_ok=True)
     monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
     from swarm.tools import aws_tools
 
@@ -425,116 +611,47 @@ class TestFailedReads:
         assert record["metadata"]["collection_status"] == "failed"
         _assert_nothing_verifies(record)
 
-    @pytest.mark.parametrize(
-        ("tool_name", "client"),
-        [
-            (
-                "list_iam_users_with_mfa",
-                _fake_client({"list_users": {"Users": [{"UserName": "carol"}]}}),
-            ),
-            (
-                "get_access_key_age",
-                _fake_client({"list_users": {"Users": [{"UserName": "carol"}]}}),
-            ),
-            (
-                "list_public_s3_buckets",
-                _fake_client({"list_buckets": {"Buckets": [{"Name": "payroll"}]}}),
-            ),
-            (
-                "get_cloudtrail_trails",
-                _fake_client(
-                    describe_trails=[
-                        {
-                            "trailList": [
-                                {
-                                    "Name": "main",
-                                    "IsMultiRegionTrail": True,
-                                    "LogFileValidationEnabled": True,
-                                }
-                            ]
-                        }
-                    ]
-                ),
-            ),
-            (
-                "get_kms_key_rotation",
-                _fake_client({"list_keys": {"Keys": [{"KeyId": "key-1"}]}}),
-            ),
-            (
-                "get_guardduty_detectors",
-                _fake_client({"list_detectors": {"DetectorIds": ["det-1"]}}),
-            ),
-            (
-                "get_iam_access_analyzer",
-                _fake_client(
-                    {
-                        "list_analyzers": {
-                            "analyzers": [
-                                {"name": "a", "arn": "arn:a", "status": "ACTIVE"}
-                            ]
-                        }
-                    }
-                ),
-            ),
-        ],
-        ids=lambda v: v if isinstance(v, str) else "",
-    )
-    def test_undecided_result_never_verifies(
-        self, tool_name, client, tmp_path, monkeypatch
-    ):
-        """The listing worked but the reads behind the conclusion were denied:
-        counts such as "without_mfa": 0 must not pass as evidence."""
-        output, record = _run(tool_name, client, tmp_path, monkeypatch)
-        assert "Vault ID:" not in output
-        assert record["metadata"]["collection_status"] == "failed"
-        _assert_nothing_verifies(record)
-
-    def test_partial_mfa_read_keeps_the_users_that_were_read(
+    def test_failed_reads_leave_only_the_facts_that_were_read(
         self, tmp_path, monkeypatch
     ):
-        client = _fake_client()
-        devices = {"alice": [{"SerialNumber": "s"}], "bob": []}
+        """Every line of every incomplete record, against the full list of what
+        may be quoted. Anything not listed here must be refused."""
+        for index, (tool_name, client, allowed) in enumerate(_incomplete_records()):
+            vault = tmp_path / str(index)
+            output, record = _run(tool_name, client, vault, monkeypatch)
+            assert record["metadata"]["collection_status"] == "partial"
+            quotable = {
+                line.strip().rstrip(",")
+                for line in record["raw_payload"].split("\n")
+                if ":" in line
+                and not line.rstrip().endswith(("[", "{"))
+                and EvidenceAssuranceProtocol.verify_exact_quote(
+                    record["vault_id"], line
+                )
+            }
+            assert quotable == allowed, tool_name
+            assert not _verifies(record, record["raw_payload"])
+            # The agent is told, between the vault ID and the output.
+            vault_line, notice, _ = output.split("\n", 2)
+            assert vault_line == f"Vault ID: {record['vault_id']}"
+            assert notice.startswith("Not quotable, because some reads failed:")
+            assert "Summary" in notice
 
-        def paginator(name):
-            found = MagicMock()
-            if name == "list_users":
-                found.paginate.return_value = [
-                    {"Users": [{"UserName": n} for n in ("alice", "bob", "carol")]}
-                ]
-            else:
-
-                def paginate(UserName):
-                    if UserName not in devices:
-                        raise DENIED
-                    return [{"MFADevices": devices[UserName]}]
-
-                found.paginate.side_effect = paginate
-            return found
-
-        client.get_paginator.side_effect = paginator
+    def test_complete_record_has_no_notice(self, tmp_path, monkeypatch):
+        client = _fake_client({"list_users": {"Users": []}})
         output, record = _run("list_iam_users_with_mfa", client, tmp_path, monkeypatch)
-        assert output.startswith(f"Vault ID: {record['vault_id']}\nRaw Output: ")
-        assert record["metadata"]["collection_status"] == "partial"
-        assert _verifies(record, '"UserName": "bob",\n      "MFA_Enabled": "No"')
-        assert not _verifies(record, '"MFA_Enabled": "Unknown"')
-        assert not _verifies(record, "AccessDenied: auditor is not authorized")
-        # Counts over users that were not all read.
-        assert not _verifies(record, '"without_mfa": 1')
+        assert output.startswith(f"Vault ID: {record['vault_id']}\nRaw Output: {{")
+        assert "collection_status" not in record["metadata"]
 
-    def test_decided_bucket_stays_quotable_without_its_failed_read(
-        self, tmp_path, monkeypatch
-    ):
+    def test_a_user_named_unknown_is_not_a_failed_read(self, tmp_path, monkeypatch):
         client = _fake_client(
-            {"list_buckets": {"Buckets": [{"Name": "payroll"}]}},
-            get_bucket_policy_status=[{"PolicyStatus": {"IsPublic": False}}],
-            get_bucket_acl=[{"Grants": []}],
+            {
+                "list_users": {"Users": [{"UserName": "unknown"}]},
+                "list_mfa_devices": {"MFADevices": []},
+            }
         )
-        _, record = _run("list_public_s3_buckets", client, tmp_path, monkeypatch)
-        assert record["metadata"]["collection_status"] == "partial"
-        assert _verifies(record, '"Bucket": "payroll",\n      "Verdict": "NOT_PUBLIC"')
-        assert _verifies(record, '"not_public": 1')
-        assert not _verifies(record, "level Block Public Access unknown (AccessDenied")
-        assert not _verifies(record, '"error": "AccessDenied: auditor')
+        _, record = _run("list_iam_users_with_mfa", client, tmp_path, monkeypatch)
+        assert _verifies(record, '"without_mfa": 1')
 
     def test_empty_region_is_a_real_read(self, tmp_path, monkeypatch):
         client = _fake_client({"list_keys": {"Keys": []}})

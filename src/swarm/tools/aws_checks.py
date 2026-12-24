@@ -96,8 +96,8 @@ def _error_code(exc: ClientError) -> str:
     return str(exc.response.get("Error", {}).get("Code", ""))
 
 
-# Keys under which a collector reports that a read failed.
-_ERROR_KEYS = {"Error", "error", "StatusError", "EventSelectorsError", "FindingsError"}
+# Fields that name a resource. A resource may be called "unknown".
+_NAME_KEYS = {"UserName", "Bucket", "Name", "KeyId", "DetectorId"}
 
 
 def to_payload(result: dict) -> str:
@@ -106,51 +106,62 @@ def to_payload(result: dict) -> str:
 
 
 def failed_lines(result: dict) -> list[list[int]]:
-    """Lines of ``to_payload(result)`` that rest on a failed read, as 1-based
-    [first, last] ranges. The quote check does not accept them as evidence.
+    """Lines of ``to_payload(result)`` that cannot be quoted because a read
+    failed, as sorted 1-based [first, last] ranges.
 
-    A failed item is excluded with everything it says about itself, and so are
-    counts over items that were not all read. If the failed reads leave the
-    whole result undecided, every line is excluded.
+    One rule for every collector. If any value in the collected items is
+    unread (null, unknown, or an error message), then only what was read may be
+    quoted: the other values of the items, the region, and a verdict that was
+    reached all the same. Everything computed over all items (the summary, the
+    reasons, an UNKNOWN verdict) is excluded with the unread values. A result
+    with a top-level ``Error`` read nothing and is excluded whole.
     """
-    return _failed_lines(result, 1)
+    if "Error" in result:
+        return [[1, _height(result)]]
+    unread: list[list[int]] = []
+    computed: list[list[int]] = []
+    line = 2
+    for key, value in result.items():
+        if key == "Region" or (key != "Summary" and _holds_items(value)):
+            unread += _unread_lines(key, value, line)
+        elif key != "Verdict" or value == "UNKNOWN":
+            computed.append([line, line + _height(value) - 1])
+        line += _height(value)
+    return sorted(unread + computed) if unread else []
 
 
-def _failed_lines(node: Any, first: int) -> list[list[int]]:
-    whole = [[first, first + to_payload(node).count("\n")]]
-    if isinstance(node, dict):
-        if _ERROR_KEYS & node.keys() or any(
-            key.startswith("unknown") and value for key, value in node.items()
-        ):
-            return whole
-        items = node.items()
-    elif isinstance(node, list):
-        items = enumerate(node)
-    else:
-        return []
+def _height(value: Any) -> int:
+    return to_payload(value).count("\n") + 1
 
-    failed: list[list[int]] = []
-    failed_children = 0
-    undecided = False
+
+def _holds_items(value: Any) -> bool:
+    return isinstance(value, dict) or (
+        isinstance(value, list) and all(isinstance(item, dict) for item in value)
+    )
+
+
+def _is_unread(key: str, value: Any) -> bool:
+    if key in _NAME_KEYS:
+        return False
+    if value is None or str(value).lower() == "unknown":
+        return True
+    return bool(value) and (key == "Unknowns" or key.lower().endswith("error"))
+
+
+def _unread_lines(key: str, value: Any, first: int) -> list[list[int]]:
+    if _is_unread(key, value):
+        return [[first, first + _height(value) - 1]]
+    children: list[tuple[str, Any]] = []
+    if isinstance(value, dict):
+        children = list(value.items())
+    elif isinstance(value, list):
+        children = [(key, item) for item in value]
+    lines: list[list[int]] = []
     line = first + 1
-    for key, value in items:
-        last = line + to_payload(value).count("\n")
-        if key == "Unknowns" and value:
-            child = [[line, last]]
-        else:
-            child = _failed_lines(value, line)
-        failed += child
-        if child == [[line, last]]:
-            failed_children += 1
-            undecided = undecided or (isinstance(value, list) and key != "Unknowns")
-        line = last + 1
-
-    if isinstance(node, list):
-        return whole if node and failed_children == len(node) else failed
-    verdict = node.get("Verdict")
-    if failed and (verdict == "UNKNOWN" or (verdict is None and undecided)):
-        return whole
-    return failed
+    for child_key, child in children:
+        lines += _unread_lines(child_key, child, line)
+        line += _height(child)
+    return lines
 
 
 def region_of(client) -> str | None:
@@ -180,17 +191,14 @@ def collect_password_policy(iam) -> str:
     """Return the account password policy as JSON text, or a finding if none is set.
 
     "No policy set" is a finding about the account, not a collection error.
-    Any other failure is returned as an error string.
+    Raises ClientError/BotoCoreError if the policy cannot be read.
     """
     try:
         response = iam.get_account_password_policy()
     except ClientError as e:
         if _error_code(e) == "NoSuchEntity":
             return NO_PASSWORD_POLICY_FINDING
-        logger.warning("GetAccountPasswordPolicy failed: %s", describe_error(e))
-        return f"Error fetching password policy: {describe_error(e)}"
-    except BotoCoreError as e:
-        return f"Error fetching password policy: {describe_error(e)}"
+        raise
     return json.dumps(response.get("PasswordPolicy", {}), indent=2, default=str)
 
 
@@ -319,7 +327,9 @@ def collect_access_key_age(
                     age_days = None
 
             exceeds_max_age = (
-                status == "Active" and age_days is not None and age_days > max_age_days
+                None
+                if age_days is None
+                else status == "Active" and age_days > max_age_days
             )
             keys_report.append(
                 {
@@ -627,26 +637,35 @@ _MANAGEMENT_HALVES = {
 }
 
 
-def _management_events(selectors: dict) -> str:
-    """How much of the management events a GetEventSelectors response logs.
+def _management_events(selectors: dict) -> tuple[str, list[str]]:
+    """How much of the management events a GetEventSelectors response logs, and
+    the event sources its selectors exclude.
 
     "ALL" needs read and write events logged with no exclusion. A selector
     narrowed any other way (an excluded event source, an event name filter)
-    makes it "PARTIAL"; "UNKNOWN" means AWS returned no selectors at all.
+    makes it "PARTIAL"; "UNKNOWN" means AWS returned no selectors at all. A
+    field missing from a basic selector has AWS's documented default: all
+    events, management events included, nothing excluded.
     """
     basic = selectors.get("EventSelectors") or []
     advanced = selectors.get("AdvancedEventSelectors") or []
     if not basic and not advanced:
-        return "UNKNOWN"
+        return "UNKNOWN", []
 
     logs_some = False
     covered: set[str] = set()
+    excluded: set[str] = set()
     for selector in basic:
-        if not selector.get("IncludeManagementEvents"):
+        if not selector.get("IncludeManagementEvents", True):
             continue
         logs_some = True
-        if not selector.get("ExcludeManagementEventSources"):
-            covered |= _MANAGEMENT_HALVES.get(selector.get("ReadWriteType"), set())
+        sources = selector.get("ExcludeManagementEventSources")
+        if sources:
+            excluded.update(sources)
+        else:
+            covered |= _MANAGEMENT_HALVES.get(
+                selector.get("ReadWriteType", "All"), set()
+            )
     for selector in advanced:
         fields = selector.get("FieldSelectors", [])
         if not any(
@@ -659,12 +678,26 @@ def _management_events(selectors: dict) -> str:
         if not filters:
             covered |= {"read", "write"}
         elif len(filters) == 1 and filters[0].get("Field") == "readOnly":
-            for value in filters[0].get("Equals", []):
-                covered.add("read" if value == "true" else "write")
+            halves = {"true": "read", "false": "write"}
+            covered |= {halves[v] for v in filters[0].get("Equals", []) if v in halves}
+        for f in filters:
+            if f.get("Field") == "eventSource":
+                excluded.update(f.get("NotEquals", []))
 
     if covered == {"read", "write"}:
-        return "ALL"
-    return "PARTIAL" if logs_some else "NONE"
+        return "ALL", []
+    return "PARTIAL" if logs_some else "NONE", sorted(excluded)
+
+
+def _home_region_client(client: Any, region: str | None, home: str | None) -> Any:
+    """Client for the region a trail was created in.
+
+    AWS documents reading a trail from another region for GetTrailStatus (by
+    ARN) but not for GetEventSelectors, so that call goes to the home region.
+    """
+    if not home or home == region:
+        return client
+    return boto3.client("cloudtrail", region_name=home)
 
 
 def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
@@ -720,10 +753,12 @@ def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
             logger.warning("GetTrailStatus failed for trail %s: %s", name, status_error)
 
         management_events = "UNKNOWN"
+        excluded_sources: list[str] = []
         selectors_error: str | None = None
         try:
-            management_events = _management_events(
-                client.get_event_selectors(TrailName=raw_arn or name)
+            home_client = _home_region_client(client, region, trail.get("HomeRegion"))
+            management_events, excluded_sources = _management_events(
+                home_client.get_event_selectors(TrailName=raw_arn or name)
             )
         except (ClientError, BotoCoreError) as exc:
             selectors_error = describe_error(exc)
@@ -740,6 +775,8 @@ def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
             "LogFileValidationEnabled": log_file_validation,
             "ManagementEvents": management_events,
         }
+        if excluded_sources:
+            entry["ExcludedManagementEventSources"] = excluded_sources
         if status_error is not None:
             entry["StatusError"] = status_error
         if selectors_error is not None:
@@ -783,6 +820,12 @@ def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
             reasons.append(
                 "No multi-region CloudTrail trail is actively logging all management events with log file validation enabled."
             )
+        reasons.extend(
+            f"Trail {t['Name']} does not log management events from "
+            f"{', '.join(t['ExcludedManagementEventSources'])}."
+            for t in trails_report
+            if "ExcludedManagementEventSources" in t
+        )
     reasons.append(
         f"Trails were read from {region}: multi-region trails homed in any region "
         "are included, single-region trails homed in other regions are not."

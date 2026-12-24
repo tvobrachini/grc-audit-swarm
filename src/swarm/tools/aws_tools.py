@@ -35,6 +35,14 @@ from swarm.tools.aws_checks import (
     to_payload,
 )
 
+# Added to the tool output when only part of a result can be quoted, so the agent
+# does not cite a line that the quote check refuses.
+_PARTIAL_NOTICE = (
+    "Not quotable, because some reads failed: null or unknown values, error text, "
+    "and the Summary, Reasons, Notes and any UNKNOWN Verdict. Quote only values "
+    "that were read; conclude 'Not tested' if they do not cover the control."
+)
+
 
 def _boto_client(service: str):
     return boto3.client(service)
@@ -88,21 +96,22 @@ def _collect_and_register(
     result is usable, the agent gets no "Vault ID:" line to cite.
     """
     region = None
+    caller_identity = None
+    failed: list[list[int]] = []
     try:
         client = _boto_client(service)
         region = region_of(client)
         result = collect(client)
     except (ClientError, BotoCoreError) as e:
-        result = f"{failure}: {describe_error(e)}"
-
-    caller_identity = None
-    if isinstance(result, dict):
-        raw_output = to_payload(result)
-        failed = failed_lines(result)
-        caller_identity = result.get("CallerIdentityArn")
+        raw_output = f"{failure}: {describe_error(e)}"
+        failed = [[1, 1 + raw_output.count("\n")]]
     else:
-        raw_output = result
-        failed = [[1, 1 + result.count("\n")]] if result.startswith(failure) else []
+        if isinstance(result, dict):
+            raw_output = to_payload(result)
+            failed = failed_lines(result)
+            caller_identity = result.get("CallerIdentityArn")
+        else:
+            raw_output = result
 
     metadata = _collection_metadata(
         tool_name, operation, region=region, caller_identity=caller_identity
@@ -120,6 +129,8 @@ def _collect_and_register(
             "Collection failed: this output cannot be quoted as evidence, so it "
             f"does not test any control. Attempt recorded as {vault_id}."
         )
+    elif failed:
+        head = f"{head}\n{_PARTIAL_NOTICE}"
     return f"{head}\nRaw Output: {_redact_account_ids(raw_output)}"
 
 

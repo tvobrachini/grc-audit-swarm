@@ -46,11 +46,11 @@ def get_iam_password_policy() -> str:
     logger.info("[MCP Server] Tool called: get_iam_password_policy")
     try:
         client = boto3.client("iam")
+        return _redact_account_ids(collect_password_policy(client))
     except (ClientError, BotoCoreError) as e:
         return _redact_account_ids(
             f"Error fetching password policy: {describe_error(e)}"
         )
-    return _redact_account_ids(collect_password_policy(client))
 
 
 @mcp.tool()

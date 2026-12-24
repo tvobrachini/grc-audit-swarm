@@ -14,7 +14,9 @@ import sys
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from botocore.stub import Stubber
+from moto import mock_aws
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -519,8 +521,8 @@ class TestIam:
             stub.add_client_error(
                 "get_account_password_policy", service_error_code="AccessDenied"
             )
-            out = collect_password_policy(iam)
-        assert out.startswith("Error fetching password policy: AccessDenied")
+            with pytest.raises(ClientError, match="AccessDenied"):
+                collect_password_policy(iam)
 
     def test_list_users_follows_pagination_marker(self):
         iam = _client("iam")
@@ -784,11 +786,15 @@ class TestCloudTrailTrails:
         logging=True,
         selectors=ALL_MANAGEMENT,
         multi_region=True,
+        selectors_client=None,
     ):
         """One validated trail homed in us-east-1, read from ``region``.
         ``logging=None`` / ``selectors=None`` deny that read."""
         ct = _client("cloudtrail", region)
+        home = selectors_client or ct
         with Stubber(ct) as stub:
+            selectors_stub = Stubber(home) if home is not ct else stub
+            selectors_stub.activate()
             stub.add_response(
                 "describe_trails",
                 {
@@ -815,20 +821,42 @@ class TestCloudTrailTrails:
                     "get_trail_status", {"IsLogging": logging}, {"Name": self.ARN}
                 )
             if selectors is None:
-                stub.add_client_error(
+                selectors_stub.add_client_error(
                     "get_event_selectors",
                     service_error_code="AccessDeniedException",
                     service_message=f"{self.ARN} denied",
                     expected_params={"TrailName": self.ARN},
                 )
             else:
-                stub.add_response(
+                selectors_stub.add_response(
                     "get_event_selectors", selectors, {"TrailName": self.ARN}
                 )
             result = collect_cloudtrail_trails(ct)
             stub.assert_no_pending_responses()
+            selectors_stub.assert_no_pending_responses()
         assert ACCOUNT_ID not in repr(result)
         return result
+
+    @mock_aws
+    def test_trail_homed_elsewhere_end_to_end(self, monkeypatch):
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+        monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+        _client("s3").create_bucket(Bucket="acme-trail-logs")
+        home = _client("cloudtrail")
+        home.create_trail(
+            Name="main",
+            S3BucketName="acme-trail-logs",
+            IsMultiRegionTrail=True,
+            EnableLogFileValidation=True,
+        )
+        home.start_logging(Name="main")
+        home.put_event_selectors(
+            TrailName="main", EventSelectors=ALL_MANAGEMENT["EventSelectors"]
+        )
+        result = collect_cloudtrail_trails(_client("cloudtrail", "sa-east-1"))
+        assert result["Verdict"] == "PASS"
+        assert result["Region"] == "sa-east-1"
 
     def test_compliant_multi_region_trail_passes_and_redacts_arn(self):
         result = self._collect()
@@ -836,8 +864,19 @@ class TestCloudTrailTrails:
         assert result["Summary"]["compliant_trails"] == 1
         assert result["Trails"][0]["ManagementEvents"] == "ALL"
 
-    def test_multi_region_trail_homed_elsewhere_is_seen(self):
-        result = self._collect(region="sa-east-1")
+    def test_multi_region_trail_homed_elsewhere_is_seen(self, monkeypatch):
+        # GetEventSelectors goes to the home region; only GetTrailStatus
+        # documents reading a trail from another one.
+        home = _client("cloudtrail", "us-east-1")
+        asked = []
+
+        def home_client(client, region, home_region):
+            asked.append((region, home_region))
+            return home
+
+        monkeypatch.setattr("swarm.tools.aws_checks._home_region_client", home_client)
+        result = self._collect(region="sa-east-1", selectors_client=home)
+        assert asked == [("sa-east-1", "us-east-1")]
         assert result["Verdict"] == "PASS"
         assert result["Region"] == "sa-east-1"
         assert result["Trails"][0]["HomeRegion"] == "us-east-1"
@@ -905,6 +944,9 @@ class TestCloudTrailTrails:
                     {"ReadWriteType": "WriteOnly", "IncludeManagementEvents": True},
                 ]
             },
+            # AWS documents All, true and no exclusion as the defaults.
+            {"EventSelectors": [{}]},
+            {"EventSelectors": [{"DataResources": []}]},
             _advanced([MANAGEMENT], [{"Field": "eventCategory", "Equals": ["Data"]}]),
             _advanced(
                 [MANAGEMENT, {"Field": "readOnly", "Equals": ["true"]}],
@@ -914,6 +956,41 @@ class TestCloudTrailTrails:
     )
     def test_selectors_that_cover_all_management_events_pass(self, selectors):
         assert self._collect(selectors=selectors)["Verdict"] == "PASS"
+
+    @pytest.mark.parametrize(
+        "selectors",
+        [
+            {
+                "EventSelectors": [
+                    {
+                        "ReadWriteType": "All",
+                        "IncludeManagementEvents": True,
+                        "ExcludeManagementEventSources": ["kms.amazonaws.com"],
+                    }
+                ]
+            },
+            _advanced(
+                [
+                    MANAGEMENT,
+                    {"Field": "eventSource", "NotEquals": ["kms.amazonaws.com"]},
+                ]
+            ),
+        ],
+    )
+    def test_excluded_sources_are_named(self, selectors):
+        result = self._collect(selectors=selectors)
+        assert result["Verdict"] == "FAIL"
+        trail = result["Trails"][0]
+        assert trail["ExcludedManagementEventSources"] == ["kms.amazonaws.com"]
+        assert any(
+            "org-trail" in r and "kms.amazonaws.com" in r for r in result["Reasons"]
+        )
+
+    def test_unrecognised_read_only_value_does_not_count_as_write(self):
+        fields = {"Field": "readOnly", "Equals": ["true", "TRUE", "maybe"]}
+        result = self._collect(selectors=_advanced([MANAGEMENT, fields]))
+        assert result["Trails"][0]["ManagementEvents"] == "PARTIAL"
+        assert result["Verdict"] == "FAIL"
 
     @pytest.mark.parametrize("selectors", [None, {}])
     def test_unreadable_event_selectors_are_unknown_not_pass(self, selectors):
