@@ -244,6 +244,10 @@ class TestEvidenceCheck:
         assert "deterministic evidence check" in flow.state.current_human_dossier
         retry_inputs = crew.kickoff.call_args_list[1].kwargs["inputs"]
         assert "CTRL-01" in retry_inputs["qa_feedback"]
+        # The redraft has to be told why a quote that is in the record can
+        # still be refused, or it repeats the same quote.
+        assert "only values that were read" in retry_inputs["qa_feedback"]
+        assert "quote whole lines" in retry_inputs["qa_feedback"]
 
     def test_evidence_fixed_on_retry_advances(self):
         flow = make_flow(2)
