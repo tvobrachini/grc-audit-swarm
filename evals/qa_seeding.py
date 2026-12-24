@@ -343,12 +343,10 @@ def real_reviewer() -> Reviewer:  # pragma: no cover - needs an LLM provider
         crew = Crew(agents=[agent], tasks=[task], process=Process.sequential)
         result = crew.kickoff()
         qa = result.tasks_output[0].pydantic if result.tasks_output else None
-        usage = getattr(result, "token_usage", None)
         return {
             "approved": getattr(qa, "approved", None),
             "rejection_reason": getattr(qa, "rejection_reason", None),
             "unparseable": qa is None,
-            "token_usage": usage.model_dump() if usage is not None else None,
             "calls": model_calls(crew),
         }
 
