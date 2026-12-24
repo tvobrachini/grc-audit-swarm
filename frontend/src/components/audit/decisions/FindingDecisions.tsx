@@ -64,6 +64,7 @@ export function FindingDecisions({ session, controlId }: Props) {
     : false;
 
   const openChallenge = () => {
+    if (dialog === "challenge") return; // already open: keep what was typed
     setTod(view.review?.values.tod_conclusion ?? view.draft.tod_conclusion);
     setToe(view.review?.values.toe_conclusion ?? view.draft.toe_conclusion);
     setRationale(
@@ -198,6 +199,7 @@ export function FindingDecisions({ session, controlId }: Props) {
         {canScopeLimit && (
           <button
             onClick={() => {
+              if (dialog === "scope_limitation") return;
               setRationale(view.scope_limitation?.rationale ?? "");
               setDialog("scope_limitation");
             }}

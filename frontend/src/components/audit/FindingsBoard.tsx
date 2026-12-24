@@ -124,6 +124,9 @@ function FindingCard({
   const differs = effectiveView?.differs_from_draft ?? false;
   const notTested = result === "Not tested";
   const [open, setOpen] = useState(result !== "No exception");
+  // Once opened, the body is hidden rather than unmounted when the card is
+  // collapsed, so a half-written challenge survives.
+  const [opened, setOpened] = useState(open);
   const cfg = resultConfig(result);
 
   return (
@@ -134,7 +137,10 @@ function FindingCard({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setOpen((v) => !v);
+          setOpened(true);
+        }}
         className="flex w-full items-center gap-3 px-4 py-3 text-left"
       >
         <span className={clsx("h-2 w-2 rounded-full shrink-0", cfg.dot)} />
@@ -176,8 +182,11 @@ function FindingCard({
         )}
       </button>
 
-      {open && (
-        <div className="border-t border-[var(--color-border)]/50 px-4 py-3 space-y-3">
+      {opened && (
+        <div
+          hidden={!open}
+          className="border-t border-[var(--color-border)]/50 px-4 py-3 space-y-3"
+        >
           <div className="grid grid-cols-2 gap-3">
             <Field
               label="Test of Design (ToD)"

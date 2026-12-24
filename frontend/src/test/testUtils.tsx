@@ -1,7 +1,13 @@
 import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
-import type { SessionDetail } from "@/api/client";
+import type {
+  DecisionRef,
+  DeficiencyView,
+  EffectiveView,
+  FindingView,
+  SessionDetail,
+} from "@/api/client";
 
 /** A fresh QueryClient per test, with retries off so failures resolve fast. */
 export function newTestQueryClient(): QueryClient {
@@ -40,6 +46,81 @@ export function makeSession(overrides: Partial<SessionDetail> = {}): SessionDeta
     review_decisions: [],
     effective: null,
     review_decisions_required: false,
+    ...overrides,
+  };
+}
+
+/** An effective view with no findings, deficiencies or decisions. */
+export function makeEffective(overrides: Partial<EffectiveView> = {}): EffectiveView {
+  return {
+    decisions_required: true,
+    deficiency_scale: "ICFR deficiency scale",
+    findings: [],
+    deficiencies: [],
+    engagement_conclusion: null,
+    missing_for_gate: {},
+    reviewer_change_rate: { subjects_decided: 0, subjects_changed: 0, rate: null, published: false },
+    stale_decision_ids: [],
+    superseded_decision_ids: [],
+    ...overrides,
+  };
+}
+
+/** An unreviewed exception on CTRL-001. */
+export function makeFindingView(overrides: Partial<FindingView> = {}): FindingView {
+  const conclusions = {
+    tod_conclusion: "Effective",
+    toe_conclusion: "Exceptions noted",
+    result: "Exception",
+    preliminary_deficiency: true,
+  };
+  return {
+    control_id: "CTRL-001",
+    key_control: true,
+    draft: conclusions,
+    effective: conclusions,
+    review_status: "not_reviewed",
+    review: null,
+    scope_limitation: null,
+    differs_from_draft: false,
+    review_required_for_gate_2: true,
+    ...overrides,
+  };
+}
+
+/** DEF-01, still carrying the AI draft's classification. */
+export function makeDeficiencyView(overrides: Partial<DeficiencyView> = {}): DeficiencyView {
+  const draft = {
+    classification: "Significant Deficiency",
+    likelihood: "Medium",
+    magnitude: "High",
+  };
+  return {
+    deficiency_id: "DEF-01",
+    title: "MFA gap",
+    related_findings: [],
+    draft,
+    effective: draft,
+    classification_source: "ai_draft",
+    classification_decision: null,
+    differs_from_draft: false,
+    writeup: null,
+    management_response: null,
+    ...overrides,
+  };
+}
+
+/** A decision as the effective view carries it. */
+export function makeDecision(overrides: Partial<DecisionRef> = {}): DecisionRef {
+  return {
+    decision_id: "d1",
+    decision_type: "sign_off",
+    decided_by: "M. Alvarez",
+    identity_source: "declared",
+    decided_at: "2026-01-01T00:00:00Z",
+    rationale: "",
+    values: {},
+    supersedes: null,
     ...overrides,
   };
 }

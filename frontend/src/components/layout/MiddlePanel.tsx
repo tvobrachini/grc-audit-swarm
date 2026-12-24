@@ -31,7 +31,18 @@ function ArtifactView({ session, phase }: { session: SessionDetail; phase: numbe
   return <ReportView session={session} />;
 }
 
-export function MiddlePanel({ session, events, onDeleted }: Props) {
+/** Keyed by audit: text typed on one audit (a challenge, a justification) must
+ * never be on screen, or submittable, on another. The reviewer identity sits
+ * outside the key because it belongs to the person, not to the audit. */
+export function MiddlePanel(props: Props) {
+  return (
+    <ReviewerIdentityProvider>
+      <AuditPanel key={props.session.session_id} {...props} />
+    </ReviewerIdentityProvider>
+  );
+}
+
+function AuditPanel({ session, events, onDeleted }: Props) {
   const { status, phase } = session;
   const problem = phaseProblem(status);
   const qc = useQueryClient();
@@ -108,15 +119,13 @@ export function MiddlePanel({ session, events, onDeleted }: Props) {
           <AgentFeed events={events} phase={phase} />
         )}
 
-        <ReviewerIdentityProvider>
-          {status === "WAITING_HUMAN_GATE_1" && <RACMTree session={session} />}
+        {status === "WAITING_HUMAN_GATE_1" && <RACMTree session={session} />}
 
-          {status === "WAITING_HUMAN_GATE_2" && <FindingsBoard session={session} />}
+        {status === "WAITING_HUMAN_GATE_2" && <FindingsBoard session={session} />}
 
-          {(status === "WAITING_HUMAN_GATE_3" || status === "COMPLETED") && (
-            <ReportView session={session} />
-          )}
-        </ReviewerIdentityProvider>
+        {(status === "WAITING_HUMAN_GATE_3" || status === "COMPLETED") && (
+          <ReportView session={session} />
+        )}
 
         {problem && (
           <div className="flex flex-col gap-4">

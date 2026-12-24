@@ -34,12 +34,12 @@ interface Props {
   deficiencyId: string;
 }
 
+/** Each form is named after the decision type it records. */
 type Dialog =
   | "classify"
   | "writeup"
   | "management_response"
-  | "remediation_verification"
-  | null;
+  | "remediation_verification";
 
 export function DeficiencyDecisions({ session, deficiencyId }: Props) {
   const qc = useQueryClient();
@@ -48,15 +48,27 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
   const view: DeficiencyView | undefined = effective?.deficiencies.find(
     (d) => d.deficiency_id === deficiencyId,
   );
-  const [dialog, setDialog] = useState<Dialog>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  // Forms opened and not yet saved or cancelled. They stay mounted (hidden)
+  // while another one is shown, so switching forms keeps what was typed.
+  const [drafts, setDrafts] = useState<Dialog[]>([]);
+
+  const openForm = (form: Dialog) => {
+    setDialog(form);
+    setDrafts((prev) => (prev.includes(form) ? prev : [...prev, form]));
+  };
+  const closeForm = (form: Dialog) => {
+    setDialog(null);
+    setDrafts((prev) => prev.filter((f) => f !== form));
+  };
 
   const record = useMutation({
     mutationFn: (body: RecordDecisionBody) =>
       api.sessions.decisions.record(session.session_id, body),
-    onSuccess: () => {
+    onSuccess: (_, body) => {
       qc.invalidateQueries({ queryKey: ["session", session.session_id] });
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      setDialog(null);
+      closeForm(body.decision_type as Dialog);
     },
   });
 
@@ -129,14 +141,14 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
             {atGate3 && (
               <>
                 <button
-                  onClick={() => setDialog("classify")}
+                  onClick={() => openForm("classify")}
                   disabled={!canSubmitName || record.isPending}
                   className="rounded-lg border border-violet-700/40 px-3 py-1.5 text-xs text-violet-400 hover:bg-violet-900/20 disabled:opacity-50"
                 >
                   Classify
                 </button>
                 <button
-                  onClick={() => setDialog("writeup")}
+                  onClick={() => openForm("writeup")}
                   disabled={!canSubmitName || record.isPending}
                   className="rounded-lg border border-violet-700/40 px-3 py-1.5 text-xs text-violet-400 hover:bg-violet-900/20 disabled:opacity-50"
                 >
@@ -145,7 +157,7 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
               </>
             )}
             <button
-              onClick={() => setDialog("management_response")}
+              onClick={() => openForm("management_response")}
               disabled={!canSubmitName || record.isPending}
               className="rounded-lg border border-violet-700/40 px-3 py-1.5 text-xs text-violet-400 hover:bg-violet-900/20 disabled:opacity-50"
             >
@@ -155,7 +167,7 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
             </button>
             {isCompleted && (
               <button
-                onClick={() => setDialog("remediation_verification")}
+                onClick={() => openForm("remediation_verification")}
                 disabled={!canSubmitName || record.isPending}
                 className="rounded-lg border border-emerald-700/40 px-3 py-1.5 text-xs text-emerald-400 hover:bg-emerald-900/20 disabled:opacity-50"
               >
@@ -172,46 +184,54 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
         </p>
       )}
 
-      {dialog === "classify" && (
-        <ClassifyForm
-          view={view}
-          scale={scale}
-          decidedBy={name}
-          isStale={classifyStale}
-          onCancel={() => setDialog(null)}
-          onSubmit={(body) => record.mutate(body)}
-          pending={record.isPending}
-        />
+      {drafts.includes("classify") && (
+        <div hidden={dialog !== "classify"}>
+          <ClassifyForm
+            view={view}
+            scale={scale}
+            decidedBy={name}
+            isStale={classifyStale}
+            onCancel={() => closeForm("classify")}
+            onSubmit={(body) => record.mutate(body)}
+            pending={record.isPending}
+          />
+        </div>
       )}
-      {dialog === "writeup" && (
-        <WriteupForm
-          view={view}
-          decidedBy={name}
-          isStale={isStale(view.writeup)}
-          onCancel={() => setDialog(null)}
-          onSubmit={(body) => record.mutate(body)}
-          pending={record.isPending}
-        />
+      {drafts.includes("writeup") && (
+        <div hidden={dialog !== "writeup"}>
+          <WriteupForm
+            view={view}
+            decidedBy={name}
+            isStale={isStale(view.writeup)}
+            onCancel={() => closeForm("writeup")}
+            onSubmit={(body) => record.mutate(body)}
+            pending={record.isPending}
+          />
+        </div>
       )}
-      {dialog === "management_response" && (
-        <ManagementResponseForm
-          view={view}
-          decidedBy={name}
-          isStale={isStale(view.management_response)}
-          onCancel={() => setDialog(null)}
-          onSubmit={(body) => record.mutate(body)}
-          pending={record.isPending}
-        />
+      {drafts.includes("management_response") && (
+        <div hidden={dialog !== "management_response"}>
+          <ManagementResponseForm
+            view={view}
+            decidedBy={name}
+            isStale={isStale(view.management_response)}
+            onCancel={() => closeForm("management_response")}
+            onSubmit={(body) => record.mutate(body)}
+            pending={record.isPending}
+          />
+        </div>
       )}
-      {dialog === "remediation_verification" && (
-        <RemediationVerificationForm
-          view={view}
-          decidedBy={name}
-          isStale={isStale(remediation)}
-          onCancel={() => setDialog(null)}
-          onSubmit={(body) => record.mutate(body)}
-          pending={record.isPending}
-        />
+      {drafts.includes("remediation_verification") && (
+        <div hidden={dialog !== "remediation_verification"}>
+          <RemediationVerificationForm
+            view={view}
+            decidedBy={name}
+            isStale={isStale(remediation)}
+            onCancel={() => closeForm("remediation_verification")}
+            onSubmit={(body) => record.mutate(body)}
+            pending={record.isPending}
+          />
+        </div>
       )}
     </div>
   );
