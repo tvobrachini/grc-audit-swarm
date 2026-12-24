@@ -1182,6 +1182,64 @@ class TestApiKeyNeverLeaks:
             _invoke("openai/gpt-4o-mini")
 
 
+_URL_SECRET = "s3cret-path+token"  # pragma: allowlist secret
+
+
+class TestBaseUrlNeverLeaks:
+    """A base URL may carry a secret, as a local bridge's path does."""
+
+    @pytest.mark.parametrize("status", [200, 404])
+    @pytest.mark.parametrize("provider", ["openai", "anthropic"])
+    @pytest.mark.parametrize(
+        ("base_path", "message", "expected"),
+        [
+            (
+                f"/{_URL_SECRET}/v1",
+                f"No route for /{_URL_SECRET}/v1/chat",
+                "No route for /[redacted]/v1/chat",
+            ),
+            (
+                f"/{_URL_SECRET}",
+                "Unknown bridge token s3cret-path%2Btoken",
+                "Unknown bridge token [redacted]",
+            ),
+            ("/ab12/v1", "No /ab12/v1 for lab12", "No [redacted]/v1 for lab12"),
+            (
+                "/v1",
+                "/v1/chat/completions: no openai model v1 for messages",
+                "/v1/chat/completions: no openai model v1 for messages",
+            ),
+        ],
+    )
+    def test_base_url_path_is_not_in_errors(
+        self, monkeypatch, status, provider, base_path, message, expected
+    ):
+        def post(url: str, **_: Any) -> httpx.Response:
+            body = {"error": {"message": message}}
+            return httpx.Response(status, json=body, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+        with pytest.raises((httpx.HTTPStatusError, LLMResponseError)) as exc_info:
+            _invoke(f"{provider}/m", base_url=f"http://127.0.0.1:9{base_path}")
+        assert str(exc_info.value).endswith(f"{provider}/m: {expected}")
+
+    def test_an_unreadable_base_url_is_not_quoted(self):
+        with pytest.raises(LLMResponseError) as exc_info:
+            _invoke("ollama/m", base_url=f"http://127.0.0.1:{_URL_SECRET}/v1")
+        assert str(exc_info.value) == "The base URL for ollama/m is not a valid URL."
+        assert exc_info.value.__suppress_context__ is True
+
+    def test_request_log_does_not_hold_the_url(
+        self, monkeypatch, caplog, local_provider
+    ):
+        caplog.set_level("DEBUG")
+        base_url = os.environ["NVIDIA_BASE_URL"].replace("/v1", f"/{_URL_SECRET}/v1")
+        with pytest.raises(httpx.HTTPStatusError):
+            _invoke("ollama/m", base_url=base_url)
+        assert len(local_provider) == 1  # the request was sent
+        assert _URL_SECRET not in caplog.text
+
+
 class TestAgentWithoutAnLlm:
     def test_falls_back_to_the_current_gemini_default(self, monkeypatch):
         monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
