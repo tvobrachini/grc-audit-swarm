@@ -16,6 +16,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Evaluation**
 - `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.
 - The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason, and the console shows why a run stopped as soon as it ends.
+- The evaluation stops when the provider refuses the key or the payment (HTTP 401, 402 or 403), and names the scenarios it did not run.
 - A crash is no longer counted as a QA rejection, also in the QA catch rate, and a rejection by a code check is told apart from one by the QA model.
 - A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass.
 - A phase that stops with an error ends its run, which is reported as incomplete with the reason. What the crew had finished before the error is kept in `run.json`.

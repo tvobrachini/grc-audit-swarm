@@ -32,6 +32,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol
 
+import httpx
+
 import evals  # noqa: F401  (puts src/ on sys.path)
 from evals import mapping as mapping_mod
 from evals import metrics
@@ -115,6 +117,17 @@ def model_calls(crew: Any) -> list[dict[str, Any]]:
     ]
 
 
+def error_entry(exc: BaseException) -> dict[str, Any]:
+    """How an error is recorded. ``refused`` is the HTTP status when the provider
+    refused the key or the payment: every later call would fail as well."""
+    entry: dict[str, Any] = {"error": f"{type(exc).__name__}: {exc}"}
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status in (401, 402, 403):
+            entry["refused"] = status
+    return entry
+
+
 def _outputs(tasks_output: list[Any]) -> dict[str, Any]:
     return {
         t.name: _dump(getattr(t, "pydantic", None)) or getattr(t, "raw", None)
@@ -137,7 +150,7 @@ class RecordingCrew:
         try:
             result = self._crew.kickoff(inputs=inputs)
         except BaseException as exc:  # Ctrl-C too: that call may be billed
-            entry["error"] = f"{type(exc).__name__}: {exc}"
+            entry.update(error_entry(exc))
             entry["outputs"] = _outputs(getattr(self._crew, "tasks_output", []))
             raise
         finally:

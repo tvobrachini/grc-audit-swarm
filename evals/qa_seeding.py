@@ -28,7 +28,13 @@ from typing import Any
 import evals  # noqa: F401  (puts src/ on sys.path)
 from evals.aws_sim import simulated_account
 from evals.files import write_json
-from evals.pipeline import _env, collect_evidence, expand_racm, model_calls
+from evals.pipeline import (
+    _env,
+    collect_evidence,
+    error_entry,
+    expand_racm,
+    model_calls,
+)
 from swarm.audit_flow import racm_test_plan
 
 THEME = "IAM and S3 baseline (QA seeding engagement)"
@@ -362,8 +368,8 @@ def run_qa_seeding(
     decisions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Collect the engagement's evidence once, then review every seed ``runs``
-    times. Returns the raw decisions and the scores, and writes them to
-    ``qa_seeding.json``. Decisions are added to ``decisions`` as they are made,
+    times, or until the provider refuses the key or the payment. Returns the raw
+    decisions and the scores, and writes them to ``qa_seeding.json``. Decisions are added to ``decisions`` as they are made,
     so the caller and the file have them if this is interrupted."""
     decisions = [] if decisions is None else decisions
     racm = expand_racm(RACM, THEME)
@@ -383,7 +389,7 @@ def run_qa_seeding(
             try:
                 d = reviewer(seed_id, test_plan, evidence, json.dumps(papers, indent=2))
             except Exception as exc:  # recorded; not a decision, so not scored
-                d = {"approved": None, "error": f"{type(exc).__name__}: {exc}"}
+                d = {"approved": None, **error_entry(exc)}
             decisions.append(
                 {
                     "seed": seed_id,
@@ -394,6 +400,8 @@ def run_qa_seeding(
                     **d,
                 }
             )
+            if d.get("refused"):
+                break
     finally:
         result = {
             "decisions": decisions,

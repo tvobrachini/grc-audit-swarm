@@ -321,6 +321,9 @@ def evaluate(
     kickoffs: list[dict[str, Any]] = []  # of every run, also one that was interrupted
     seeds: list[dict[str, Any]] = []
 
+    def refused() -> int | None:
+        return next((e["refused"] for e in [*kickoffs, *seeds] if "refused" in e), None)
+
     def not_run() -> list[str]:
         left = [
             f"{i} (after run {len(done[i])} of {n})" if done[i] else i
@@ -352,7 +355,7 @@ def evaluate(
                 "reviewed_on": key.reviewed_on,
                 "review_status": key.review_status(),
             },
-            "incomplete": incomplete(scenario_results, qa_scores, not_run()),
+            "incomplete": incomplete(scenario_results, qa_scores, not_run(), refused()),
             "aggregate": aggregate(scenario_results),
             "scenarios": scenario_results,
             "notable": notable(scenario_results),
@@ -399,11 +402,14 @@ def evaluate(
         print(f"{scenario.id} run {i}: {status}. Files: {run_dir}", flush=True)
 
     try:
-        for scenario in scenarios:
-            for i in range(1, planned[scenario.id] + 1):
-                run_once(scenario, i)
-                save()
-        if qa_seeding:
+        for scenario, i in [
+            (s, i + 1) for s in scenarios for i in range(planned[s.id])
+        ]:
+            run_once(scenario, i)
+            save()
+            if refused():
+                break
+        if qa_seeding and not refused():
             reviewer = (
                 real_reviewer() if replay is None else replay_reviewer(qa_decisions)
             )

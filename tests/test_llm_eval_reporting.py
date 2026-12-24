@@ -80,6 +80,57 @@ def test_a_crash_ends_the_run_and_is_not_retried(monkeypatch, tmp_path, capsys):
     assert not [e for e in raw["approval_trail"] if e["action"] == "retry"]
 
 
+def _http_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://provider.example/v1")
+    return httpx.HTTPStatusError(
+        f"HTTP {status} from anthropic/m: no",
+        request=request,
+        response=httpx.Response(status, request=request),
+    )
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+def test_a_refused_key_or_payment_stops_the_evaluation(
+    monkeypatch, tmp_path, capsys, status
+):
+    _crash(monkeypatch, 2, _http_error(status))
+    code, _, data = _replay(tmp_path, "all")
+    assert code == 3
+    assert [len(s["runs"]) for s in data["scenarios"]] == [1]
+    assert data["scenarios"][0]["runs"][0]["area_outcomes"]
+    out = capsys.readouterr().out
+    reason = f"Fieldwork crew error: HTTP {status} from anthropic/m: no"
+    assert f"{S01.id} run 1: stopped at ERROR_PHASE_2: {reason}. Files:" in out
+    assert (
+        "Not finished: not run, because the provider refused the key or the payment "
+        f"(HTTP {status}): {S01.id} (after run 1 of 2), s06-s3-account-bpa-mitigates, "
+        "s09-sox-change-and-logging, QA seeding"
+    ) in out
+
+
+def test_another_http_error_does_not_stop_the_evaluation(monkeypatch, tmp_path):
+    _crash(monkeypatch, 2, _http_error(500))
+    code, _, data = _replay(tmp_path, "s01,s06", "--skip-qa-seeding")
+    assert code == 3
+    assert [len(s["runs"]) for s in data["scenarios"]] == [2, 2]
+
+
+def test_a_refused_key_stops_qa_seeding(monkeypatch, tmp_path, capsys):
+    asked = []
+
+    def refusing(_decisions):
+        def review(seed_id, *_):
+            asked.append(seed_id)
+            raise _http_error(401)
+
+        return review
+
+    monkeypatch.setattr(eval_run, "replay_reviewer", refusing)
+    code, _, _ = _replay(tmp_path, "s06")
+    assert (code, len(asked)) == (3, 1)
+    assert "(HTTP 401): QA seeding (after review 1 of 12)" in capsys.readouterr().out
+
+
 def test_a_harness_error_keeps_the_events_before_it(monkeypatch, tmp_path):
     def broken(*_):
         raise RuntimeError("boom")

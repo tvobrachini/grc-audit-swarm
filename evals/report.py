@@ -74,6 +74,7 @@ def incomplete(
     scenario_results: list[dict[str, Any]],
     qa_scores: dict[str, Any] | None,
     not_run: list[str],
+    refused: int | None,
 ) -> list[str]:
     """One line per thing that did not finish; empty for a complete evaluation."""
     lines = [
@@ -89,7 +90,12 @@ def incomplete(
             + " ".join(errors[0].split())
         )
     if not_run:
-        lines.append(f"not run yet: {', '.join(not_run)}")
+        why = (
+            f"not run, because the provider refused the key or the payment (HTTP {refused})"
+            if refused
+            else "not run yet"
+        )
+        lines.append(f"{why}: {', '.join(not_run)}")
     return lines
 
 
