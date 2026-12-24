@@ -205,9 +205,12 @@ def _quotable_parts(payload: str, record: dict[str, Any]) -> list[str]:
     ``metadata.failed_lines`` (1-based [first, last] ranges, written by
     ``swarm.tools.aws_tools``) marks an error message or an unknown result: it
     shows that a read was attempted, not what it would have returned. A marker
-    that is not a list of ascending line ranges leaves nothing quotable.
+    that is not a list of ascending line ranges, or metadata that is not an
+    object, leaves nothing quotable. Records without metadata have no marker.
     """
-    metadata = record.get("metadata") or {}
+    metadata = record.get("metadata")
+    if metadata is None:
+        metadata = {}
     lines = payload.split("\n")
     parts, start = [], 0
     try:
@@ -215,6 +218,8 @@ def _quotable_parts(payload: str, record: dict[str, Any]) -> list[str]:
         if not isinstance(failed, list):
             return []
         for first, last in failed:
+            if type(first) is not int or type(last) is not int:
+                return []
             if not start < first <= last <= len(lines):
                 return []
             parts.append("\n".join(lines[start : first - 1]))

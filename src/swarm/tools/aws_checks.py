@@ -99,6 +99,9 @@ def _error_code(exc: ClientError) -> str:
 # Fields that name a resource. A resource may be called "unknown".
 _NAME_KEYS = {"UserName", "Bucket", "Name", "KeyId", "DetectorId"}
 
+# Fields this module computes from the other values beside them.
+_COMPUTED_KEYS = {"Summary", "Reasons", "Notes"}
+
 
 def to_payload(result: dict) -> str:
     """The evidence text for a collected result (one JSON value per line)."""
@@ -113,7 +116,8 @@ def failed_lines(result: dict) -> list[list[int]]:
     unread (null, unknown, or an error message), then only what was read may be
     quoted: the other values of the items, the region, and a verdict that was
     reached all the same. Everything computed over all items (the summary, the
-    reasons, an UNKNOWN verdict) is excluded with the unread values. A result
+    reasons, an UNKNOWN verdict) is excluded with the unread values, and so are
+    the reasons and notes of a single item that has an unread value. A result
     with a top-level ``Error`` read nothing and is excluded whole.
     """
     if "Error" in result:
@@ -122,7 +126,7 @@ def failed_lines(result: dict) -> list[list[int]]:
     computed: list[list[int]] = []
     line = 2
     for key, value in result.items():
-        if key == "Region" or (key != "Summary" and _holds_items(value)):
+        if key == "Region" or (key not in _COMPUTED_KEYS and _holds_items(value)):
             unread += _unread_lines(key, value, line)
         elif key != "Verdict" or value == "UNKNOWN":
             computed.append([line, line + _height(value) - 1])
@@ -156,12 +160,16 @@ def _unread_lines(key: str, value: Any, first: int) -> list[list[int]]:
         children = list(value.items())
     elif isinstance(value, list):
         children = [(key, item) for item in value]
-    lines: list[list[int]] = []
+    unread: list[list[int]] = []
+    computed: list[list[int]] = []
     line = first + 1
     for child_key, child in children:
-        lines += _unread_lines(child_key, child, line)
+        if child_key in _COMPUTED_KEYS:
+            computed.append([line, line + _height(child) - 1])
+        else:
+            unread += _unread_lines(child_key, child, line)
         line += _height(child)
-    return lines
+    return unread + computed if unread else []
 
 
 def region_of(client) -> str | None:
@@ -328,7 +336,7 @@ def collect_access_key_age(
 
             exceeds_max_age = (
                 None
-                if age_days is None
+                if age_days is None or status == "Unknown"
                 else status == "Active" and age_days > max_age_days
             )
             keys_report.append(
@@ -689,13 +697,13 @@ def _management_events(selectors: dict) -> tuple[str, list[str]]:
     return "PARTIAL" if logs_some else "NONE", sorted(excluded)
 
 
-def _home_region_client(client: Any, region: str | None, home: str | None) -> Any:
+def _home_region_client(client: Any, region: str | None, home: str) -> Any:
     """Client for the region a trail was created in.
 
     AWS documents reading a trail from another region for GetTrailStatus (by
     ARN) but not for GetEventSelectors, so that call goes to the home region.
     """
-    if not home or home == region:
+    if home == region:
         return client
     return boto3.client("cloudtrail", region_name=home)
 
@@ -755,21 +763,28 @@ def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
         management_events = "UNKNOWN"
         excluded_sources: list[str] = []
         selectors_error: str | None = None
-        try:
-            home_client = _home_region_client(client, region, trail.get("HomeRegion"))
-            management_events, excluded_sources = _management_events(
-                home_client.get_event_selectors(TrailName=raw_arn or name)
-            )
-        except (ClientError, BotoCoreError) as exc:
-            selectors_error = describe_error(exc)
-            logger.warning(
-                "GetEventSelectors failed for trail %s: %s", name, selectors_error
+        home_region = trail.get("HomeRegion")
+        if home_region:
+            try:
+                home_client = _home_region_client(client, region, home_region)
+                management_events, excluded_sources = _management_events(
+                    home_client.get_event_selectors(TrailName=raw_arn or name)
+                )
+            except (ClientError, BotoCoreError) as exc:
+                selectors_error = describe_error(exc)
+                logger.warning(
+                    "GetEventSelectors failed for trail %s: %s", name, selectors_error
+                )
+        else:
+            selectors_error = (
+                "Not read: AWS returned no home region for this trail, and does "
+                "not document reading event selectors from another region"
             )
 
         entry: dict[str, Any] = {
             "Name": name,
             "TrailARN": _redact_account_ids(raw_arn),
-            "HomeRegion": trail.get("HomeRegion"),
+            **({"HomeRegion": home_region} if home_region else {}),
             "IsMultiRegionTrail": is_multi_region,
             "IsLogging": is_logging,
             "LogFileValidationEnabled": log_file_validation,
@@ -809,7 +824,7 @@ def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
         verdict = "UNKNOWN"
         reasons.extend(
             f"Unable to verify that multi-region validated trail {t['Name']} "
-            f"(home region {t['HomeRegion']}) is logging all management events."
+            f"(home region {t.get('HomeRegion', 'not returned by AWS')}) is logging all management events."
             for t in candidates
         )
     else:
@@ -821,7 +836,7 @@ def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
                 "No multi-region CloudTrail trail is actively logging all management events with log file validation enabled."
             )
         reasons.extend(
-            f"Trail {t['Name']} does not log management events from "
+            f"Trail {t['Name']} does not log all management events from "
             f"{', '.join(t['ExcludedManagementEventSources'])}."
             for t in trails_report
             if "ExcludedManagementEventSources" in t
@@ -1001,15 +1016,13 @@ def collect_guardduty_detectors(gd_client: Any = None) -> dict[str, Any]:
     for detector_id in sorted(detector_ids):
         try:
             resp = client.get_detector(DetectorId=detector_id)
-            detectors_report.append(
-                {
-                    "DetectorId": detector_id,
-                    "Status": str(resp.get("Status", "UNKNOWN")),
-                    "FindingPublishingFrequency": resp.get(
-                        "FindingPublishingFrequency"
-                    ),
-                }
-            )
+            entry: dict[str, Any] = {
+                "DetectorId": detector_id,
+                "Status": str(resp.get("Status", "UNKNOWN")),
+            }
+            if "FindingPublishingFrequency" in resp:
+                entry["FindingPublishingFrequency"] = resp["FindingPublishingFrequency"]
+            detectors_report.append(entry)
         except (ClientError, BotoCoreError) as exc:
             err = describe_error(exc)
             logger.warning("GuardDuty GetDetector failed for %s: %s", detector_id, err)

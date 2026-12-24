@@ -719,14 +719,42 @@ class TestFailedLines:
 
     @pytest.mark.parametrize(
         "malformed",
-        ["x", 5, None, {}, [5], [[None, 1]], [["1", "1"]], [[0, 0]], [[1]], [[3, 2]]],
+        ["x", 5, None, {}, [5], [[None, 1]], [["1", "1"]], [[0, 0]], [[1]], [[3, 2]]]
+        + [[[True, True]], [[True, 2]], [[2.0, 2]]],
         ids=repr,
     )
     def test_malformed_marker_refuses_the_quote(self, malformed, tmp_path, monkeypatch):
         vid = self._register(monkeypatch, tmp_path, malformed)
-        assert not EvidenceAssuranceProtocol.verify_exact_quote(
-            vid, "first line of evidence"
-        )
+        for line in self.PAYLOAD.split("\n"):
+            assert not EvidenceAssuranceProtocol.verify_exact_quote(vid, line)
+
+    @pytest.mark.parametrize(
+        ("metadata", "accepted"),
+        [
+            (None, True),
+            ({}, True),
+            ("", False),
+            ([], False),
+            (0, False),
+            (False, False),
+        ],
+        ids=repr,
+    )
+    def test_metadata_that_is_not_an_object_refuses_the_quote(
+        self, metadata, accepted, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
+        verify = EvidenceAssuranceProtocol.verify_exact_quote
+        vid = EvidenceAssuranceProtocol.register_evidence(self.PAYLOAD, "aws.test")[
+            "vault_id"
+        ]
+        path = tmp_path / f"{vid}.json"
+        record = json.loads(path.read_text())
+        # Records written before metadata existed have no such key.
+        assert "metadata" not in record
+        assert verify(vid, "first line of evidence")
+        path.write_text(json.dumps(record | {"metadata": metadata}))
+        assert verify(vid, "first line of evidence") is accepted
 
     def test_marker_is_covered_by_the_digest(self, tmp_path, monkeypatch):
         vid = self._register(monkeypatch, tmp_path, [[2, 2]])

@@ -427,13 +427,35 @@ def _incomplete_records():
             '"PublicAclGrants": []',
         },
     )
+    # A public policy that is restricted, and an ACL that was denied: the bucket
+    # is undecided, so its note about limited access is not evidence.
+    restricted = {
+        "PublicAccessBlockConfiguration": bpa_on["PublicAccessBlockConfiguration"]
+        | {"IgnorePublicAcls": False}
+    }
+    yield (
+        "list_public_s3_buckets",
+        _fake_client(
+            buckets,
+            get_caller_identity=[{"Account": "1"}],
+            get_public_access_block=[restricted, restricted],
+            get_bucket_policy_status=[{"PolicyStatus": {"IsPublic": True}}],
+        ),
+        flags_on - {'"IgnorePublicAcls": true'}
+        | {
+            '"IgnorePublicAcls": false',
+            '"status": "configured"',
+            '"Bucket": "payroll"',
+            '"PolicyIsPublic": true',
+        },
+    )
     yield (
         "list_iam_users_with_mfa",
         _fake_client({"list_users": {"Users": [{"UserName": "carol"}]}}),
         {'"UserName": "carol"'},
     )
     old = datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC)
-    # Two keys: one expired, one whose creation date AWS did not return.
+    # One expired key, one without a creation date, one without a status.
     yield (
         "get_access_key_age",
         _fake_client(
@@ -443,6 +465,7 @@ def _incomplete_records():
                     "AccessKeyMetadata": [
                         {"AccessKeyId": "K1", "Status": "Active", "CreateDate": old},
                         {"AccessKeyId": "K2", "Status": "Active"},
+                        {"AccessKeyId": "K3", "CreateDate": old},
                     ]
                 }
             ],
@@ -452,6 +475,7 @@ def _incomplete_records():
             '"UserName": "carol"',
             '"AccessKeyIdSuffix": "K1"',
             '"AccessKeyIdSuffix": "K2"',
+            '"AccessKeyIdSuffix": "K3"',
             '"Status": "Active"',
             f'"AgeDays": {(datetime.datetime.now(datetime.UTC) - old).days}',
             '"ExceedsMaxAge": true',
@@ -472,16 +496,19 @@ def _incomplete_records():
         '"IsLogging": false',
         '"LogFileValidationEnabled": false',
     }
-    # Event selectors denied, then answered without any selector.
-    for selectors in (DENIED, [{}]):
+    home = {"HomeRegion": "sa-east-1"}
+    logs_all = {"EventSelectors": [{}]}
+    # Event selectors denied, answered without any selector, and not read
+    # because AWS did not say which region the trail belongs to.
+    for home_region, selectors in ((home, DENIED), (home, [{}]), ({}, [logs_all])):
         yield (
             "get_cloudtrail_trails",
             _fake_client(
-                describe_trails=[{"trailList": [trail]}],
+                describe_trails=[{"trailList": [trail | home_region]}],
                 get_trail_status=[{"IsLogging": False}],
                 get_event_selectors=selectors,
             ),
-            trail_facts,
+            trail_facts | {f'"{k}": "{v}"' for k, v in home_region.items()},
         )
     yield (
         "get_kms_key_rotation",
@@ -623,8 +650,7 @@ class TestFailedReads:
             quotable = {
                 line.strip().rstrip(",")
                 for line in record["raw_payload"].split("\n")
-                if ":" in line
-                and not line.rstrip().endswith(("[", "{"))
+                if not line.rstrip().endswith(("[", "{"))
                 and EvidenceAssuranceProtocol.verify_exact_quote(
                     record["vault_id"], line
                 )
@@ -642,6 +668,18 @@ class TestFailedReads:
         output, record = _run("list_iam_users_with_mfa", client, tmp_path, monkeypatch)
         assert output.startswith(f"Vault ID: {record['vault_id']}\nRaw Output: {{")
         assert "collection_status" not in record["metadata"]
+
+    def test_field_that_aws_omits_does_not_make_the_record_partial(
+        self, tmp_path, monkeypatch
+    ):
+        client = _fake_client(
+            {"list_detectors": {"DetectorIds": ["det-1"]}},
+            get_detector=[{"Status": "ENABLED"}],
+        )
+        _, record = _run("get_guardduty_detectors", client, tmp_path, monkeypatch)
+        assert "collection_status" not in record["metadata"]
+        assert "FindingPublishingFrequency" not in record["raw_payload"]
+        assert _verifies(record, '"enabled_detectors": 1')
 
     def test_a_user_named_unknown_is_not_a_failed_read(self, tmp_path, monkeypatch):
         client = _fake_client(

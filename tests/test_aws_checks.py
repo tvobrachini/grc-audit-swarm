@@ -32,8 +32,10 @@ from swarm.tools.aws_checks import (  # noqa: E402
     collect_password_policy,
     collect_s3_public_access,
     describe_error,
+    failed_lines,
     get_account_bpa,
     get_caller_identity,
+    to_payload,
 )
 
 ACCOUNT_ID = "111122223333"
@@ -711,6 +713,23 @@ class TestAccessKeyAge:
         assert result["Summary"]["unknown_keys"] == 0
         assert result["Summary"]["exceeding_max_age"] == 0
 
+    def test_key_without_a_status_is_not_said_to_be_within_the_limit(self):
+        iam = _client("iam")
+        now = datetime.datetime(2026, 6, 1, tzinfo=datetime.UTC)
+        key = {
+            "UserName": "alice",
+            "AccessKeyId": "AKIAIOSFODNN7EXAMPLE",  # pragma: allowlist secret
+            "CreateDate": datetime.datetime(2025, 1, 1, tzinfo=datetime.UTC),
+        }
+        with Stubber(iam) as stub:
+            stub.add_response("list_users", {"Users": [self._iam_user("alice")]}, {})
+            stub.add_response(
+                "list_access_keys", {"AccessKeyMetadata": [key]}, {"UserName": "alice"}
+            )
+            result = collect_access_key_age(iam, reference_time=now)
+        assert result["AccessKeys"][0]["ExceedsMaxAge"] is None
+        assert result["Verdict"] == "UNKNOWN"
+
     def test_expired_wins_over_unknown(self):
         iam = _client("iam")
         now = datetime.datetime(2026, 6, 1, tzinfo=datetime.UTC)
@@ -750,6 +769,39 @@ class TestAccessKeyAge:
         assert result["Summary"]["unknown_keys"] == 1
 
 
+class TestFailedLinesOfAResult:
+    def test_text_computed_from_an_unread_value_is_excluded(self):
+        def bucket(name, policy_is_public):
+            return {
+                "Bucket": name,
+                "Reasons": ["public bucket policy"],
+                "PolicyIsPublic": policy_is_public,
+            }
+
+        result = {
+            "Buckets": [bucket("a", None), bucket("b", True)],
+            "Verdict": "PUBLIC",
+        }
+        excluded = {
+            number
+            for first, last in failed_lines(result)
+            for number in range(first, last + 1)
+        }
+        lines = to_payload(result).split("\n")
+        assert [lines[n - 1].strip() for n in sorted(excluded)] == [
+            '"Reasons": [',
+            '"public bucket policy"',
+            "],",
+            '"PolicyIsPublic": null',
+            # Bucket b was read completely, so its reasons stay quotable.
+        ]
+
+    @pytest.mark.parametrize("key", ["Reasons", "Notes"])
+    def test_empty_top_level_text_is_not_an_item(self, key):
+        result = {"Keys": [{"KeyRotationEnabled": None}], key: []}
+        assert failed_lines(result) == [[4, 4], [7, 7]]
+
+
 # ─── CloudTrail ──────────────────────────────────────────────────────────────
 
 
@@ -787,9 +839,11 @@ class TestCloudTrailTrails:
         selectors=ALL_MANAGEMENT,
         multi_region=True,
         selectors_client=None,
+        home_region="us-east-1",
     ):
         """One validated trail homed in us-east-1, read from ``region``.
-        ``logging=None`` / ``selectors=None`` deny that read."""
+        ``logging=None`` / ``selectors=None`` deny that read. With
+        ``home_region=None`` AWS omits it, and no selector read is expected."""
         ct = _client("cloudtrail", region)
         home = selectors_client or ct
         with Stubber(ct) as stub:
@@ -802,10 +856,10 @@ class TestCloudTrailTrails:
                         {
                             "Name": "org-trail",
                             "TrailARN": self.ARN,
-                            "HomeRegion": "us-east-1",
                             "IsMultiRegionTrail": multi_region,
                             "LogFileValidationEnabled": True,
                         }
+                        | ({"HomeRegion": home_region} if home_region else {})
                     ]
                 },
                 {"includeShadowTrails": True},
@@ -820,7 +874,9 @@ class TestCloudTrailTrails:
                 stub.add_response(
                     "get_trail_status", {"IsLogging": logging}, {"Name": self.ARN}
                 )
-            if selectors is None:
+            if home_region is None:
+                pass
+            elif selectors is None:
                 selectors_stub.add_client_error(
                     "get_event_selectors",
                     service_error_code="AccessDeniedException",
@@ -985,6 +1041,29 @@ class TestCloudTrailTrails:
         assert any(
             "org-trail" in r and "kms.amazonaws.com" in r for r in result["Reasons"]
         )
+
+    def test_partly_excluded_source_is_not_said_to_be_unlogged(self):
+        # Reads skip KMS, but every write is logged, KMS writes included.
+        reads = {
+            "ReadWriteType": "ReadOnly",
+            "ExcludeManagementEventSources": ["kms.amazonaws.com"],
+        }
+        writes = {"ReadWriteType": "WriteOnly"}
+        result = self._collect(selectors={"EventSelectors": [reads, writes]})
+        assert result["Verdict"] == "FAIL"
+        assert (
+            "Trail org-trail does not log all management events from "
+            "kms.amazonaws.com." in result["Reasons"]
+        )
+
+    def test_trail_without_a_home_region_is_undecided(self):
+        result = self._collect(home_region=None)
+        assert result["Verdict"] == "UNKNOWN"
+        trail = result["Trails"][0]
+        assert "HomeRegion" not in trail
+        assert trail["ManagementEvents"] == "UNKNOWN"
+        assert "home region" in trail["EventSelectorsError"]
+        assert "None" not in " ".join(result["Reasons"])
 
     def test_unrecognised_read_only_value_does_not_count_as_write(self):
         fields = {"Field": "readOnly", "Equals": ["true", "TRUE", "maybe"]}
