@@ -110,6 +110,15 @@ class TestRejections:
         resp = _upload(client, "sess-1", "prowler.json", b"{ not json ]")
         assert resp.status_code == 422
 
+    @pytest.mark.parametrize(
+        "content",
+        [b"[" * 100_000 + b"]" * 100_000, b'[{"CheckID": ' + b"9" * 5000 + b"}]"],
+        ids=["deep-nesting", "huge-integer"],
+    )
+    def test_json_the_parser_refuses_is_422_not_500(self, client, content):
+        resp = _upload(client, "sess-1", "prowler.json", content)
+        assert resp.status_code == 422
+
     def test_non_utf8_rejected(self, client):
         resp = _upload(client, "sess-1", "prowler.json", b"\xff\xfe\x00\x01")
         assert resp.status_code == 422

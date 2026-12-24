@@ -192,6 +192,7 @@ class TestGetSecurityHubFindings:
         vault_id, raw = _split(result)
         assert "1 FAILED" in raw
         assert "1 PASSED" in raw
+        assert f"region: {client.meta.region_name}" in raw
         assert EvidenceAssuranceProtocol.verify_exact_quote(
             vault_id, "1 FAILED, 1 PASSED"
         )

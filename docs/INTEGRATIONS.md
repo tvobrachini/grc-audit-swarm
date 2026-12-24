@@ -73,10 +73,15 @@ silently dropped or guessed at; they never cause the whole import to fail.
 or empty file is reported as an error, not silently truncated. The registered
 summary lists up to 300 individual findings verbatim (grouped and counted
 by check ID first); beyond that it says how many more exist rather than
-growing without bound — the per-status and per-check counts always cover
-every finding, listed or not. Checks with a FAIL come first, then by
-severity, so the 300-line cap only ever cuts lower-priority lines, and every
-check keeps its one-line header with counts even after the cap. Security Hub
+growing without bound — the overall per-status counts always cover every
+finding, listed or not. Checks with a FAIL come first, then by severity, so
+the caps only ever cut lower-priority lines. Up to 1,000 checks
+(`MAX_CHECKS`) get a one-line header with counts. If a file has more, a line
+above the list says how many checks were cut, how many of them have a FAIL,
+and their findings counted by severity and status. Compliance mappings are
+listed up to about 2,000 characters per finding, then counted. JSON that
+Python refuses to parse (nested too deeply, or an integer of thousands of
+digits) is rejected like any other malformed file. Security Hub
 findings are ordered the same way (FAILED and higher severity first), with
 per-generator counts for any findings past the cap.
 
@@ -86,7 +91,17 @@ regions, compliance mappings) is collapsed to a single line — all
 whitespace, including CR/LF, tab and the Unicode line separators, becomes
 one space — with other control characters dropped and titles/ids capped at
 240 characters. A crafted field therefore cannot add a separate, quotable
-line (for example a forged `[PASS]` finding) to the evidence text. The text
+line (for example a forged `[PASS]` finding) to the evidence text.
+
+Quotes are checked as substrings, so field text that looks like the
+summary's own structure is rewritten too: `[PASS]` becomes `(PASS)`, `"`
+becomes `'`, `severity=low` becomes `severity:low`, and `12 PASS` becomes
+`12-PASS`. Full-width and other compatibility characters are folded to their
+plain form first. A status the scanner does not define becomes `UNKNOWN`. A
+quote copied from the summary still verifies; one copied from the original
+scanner file may differ in these characters. A field can still contain a
+false sentence in plain words ("this bucket is compliant"), which only the
+reviewer can judge. The text
 handed to agents is also wrapped in `UNTRUSTED SCANNER OUTPUT` markers that
 label it as data, not instructions; like the scope-document delimiters,
 this reduces prompt-injection risk but does not remove it.
@@ -125,7 +140,8 @@ and optionally narrowed further by three environment variables:
 `SECURITYHUB_MAX_FINDINGS` (default 1000) bounds how many findings are read
 across pages; if the account has more matching findings than that, the
 summary says the read was truncated instead of reporting a partial count as
-complete.
+complete. The read covers the region the AWS client is configured for, and
+the summary's first line names it.
 
 **Fields read (AWS Security Finding Format / ASFF).** `Id`, `Title`,
 `Compliance.Status` (`PASSED`/`FAILED`/`WARNING`/`NOT_AVAILABLE`),

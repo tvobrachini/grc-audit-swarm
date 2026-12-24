@@ -203,7 +203,7 @@ def make_findings_tools(session_id: str):
             )
             parsed = parse_asff_records(raw_findings)
             raw_output = build_securityhub_summary(
-                parsed, filters=filters, truncated=truncated
+                parsed, filters=filters, truncated=truncated, region=region
             )
         except (ClientError, BotoCoreError) as e:
             return f"Error fetching Security Hub findings: {describe_error(e)}"
