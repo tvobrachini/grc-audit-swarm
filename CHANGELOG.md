@@ -4,6 +4,10 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Evaluation answer key v1.1.0 (draft, not signed off)**
+- `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. v1.0.0 remains the default until the owner signs off (`answer_key.v1.1.signoff.md`).
+- The harness runs all nine AWS reads, and an AWS tool added without an answer-key update fails a test.
+
 **Current models**
 - The default Gemini model is `gemini-3.8-flash`; `gemini-2.5-flash` was shut down on 2026-12-01.
 - Claude and OpenAI reasoning models are called without a `temperature`. Call receipts and generation records hold no temperature when none was sent, including in demo runs.
