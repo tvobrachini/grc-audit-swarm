@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, describeError } from "@/api/client";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
+import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
 
 interface Props {
   onClose: () => void;
@@ -24,21 +25,30 @@ const SELECTABLE_FRAMEWORKS = [
 const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
 // Mirrors CreateSessionRequest.prepared_by (src/api/models.py).
 const MAX_PREPARED_BY = 200;
+// The form is kept as a draft, so closing it during a launch that then fails
+// loses nothing.
+const DRAFT_KEY = "new-audit/";
 
 export function NewAuditModal({ onClose, onCreated }: Props) {
   const qc = useQueryClient();
-  const [theme, setTheme] = useState("");
-  const [context, setContext] = useState("");
-  const [preparedBy, setPreparedBy] = useState("");
+  const { drafts, clearDrafts } = useUnsavedWork();
+  const [theme, setTheme] = useDraft(`${DRAFT_KEY}theme`, "");
+  const [context, setContext] = useDraft(`${DRAFT_KEY}context`, "");
+  const [preparedBy, setPreparedBy] = useDraft(`${DRAFT_KEY}preparedBy`, "");
+  const reportFailure = useReportFailure({ name: theme }, "Open + New to try again.");
   const { token, setToken } = useReviewerIdentity();
   const [reviewerToken, setReviewerTokenInput] = useState(token);
-  const [frameworks, setFrameworks] = useState(DEFAULT_FRAMEWORKS);
-  const [scopeFile, setScopeFile] = useState<File | null>(null);
+  const [frameworks, setFrameworks] = useDraft(`${DRAFT_KEY}frameworks`, DEFAULT_FRAMEWORKS);
+  const [scopeFile, setScopeFile] = useDraft<File | null>(`${DRAFT_KEY}scopeFile`, null);
+  // The file input cannot show a file chosen before the dialog was reopened.
+  const [reopenedWith] = useState(scopeFile);
   const dialogRef = useRef<HTMLDivElement>(null);
   const themeRef = useRef<HTMLInputElement>(null);
   const documentTooLarge = scopeFile !== null && scopeFile.size > MAX_DOCUMENT_BYTES;
 
   const mutation = useMutation({
+    mutationKey: [DRAFT_KEY],
+    onMutate: () => drafts,
     mutationFn: () => {
       setToken(reviewerToken.trim());
       const body = {
@@ -51,12 +61,19 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
         ? api.sessions.createWithDocument(body, scopeFile)
         : api.sessions.create(body);
     },
-    onSuccess: (session) => {
+    onSuccess: (_, __, submitted) => {
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      onCreated(session.session_id);
-      onClose();
+      clearDrafts(DRAFT_KEY, submitted);
     },
+    onError: (error) => reportFailure("Launching the audit", error),
   });
+  const launching = useIsMutating({ mutationKey: [DRAFT_KEY] }) > 0;
+
+  // Leaving during a launch keeps the form, in case the launch fails.
+  const close = useCallback(() => {
+    if (!launching) clearDrafts(DRAFT_KEY);
+    onClose();
+  }, [launching, clearDrafts, onClose]);
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
@@ -64,11 +81,9 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
     return () => opener?.focus();
   }, []);
 
-  // The dialog stays open while launching, so a failure is seen.
-  const launching = mutation.isPending;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !launching) onClose();
+      if (e.key === "Escape") close();
       if (e.key !== "Tab") return;
       const items = dialogRef.current!.querySelectorAll<HTMLElement>(
         "button:not(:disabled), input, textarea"
@@ -82,11 +97,11 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose, launching]);
+  }, [close]);
 
   const toggleFramework = (fw: string) =>
-    setFrameworks((prev) =>
-      prev.includes(fw) ? prev.filter((f) => f !== fw) : [...prev, fw]
+    setFrameworks(
+      frameworks.includes(fw) ? frameworks.filter((f) => f !== fw) : [...frameworks, fw]
     );
 
   return (
@@ -103,10 +118,9 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
             New Audit
           </h2>
           <button
-            onClick={onClose}
-            disabled={launching}
+            onClick={close}
             aria-label="Close"
-            className="rounded p-1 text-[var(--color-text-muted)] disabled:opacity-50 hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
+            className="rounded p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
           >
             <X size={16} />
           </button>
@@ -188,6 +202,18 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               onChange={(e) => setScopeFile(e.target.files?.[0] ?? null)}
               className="block w-full text-xs text-[var(--color-text-secondary)] file:mr-3 file:rounded file:border-0 file:bg-[var(--color-bg-elevated)] file:px-2.5 file:py-1 file:text-xs file:text-[var(--color-text-primary)]"
             />
+            {scopeFile && scopeFile === reopenedWith && (
+              <p className="mt-1 text-[11px] text-[var(--color-text-secondary)]">
+                Still attached: {scopeFile.name}{" "}
+                <button
+                  type="button"
+                  onClick={() => setScopeFile(null)}
+                  className="text-violet-400 hover:underline"
+                >
+                  Remove
+                </button>
+              </p>
+            )}
             <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">
               Its text is added to the business context, marked as untrusted
               user-supplied content.
@@ -224,24 +250,32 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
 
         <div className="mt-6 flex justify-end gap-2">
           <button
-            onClick={onClose}
-            disabled={launching}
-            className="rounded-lg px-4 py-2 text-sm text-[var(--color-text-secondary)] disabled:opacity-50 hover:bg-[var(--color-bg-elevated)]"
+            onClick={close}
+            className="rounded-lg px-4 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]"
           >
             Cancel
           </button>
           <button
-            onClick={() => mutation.mutate()}
+            onClick={() =>
+              // Only while the dialog is still open: do not pull a reviewer who
+              // left it away from what they are reading.
+              mutation.mutate(undefined, {
+                onSuccess: (session) => {
+                  onCreated(session.session_id);
+                  onClose();
+                },
+              })
+            }
             disabled={
               !theme.trim() ||
               (!context.trim() && !scopeFile) ||
               !preparedBy.trim() ||
               documentTooLarge ||
-              mutation.isPending
+              launching
             }
             className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-50"
           >
-            {mutation.isPending ? "Launching..." : "Launch Audit"}
+            {launching ? "Launching..." : "Launch Audit"}
           </button>
         </div>
 
