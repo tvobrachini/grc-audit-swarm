@@ -91,7 +91,7 @@ def incomplete(
         )
     if not_run:
         why = (
-            f"not run, because the provider refused the key or the payment (HTTP {refused})"
+            f"not run, because the provider refused the request (HTTP {refused})"
             if refused
             else "not run yet"
         )

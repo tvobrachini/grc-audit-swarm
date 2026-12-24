@@ -23,6 +23,7 @@ from evals.answer_key import load_answer_key  # noqa: E402
 from evals.mapping import map_finding, racm_controls  # noqa: E402
 from evals.pipeline import expand_racm  # noqa: E402
 from evals.qa_seeding import score_qa  # noqa: E402
+from swarm.llm_gateway import LLMResponseError  # noqa: E402
 
 REPLAY = Path(__file__).resolve().parent.parent / "evals" / "fixtures" / "replay"
 KEY = load_answer_key()
@@ -90,9 +91,7 @@ def _http_error(status: int) -> httpx.HTTPStatusError:
 
 
 @pytest.mark.parametrize("status", [401, 402, 403])
-def test_a_refused_key_or_payment_stops_the_evaluation(
-    monkeypatch, tmp_path, capsys, status
-):
+def test_a_refused_request_stops_the_evaluation(monkeypatch, tmp_path, capsys, status):
     _crash(monkeypatch, 2, _http_error(status))
     code, _, data = _replay(tmp_path, "all")
     assert code == 3
@@ -102,10 +101,20 @@ def test_a_refused_key_or_payment_stops_the_evaluation(
     reason = f"Fieldwork crew error: HTTP {status} from anthropic/m: no"
     assert f"{S01.id} run 1: stopped at ERROR_PHASE_2: {reason}. Files:" in out
     assert (
-        "Not finished: not run, because the provider refused the key or the payment "
+        "Not finished: not run, because the provider refused the request "
         f"(HTTP {status}): {S01.id} (after run 1 of 2), s06-s3-account-bpa-mitigates, "
         "s09-sox-change-and-logging, QA seeding"
     ) in out
+
+
+@pytest.mark.parametrize(
+    ("code", "refused"), [(402, 402), ("401", 401), (429, None), ("no_credit", None)]
+)
+def test_a_refusal_in_an_http_200_reply_is_recorded(monkeypatch, code, refused):
+    error = {"code": code, "message": "HTTP 403 is only in the text"}
+    record = _call(monkeypatch, {}, error=error)
+    assert "HTTP 403 is only in the text" in record["error"]
+    assert record.get("refused") == refused
 
 
 def test_another_http_error_does_not_stop_the_evaluation(monkeypatch, tmp_path):
@@ -539,7 +548,7 @@ def test_missing_run_files_are_in_the_headline(monkeypatch, tmp_path, capsys):
     assert line in capsys.readouterr().out
 
 
-def _call(monkeypatch, usage: dict, *replies: str) -> dict:
+def _call(monkeypatch, usage: dict, *replies: str, error: dict | None = None) -> dict:
     """The record of a crew of two tasks, whose provider answers ``replies``."""
     from swarm.crews._compat import LLM, Agent, Crew, Task
     from swarm.schema import QA_PushbackSchema
@@ -552,6 +561,7 @@ def _call(monkeypatch, usage: dict, *replies: str) -> dict:
             "model": "served-model-2026-12",
             "choices": [{"message": message, "finish_reason": "stop"}],
             "usage": usage,
+            "error": error,
         }
         return httpx.Response(200, json=body, request=httpx.Request("POST", url))
 
@@ -563,7 +573,7 @@ def _call(monkeypatch, usage: dict, *replies: str) -> dict:
     ]
     log: list[dict] = []
     crew = pipeline.RecordingCrew(Crew(agents=[agent], tasks=tasks), 1, log)
-    with contextlib.suppress(ValidationError):
+    with contextlib.suppress(ValidationError, LLMResponseError):
         crew.kickoff({})
     return log[0]
 

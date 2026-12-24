@@ -119,12 +119,14 @@ def model_calls(crew: Any) -> list[dict[str, Any]]:
 
 def error_entry(exc: BaseException) -> dict[str, Any]:
     """How an error is recorded. ``refused`` is the HTTP status when the provider
-    refused the key or the payment: every later call would fail as well."""
+    refused the request, as it does for a bad key or no credit: later calls would
+    most likely fail as well. Some send it as an error code in an HTTP 200 reply."""
     entry: dict[str, Any] = {"error": f"{type(exc).__name__}: {exc}"}
+    status = getattr(exc, "code", None)
     if isinstance(exc, httpx.HTTPStatusError):
         status = exc.response.status_code
-        if status in (401, 402, 403):
-            entry["refused"] = status
+    if str(status) in ("401", "402", "403"):
+        entry["refused"] = int(str(status))
     return entry
 
 

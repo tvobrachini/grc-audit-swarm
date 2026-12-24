@@ -368,7 +368,7 @@ def run_qa_seeding(
     decisions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Collect the engagement's evidence once, then review every seed ``runs``
-    times, or until the provider refuses the key or the payment. Returns the raw
+    times, or until the provider refuses a request. Returns the raw
     decisions and the scores, and writes them to ``qa_seeding.json``. Decisions are added to ``decisions`` as they are made,
     so the caller and the file have them if this is interrupted."""
     decisions = [] if decisions is None else decisions
