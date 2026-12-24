@@ -326,8 +326,10 @@ export function RACMTree({ session }: Props) {
   const totalControls = risks.reduce((acc, r) => acc + r.controls.length, 0);
 
   return (
-    <div className="flex h-full flex-col gap-4">
-      <div className="flex items-start justify-between gap-4">
+    // The column scrolls as a whole, as in ReportView, so the gate panel
+    // cannot squeeze the matrix on a short screen.
+    <div className="flex h-full flex-col gap-4 overflow-y-auto">
+      <div className="flex shrink-0 items-start justify-between gap-4">
         <div>
           <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
             Risk & Control Matrix
@@ -355,7 +357,7 @@ export function RACMTree({ session }: Props) {
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto space-y-3">
+      <div className="shrink-0 space-y-3">
         {risks.length === 0 ? (
           <div className="flex h-40 items-center justify-center rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-muted)]">
             RACM not yet available

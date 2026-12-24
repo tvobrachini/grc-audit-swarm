@@ -14,3 +14,15 @@ export const PHASE_LABELS: Record<number, string> = {
   2: "Fieldwork",
   3: "Reporting",
 };
+
+/** Reviewer decision types (DecisionType in client.ts) as shown to people. */
+export const DECISION_LABELS: Record<string, string> = {
+  sign_off: "Sign-off",
+  challenge: "Challenge",
+  classify: "Classification",
+  scope_limitation: "Scope limitation",
+  writeup: "Write-up",
+  management_response: "Management response",
+  engagement_conclusion: "Engagement conclusion",
+  remediation_verification: "Remediation verification",
+};

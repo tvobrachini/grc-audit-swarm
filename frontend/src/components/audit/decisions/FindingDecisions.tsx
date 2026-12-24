@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, MessageSquareWarning, ShieldAlert } from "lucide-react";
 import { clsx } from "clsx";
 import {
@@ -8,8 +7,17 @@ import {
   type RecordDecisionBody,
   type SessionDetail,
 } from "@/api/client";
+import { DECISION_LABELS } from "@/api/status";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
+import {
+  draftScope,
+  useDraft,
+  useReportFailure,
+  useUnsavedWork,
+} from "@/hooks/unsavedWork";
+import { NewerDecision } from "./NewerDecision";
 import { ReviewerFields } from "./ReviewerFields";
+import { SavedDecision } from "./SavedDecision";
 
 // Mirrors swarm.schema.DesignConclusion / OperatingConclusion.
 const TOD_OPTIONS = ["Effective", "Ineffective", "Not tested"];
@@ -23,6 +31,8 @@ const TOE_OPTIONS = [
 interface Props {
   session: SessionDetail;
   controlId: string;
+  /** Called when saving fails, so a collapsed card can show the error. */
+  onSaveError?: () => void;
 }
 
 type Dialog = "challenge" | "scope_limitation" | null;
@@ -31,28 +41,40 @@ type Dialog = "challenge" | "scope_limitation" | null;
  * status, and the sign-off / challenge / scope-limitation actions (see
  * DECISIONS.md ADR-011). Renders nothing if the session has no effective
  * view yet (pre-ADR-011 sessions, or before working papers exist). */
-export function FindingDecisions({ session, controlId }: Props) {
+export function FindingDecisions({ session, controlId, onSaveError }: Props) {
   const qc = useQueryClient();
   const { name } = useReviewerIdentity();
   const effective = session.effective;
   const view = effective?.findings.find((f) => f.control_id === controlId);
-  const [dialog, setDialog] = useState<Dialog>(null);
-  const [tod, setTod] = useState("");
-  const [toe, setToe] = useState("");
-  const [rationale, setRationale] = useState("");
+  const { drafts, clearDrafts } = useUnsavedWork();
+  const reportFailure = useReportFailure(session);
+  const draftKey = `${draftScope(session, 2)}finding/${controlId}/`;
+  const [openDialog, setDialog] = useDraft<Dialog>(`${draftKey}dialog`, null);
+  // The decision on record when the form was opened.
+  const [base, setBase] = useDraft<string | null>(`${draftKey}base`, null);
+  const [tod, setTod] = useDraft(`${draftKey}tod`, "");
+  const [toe, setToe] = useDraft(`${draftKey}toe`, "");
+  const [rationale, setRationale] = useDraft(`${draftKey}rationale`, "");
 
   const record = useMutation({
+    mutationKey: [draftKey],
+    onMutate: () => drafts,
     mutationFn: (body: RecordDecisionBody) =>
       api.sessions.decisions.record(session.session_id, body),
-    onSuccess: () => {
+    onSuccess: (_, __, submitted) => {
       qc.invalidateQueries({ queryKey: ["session", session.session_id] });
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      setDialog(null);
-      setRationale("");
-      setTod("");
-      setToe("");
+      clearDrafts(draftKey, submitted);
+    },
+    onError: (error, body) => {
+      onSaveError?.();
+      reportFailure(`${DECISION_LABELS[body.decision_type]} on ${controlId}`, error);
     },
   });
+
+  // From the shared cache: also true for a save sent before the reviewer left
+  // this audit and came back.
+  const saving = useIsMutating({ mutationKey: [draftKey] }) > 0;
 
   if (!effective || !view) return null;
 
@@ -63,12 +85,22 @@ export function FindingDecisions({ session, controlId }: Props) {
     ? effective.stale_decision_ids.includes(view.scope_limitation.decision_id)
     : false;
 
+  // Sign-off and challenge belong to Gate 2, scope limitations to Gate 3
+  // (review_policy.DECISION_RECORDABLE_STATUSES); after that it is read-only.
+  const atGate2 = session.status === "WAITING_HUMAN_GATE_2";
+  const atGate3 = session.status === "WAITING_HUMAN_GATE_3";
+  const canScopeLimit = atGate3 && view.effective.result === "Not tested";
+  // A challenge left open at Gate 2 has no place at Gate 3.
+  const dialog = openDialog === "challenge" && !atGate2 ? null : openDialog;
+
   const openChallenge = () => {
+    if (dialog === "challenge") return; // already open: keep what was typed
     setTod(view.review?.values.tod_conclusion ?? view.draft.tod_conclusion);
     setToe(view.review?.values.toe_conclusion ?? view.draft.toe_conclusion);
     setRationale(
       view.review?.decision_type === "challenge" ? view.review.rationale : "",
     );
+    setBase(view.review?.decision_id ?? null);
     setDialog("challenge");
   };
 
@@ -112,12 +144,10 @@ export function FindingDecisions({ session, controlId }: Props) {
     });
   };
 
+  const onRecord = dialog === "scope_limitation" ? view.scope_limitation : view.review;
+  const newer = dialog && onRecord && onRecord.decision_id !== base ? onRecord : null;
+
   const canSubmitName = !!name.trim();
-  // Sign-off and challenge belong to Gate 2, scope limitations to Gate 3
-  // (review_policy.DECISION_RECORDABLE_STATUSES); after that it is read-only.
-  const atGate2 = session.status === "WAITING_HUMAN_GATE_2";
-  const atGate3 = session.status === "WAITING_HUMAN_GATE_3";
-  const canScopeLimit = atGate3 && view.effective.result === "Not tested";
   const statusLabel =
     view.review_status === "signed_off"
       ? `Signed off by ${view.review?.decided_by ?? ""}`
@@ -172,6 +202,9 @@ export function FindingDecisions({ session, controlId }: Props) {
         )}
       </div>
 
+      <SavedDecision decision={view.review} />
+      <SavedDecision decision={view.scope_limitation} />
+
       {(atGate2 || canScopeLimit) && <ReviewerFields />}
 
       <div className="flex flex-wrap gap-2">
@@ -179,7 +212,7 @@ export function FindingDecisions({ session, controlId }: Props) {
           <>
             <button
               onClick={signOff}
-              disabled={!canSubmitName || record.isPending}
+              disabled={!canSubmitName || !!newer || saving}
               className="flex items-center gap-1.5 rounded-lg border border-green-700/40 px-3 py-1.5 text-xs text-green-400 hover:bg-green-900/20 disabled:opacity-50"
             >
               <CheckCircle2 size={12} />
@@ -187,7 +220,7 @@ export function FindingDecisions({ session, controlId }: Props) {
             </button>
             <button
               onClick={openChallenge}
-              disabled={!canSubmitName || record.isPending}
+              disabled={!canSubmitName || saving}
               className="flex items-center gap-1.5 rounded-lg border border-amber-700/40 px-3 py-1.5 text-xs text-amber-400 hover:bg-amber-900/20 disabled:opacity-50"
             >
               <MessageSquareWarning size={12} />
@@ -198,10 +231,12 @@ export function FindingDecisions({ session, controlId }: Props) {
         {canScopeLimit && (
           <button
             onClick={() => {
+              if (dialog === "scope_limitation") return;
               setRationale(view.scope_limitation?.rationale ?? "");
+              setBase(view.scope_limitation?.decision_id ?? null);
               setDialog("scope_limitation");
             }}
-            disabled={!canSubmitName || record.isPending}
+            disabled={!canSubmitName || saving}
             className="flex items-center gap-1.5 rounded-lg border border-sky-700/40 px-3 py-1.5 text-xs text-sky-400 hover:bg-sky-900/20 disabled:opacity-50"
           >
             <ShieldAlert size={12} />
@@ -214,6 +249,10 @@ export function FindingDecisions({ session, controlId }: Props) {
         <p role="alert" className="text-[11px] text-red-400">
           {describeError(record.error)}
         </p>
+      )}
+
+      {newer && (
+        <NewerDecision decision={newer} onReplace={() => setBase(newer.decision_id)} />
       )}
 
       {dialog === "challenge" && (
@@ -263,13 +302,13 @@ export function FindingDecisions({ session, controlId }: Props) {
           <div className="flex gap-2">
             <button
               onClick={submitChallenge}
-              disabled={!canSubmitName || !rationale.trim() || record.isPending}
+              disabled={!canSubmitName || !rationale.trim() || !!newer || saving}
               className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800 disabled:opacity-50"
             >
               Submit challenge
             </button>
             <button
-              onClick={() => setDialog(null)}
+              onClick={() => clearDrafts(draftKey)}
               className="rounded-lg px-3 py-1.5 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]"
             >
               Cancel
@@ -293,13 +332,13 @@ export function FindingDecisions({ session, controlId }: Props) {
           <div className="flex gap-2">
             <button
               onClick={submitScopeLimitation}
-              disabled={!canSubmitName || !rationale.trim() || record.isPending}
+              disabled={!canSubmitName || !rationale.trim() || !!newer || saving}
               className="rounded-lg bg-sky-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-600 disabled:opacity-50"
             >
               Record scope limitation
             </button>
             <button
-              onClick={() => setDialog(null)}
+              onClick={() => clearDrafts(draftKey)}
               className="rounded-lg px-3 py-1.5 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]"
             >
               Cancel

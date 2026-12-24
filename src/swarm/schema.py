@@ -382,6 +382,8 @@ class AuditFindingSchema(BaseModel):
         default="",
         description=(
             "Verbatim substring of the raw evidence supporting the conclusion. "
+            "Quote values that were read, not a total or reason beside a failed "
+            "read; from scanner findings, quote whole lines. "
             "Empty only when the control was not tested."
         ),
     )

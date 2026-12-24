@@ -5,18 +5,21 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from typing import Any
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from flow_builders import make_racm  # type: ignore[import-not-found]
 
+from swarm.audit_flow import AuditFlow
 from swarm.crews._compat import LLM, Agent, Crew, Process, Task
 from swarm.crews.planning_crew import PlanningCrew
-from swarm.llm_gateway import ZeroFrameworkLLMGateway
+from swarm.llm_gateway import LLMResponseError, ZeroFrameworkLLMGateway
 from swarm.model_routing import EffortLevel, ModelFamily, ModelSpec
 from swarm.schema import QA_PushbackSchema, RiskControlMatrixSchema
 
@@ -26,6 +29,18 @@ def _mock_httpx_response(payload: dict[str, Any]) -> MagicMock:
     resp.raise_for_status.return_value = None
     resp.json.return_value = payload
     return resp
+
+
+def _invoke(model_id: str, base_url: str | None = None) -> QA_PushbackSchema:
+    return ZeroFrameworkLLMGateway().invoke_structured(
+        phase=1,
+        role="qa",
+        spec=ModelSpec(model_id, ModelFamily.OTHER, EffortLevel.LOW),
+        system_prompt="Sys",
+        user_prompt="Usr",
+        response_model=QA_PushbackSchema,
+        base_url=base_url,
+    )
 
 
 class TestDirectHttpxGateway:
@@ -199,6 +214,558 @@ class TestDirectHttpxGateway:
         assert captured["json"]["model"] == "claude-3-5-haiku-latest"
         assert gateway.receipts[0].input_tokens == 210
         assert gateway.receipts[0].output_tokens == 45
+
+    def test_openrouter_sets_max_tokens_while_openai_reasoning_omits_it(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-test")
+        captured: list[dict[str, Any]] = []
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            captured.append(json)
+            return _mock_httpx_response(
+                {
+                    "choices": [{"message": {"content": '{"approved": true}'}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+                }
+            )
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+
+        or_spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+        o3_spec = ModelSpec("openai/o3-mini", ModelFamily.OPENAI, EffortLevel.LOW)
+
+        assert (
+            gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=or_spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            ).approved
+            is True
+        )
+        assert (
+            gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=o3_spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            ).approved
+            is True
+        )
+        assert captured[0]["max_tokens"] == 8192
+        assert "max_tokens" not in captured[1]
+
+    @pytest.mark.parametrize("status_code", [408, 429, 500, 502, 503, 504, 529])
+    def test_transient_http_errors_retry_and_succeed(
+        self, monkeypatch, status_code: int
+    ):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return httpx.Response(status_code, request=httpx.Request("POST", url))
+            return _mock_httpx_response(
+                {
+                    "choices": [{"message": {"content": '{"approved": true}'}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+                }
+            )
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        out = gateway.invoke_structured(
+            phase=1,
+            role="qa",
+            spec=spec,
+            system_prompt="Sys",
+            user_prompt="Usr",
+            response_model=QA_PushbackSchema,
+        )
+
+        assert out.approved is True
+        assert calls == 2
+        assert sleeps == [1.0]
+
+    def test_retry_exhaustion_raises_after_three_attempts(self, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            return httpx.Response(503, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            )
+
+        assert exc_info.value.response.status_code == 503
+        assert calls == 3
+        assert sleeps == [1.0, 2.0]
+
+    @pytest.mark.parametrize("status_code", [400, 402])
+    def test_non_retryable_client_errors_fail_fast(self, monkeypatch, status_code: int):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            return httpx.Response(status_code, request=httpx.Request("POST", url))
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            )
+
+        assert exc_info.value.response.status_code == status_code
+        assert calls == 1
+        assert sleeps == []
+
+    @pytest.mark.parametrize(
+        ("exc_cls", "expected_calls", "expected_sleeps"),
+        [
+            (httpx.ConnectError, 2, [1.0]),
+            (httpx.ConnectTimeout, 2, [1.0]),
+            (httpx.ReadTimeout, 1, []),
+            (httpx.ReadError, 1, []),
+            (httpx.RemoteProtocolError, 1, []),
+            (httpx.UnsupportedProtocol, 1, []),
+        ],
+    )
+    def test_transport_exception_retry_boundaries(
+        self,
+        monkeypatch,
+        exc_cls: type[httpx.TransportError],
+        expected_calls: int,
+        expected_sleeps: list[float],
+    ):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise exc_cls("boom")
+            return _mock_httpx_response(
+                {
+                    "choices": [{"message": {"content": '{"approved": true}'}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+                }
+            )
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        if expected_calls == 1:
+            with pytest.raises(exc_cls):
+                gateway.invoke_structured(
+                    phase=1,
+                    role="qa",
+                    spec=spec,
+                    system_prompt="Sys",
+                    user_prompt="Usr",
+                    response_model=QA_PushbackSchema,
+                )
+        else:
+            out = gateway.invoke_structured(
+                phase=1,
+                role="qa",
+                spec=spec,
+                system_prompt="Sys",
+                user_prompt="Usr",
+                response_model=QA_PushbackSchema,
+            )
+            assert out.approved is True
+
+        assert calls == expected_calls
+        assert sleeps == expected_sleeps
+
+    @pytest.mark.parametrize(
+        ("header_val", "expected_sleep"),
+        [("5", 5.0), ("90", 30.0), ("not-a-number", 1.0)],
+    )
+    def test_retry_after_header_is_honored_capped_and_validated(
+        self, monkeypatch, header_val: str, expected_sleep: float
+    ):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        calls = 0
+
+        def fake_post(
+            url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float
+        ):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": header_val},
+                    request=httpx.Request("POST", url),
+                )
+            return _mock_httpx_response(
+                {
+                    "choices": [{"message": {"content": '{"approved": true}'}}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+                }
+            )
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", fake_post)
+        gateway = ZeroFrameworkLLMGateway()
+        spec = ModelSpec(
+            "openrouter/meta-llama/llama-3.1-8b-instruct",
+            ModelFamily.OTHER,
+            EffortLevel.LOW,
+        )
+
+        out = gateway.invoke_structured(
+            phase=1,
+            role="qa",
+            spec=spec,
+            system_prompt="Sys",
+            user_prompt="Usr",
+            response_model=QA_PushbackSchema,
+        )
+
+        assert out.approved is True
+        assert calls == 2
+        assert sleeps == [expected_sleep]
+
+    @pytest.mark.parametrize(
+        ("model_id", "expected"),
+        [
+            ("openrouter/meta-llama/llama-3.1-8b-instruct", 8192),
+            ("gemini/gemini-2.5-flash", None),
+            ("openai/gpt-4o-mini", None),
+            ("nvidia_nim/meta/llama-3.3-70b-instruct", None),
+            ("groq/llama-3.3-70b-versatile", None),
+            ("ollama/qwen2.5", None),
+        ],
+    )
+    def test_max_tokens_is_sent_only_to_openrouter(
+        self, monkeypatch, model_id: str, expected: int | None
+    ):
+        post = MagicMock(
+            return_value=_mock_httpx_response(
+                {"choices": [{"message": {"content": '{"approved": true}'}}]}
+            )
+        )
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+
+        assert _invoke(model_id).approved is True
+        assert post.call_args.kwargs["json"].get("max_tokens") == expected
+
+    @pytest.mark.parametrize("status_code", [503, 529])
+    def test_anthropic_path_retries(self, monkeypatch, status_code: int):
+        sleeps: list[float] = []
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", sleeps.append)
+        request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        post = MagicMock(
+            side_effect=[
+                httpx.Response(status_code, request=request),
+                _mock_httpx_response(
+                    {
+                        "content": [{"type": "text", "text": '{"approved": true}'}],
+                        "stop_reason": "end_turn",
+                    }
+                ),
+            ]
+        )
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+
+        assert _invoke("anthropic/claude-3-5-haiku-latest").approved is True
+        assert post.call_count == 2
+        assert sleeps == [1.0]
+
+    # The replies hold complete JSON, so only the stop reason can fail the call.
+    @pytest.mark.parametrize(
+        ("model_id", "body", "expected_limit"),
+        [
+            (
+                "openrouter/meta-llama/llama-3.1-8b-instruct",
+                {
+                    "choices": [
+                        {
+                            "message": {"content": '{"approved": true}'},
+                            "finish_reason": "length",
+                        }
+                    ]
+                },
+                "max_tokens limit of 8192",
+            ),
+            (
+                "gemini/gemini-2.5-flash",
+                {
+                    "choices": [
+                        {
+                            "message": {"content": '{"approved": true}'},
+                            "finish_reason": "length",
+                        }
+                    ]
+                },
+                "no max_tokens was sent",
+            ),
+            (
+                "anthropic/claude-3-5-haiku-latest",
+                {
+                    "content": [{"type": "text", "text": '{"approved": true}'}],
+                    "stop_reason": "max_tokens",
+                },
+                "max_tokens limit of 8192",
+            ),
+            (
+                "anthropic/claude-3-5-haiku-latest",
+                {
+                    "content": [{"type": "text", "text": '{"approved": true}'}],
+                    "stop_reason": "model_context_window_exceeded",
+                },
+                "at the model's context window.",
+            ),
+        ],
+    )
+    def test_cut_off_reply_raises_naming_model_and_limit(
+        self, monkeypatch, model_id: str, body: dict[str, Any], expected_limit: str
+    ):
+        post = MagicMock(return_value=_mock_httpx_response(body))
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+
+        with pytest.raises(LLMResponseError, match="was cut off") as exc_info:
+            _invoke(model_id)
+
+        assert model_id in str(exc_info.value)
+        assert expected_limit in str(exc_info.value)
+        assert post.call_count == 1
+
+    def test_cut_off_reply_ends_the_phase_as_an_error(self, monkeypatch):
+        for var in ("OLLAMA_MODEL", "NVIDIA_API_KEY", "OPENROUTER_MODEL", "DEMO_MODE"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        body = {
+            "choices": [
+                {
+                    "message": {"content": '{"content": "Scope'},
+                    "finish_reason": "length",
+                }
+            ]
+        }
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+        flow = AuditFlow()
+
+        flow.generate_planning()
+
+        assert flow.state.status == "ERROR_PHASE_1"
+        assert flow.state.racm_plan is None
+        assert "was cut off" in (flow.state.qa_rejection_reason or "")
+
+    @pytest.mark.parametrize(
+        ("model_id", "env_var"),
+        [
+            ("openrouter/meta-llama/llama-3.1-8b-instruct", "OPENROUTER_API_KEY"),
+            ("anthropic/claude-3-5-haiku-latest", "ANTHROPIC_API_KEY"),
+        ],
+    )
+    @pytest.mark.parametrize("as_object", [True, False])
+    def test_error_body_with_http_200_raises_provider_message(
+        self, monkeypatch, model_id: str, env_var: str, as_object: bool
+    ):
+        monkeypatch.setenv(env_var, "test-key")
+        message = "No capacity for test-key, see https://user:pw@host.example/x?q=1"  # pragma: allowlist secret
+        body = {"error": {"code": 502, "message": message} if as_object else message}
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        with pytest.raises(LLMResponseError) as exc_info:
+            _invoke(model_id)
+
+        assert str(exc_info.value) == (
+            f"Provider returned an error for {model_id}: "
+            "No capacity for [redacted], see [url]"
+        )
+
+    # Each body also holds a reply that would validate as an approval.
+    @pytest.mark.parametrize(
+        ("model_id", "top_level", "choice", "expected"),
+        [
+            ("openai/gpt-4o-mini", {"error": {"message": "Boom"}}, {}, "Boom"),
+            (
+                "openai/gpt-4o-mini",
+                {},
+                {"finish_reason": "error", "error": {"message": "Boom"}},
+                "Boom",
+            ),
+            ("openai/gpt-4o-mini", {}, {"error": {"message": "Boom"}}, "Boom"),
+            (
+                "openai/gpt-4o-mini",
+                {},
+                {"finish_reason": "error"},
+                "no details given",
+            ),
+            (
+                "anthropic/claude-3-5-haiku-latest",
+                {"error": {"message": "Boom"}},
+                {},
+                "Boom",
+            ),
+        ],
+    )
+    def test_error_beside_a_valid_reply_is_not_accepted(
+        self,
+        monkeypatch,
+        model_id: str,
+        top_level: dict[str, Any],
+        choice: dict[str, Any],
+        expected: str,
+    ):
+        reply = '{"approved": true}'
+        body = {
+            "choices": [{"message": {"content": reply}, **choice}],
+            "content": [{"type": "text", "text": reply}],
+            **top_level,
+        }
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        with pytest.raises(LLMResponseError, match=expected):
+            _invoke(model_id)
+
+    @pytest.mark.parametrize(
+        "model_id", ["openai/gpt-4o-mini", "anthropic/claude-3-5-haiku-latest"]
+    )
+    def test_null_error_is_not_an_error(self, monkeypatch, model_id: str):
+        reply = '{"approved": true}'
+        body = {
+            "error": None,
+            "choices": [{"message": {"content": reply}, "error": None}],
+            "content": [{"type": "text", "text": reply}],
+        }
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        assert _invoke(model_id).approved is True
+
+    def test_long_provider_message_is_redacted_then_truncated(self, monkeypatch):
+        fake_key = "k" * 19
+        monkeypatch.setenv("OPENAI_API_KEY", fake_key)
+        # The key straddles the 500-character bound.
+        message = "x" * 490 + fake_key + "x" * 40_000
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(
+                return_value=_mock_httpx_response({"error": {"message": message}})
+            ),
+        )
+
+        started = time.monotonic()
+        with pytest.raises(LLMResponseError) as exc_info:
+            _invoke("openai/gpt-4o-mini")
+
+        assert time.monotonic() - started < 2.0
+        assert "kk" not in str(exc_info.value)
+        assert str(exc_info.value).endswith("...")
+        assert len(str(exc_info.value)) < 600
+
+    @pytest.mark.parametrize("failure", ["status", "connect"])
+    def test_retry_log_names_only_the_host(self, monkeypatch, caplog, failure: str):
+        monkeypatch.setattr("swarm.llm_gateway.time.sleep", lambda _: None)
+        base_url = "https://user:pw@proxy.example/v1/chat/completions?token=abc"  # pragma: allowlist secret
+        first = (
+            httpx.Response(503, request=httpx.Request("POST", base_url))
+            if failure == "status"
+            else httpx.ConnectError("boom")
+        )
+        ok = _mock_httpx_response(
+            {"choices": [{"message": {"content": '{"approved": true}'}}]}
+        )
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post", MagicMock(side_effect=[first, ok])
+        )
+
+        _invoke("openai/gpt-4o-mini", base_url=base_url)
+
+        assert "from proxy.example (attempt 1/3)" in caplog.text
+        for leaked in ("user", "pw", "/v1", "token", "abc"):
+            assert leaked not in caplog.text
 
 
 class TestCompatCredentialForwardingAndTokenUsage:

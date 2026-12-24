@@ -44,8 +44,15 @@ _UUID_RE = re.compile(
 )
 
 # A quote shorter than this proves little: it would match almost any payload
-# by chance (e.g. a lone word or punctuation).
+# by chance (e.g. a lone word or punctuation). Runs of whitespace count as one
+# character, so padding cannot reach the minimum.
 _MIN_QUOTE_LENGTH = 15
+
+# ``metadata.quote_rule`` of a record that holds third-party text (scanner
+# findings): only whole lines can be quoted. On every line the importer writes the
+# real status or counts before any scanner text, so that text inside a field
+# cannot be passed off as a result.
+WHOLE_LINES = "whole_lines"
 
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -193,6 +200,53 @@ def record_session_id(record: dict[str, Any]) -> str | None:
     return str(sid) if sid else None
 
 
+def _quotable_parts(payload: str, record: dict[str, Any]) -> list[str]:
+    """The payload without the lines that rest on a failed read.
+
+    ``metadata.failed_lines`` (1-based [first, last] ranges, written by
+    ``swarm.tools.aws_tools``) marks an error message or an unknown result: it
+    shows that a read was attempted, not what it would have returned. A marker
+    that is not a list of ascending line ranges, or metadata that is not an
+    object, leaves nothing quotable. Records without metadata have no marker.
+    """
+    metadata = record.get("metadata")
+    if metadata is None:
+        metadata = {}
+    lines = payload.split("\n")
+    parts, start = [], 0
+    try:
+        failed = metadata.get("failed_lines", [])
+        if not isinstance(failed, list):
+            return []
+        for first, last in failed:
+            if type(first) is not int or type(last) is not int:
+                return []
+            if not start < first <= last <= len(lines):
+                return []
+            parts.append("\n".join(lines[start : first - 1]))
+            start = last
+    except (AttributeError, TypeError, ValueError):
+        return []
+    parts.append("\n".join(lines[start:]))
+    return parts
+
+
+def _quote_matches(quote: str, text: str, record: dict[str, Any]) -> bool:
+    """Whether ``text`` contains the quote, under the record's quote rule."""
+    rule = (record.get("metadata") or {}).get("quote_rule")
+    if rule is None:
+        return quote in text
+    if rule != WHOLE_LINES:
+        return False
+    # Whitespace at the ends of a line (indentation, a CR) does not matter.
+    lines = [line.strip() for line in text.split("\n")]
+    wanted = [line.strip() for line in quote.strip().split("\n")]
+    return any(
+        lines[i : i + len(wanted)] == wanted
+        for i in range(len(lines) - len(wanted) + 1)
+    )
+
+
 def _write_record_atomically(filepath: str, record: dict[str, Any]) -> None:
     """Write a vault record via a temp file in the same dir + os.replace, so a
     crash never leaves a truncated record behind."""
@@ -308,6 +362,10 @@ class EvidenceAssuranceProtocol:
         of that payload. It shows the words exist in the evidence, not that the
         conclusion drawn from them is right.
 
+        Lines marked as resting on a failed read are not evidence: a quote
+        that touches one is rejected (see :func:`_quotable_parts`). A record
+        of scanner findings only accepts whole lines (see ``WHOLE_LINES``).
+
         With ``session_id``, a record bound to a different session (see
         :func:`record_session_id`) is rejected. Unbound records (written
         before session binding) are still accepted.
@@ -317,7 +375,7 @@ class EvidenceAssuranceProtocol:
 
         if not exact_quote_claim or not exact_quote_claim.strip():
             return False
-        if len(exact_quote_claim) < _MIN_QUOTE_LENGTH:
+        if len(" ".join(exact_quote_claim.split())) < _MIN_QUOTE_LENGTH:
             return False
 
         evidence_dir = EvidenceAssuranceProtocol._evidence_dir()
@@ -378,7 +436,10 @@ class EvidenceAssuranceProtocol:
                     )
                     return False
 
-            return exact_quote_claim in payload
+            return any(
+                _quote_matches(exact_quote_claim, part, evidence_record)
+                for part in _quotable_parts(payload, evidence_record)
+            )
         except (
             KeyError,
             json.JSONDecodeError,

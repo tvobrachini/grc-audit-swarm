@@ -17,6 +17,10 @@ The factory (`src/swarm/llm_factory.py`) uses the first provider that is configu
 
 Gemini model names are retired regularly; set `GEMINI_MODEL` if the default stops working.
 
+Requests to OpenRouter are sent with `max_tokens` set to 8192. Without a cap, OpenRouter reserves credit for the model's full context window and refuses the call with HTTP 402 when the balance is low. Anthropic requests carry the same cap, because its API requires one; other providers get no `max_tokens`. If a model reaches its token limit or context window, the phase stops with an error that says the reply was cut off; the partial reply is not used.
+
+A call is tried up to three times when the connection fails or the provider answers HTTP 408, 429, 500, 502, 503, 504 or 529. The waits are 1 and 2 seconds, or the number of seconds in the provider's `Retry-After` header, up to 30. Other HTTP errors are not retried. Neither are read timeouts and connections lost mid-response, because the provider may already have billed the call. These values are fixed in `src/swarm/llm_gateway.py`.
+
 ## QA reviewer model (optional)
 
 | Variable | Purpose |

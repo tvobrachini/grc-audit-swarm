@@ -137,9 +137,12 @@ _REWORK_FEEDBACK = (
 )
 
 _EVIDENCE_REJECTION = (
-    "Deterministic evidence check failed for {controls}: the quoted evidence was "
-    "not found verbatim in the evidence vault record it cites (or that record "
-    "failed its integrity check). Every tested finding needs a verifiable quote; "
+    "Deterministic evidence check failed for {controls}: the quoted evidence "
+    "could not be accepted from the evidence vault record it cites. The quote "
+    "must appear verbatim in that record, and the record must pass its integrity "
+    "check. If part of a read failed, quote only values that were read, not "
+    "totals, reasons or notes that depend on the failed read. From scanner "
+    "records, quote whole lines. Every tested finding needs a verifiable quote; "
     "a finding without a quote must be concluded 'Not tested'."
 )
 
