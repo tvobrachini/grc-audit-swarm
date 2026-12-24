@@ -24,6 +24,7 @@ from evals.answer_key import (  # noqa: E402
 )
 from evals.aws_sim import mfa_less_indexes, simulated_account  # noqa: E402
 from evals.pipeline import collect_evidence, score_record  # noqa: E402
+from evals.report import render_markdown  # noqa: E402
 from swarm.audit_flow import deficiency_scale_for_scope  # noqa: E402
 
 REPLAY = Path(__file__).resolve().parent.parent / "evals" / "fixtures" / "replay"
@@ -336,6 +337,18 @@ def test_replay_report_leads_with_the_answer_key_review_status(replay_results):
     assert "reviewed by Tiago (tvobrachini) on 2026-10-17" in lines[1]
     assert "REPLAY MODE" in md
     assert data["answer_key"]["reviewed_by"] == "Tiago (tvobrachini)"
+
+
+def test_only_a_draft_key_gets_the_draft_note(replay_results):
+    _, md, data = replay_results
+    note = "Scores are against a draft answer key"
+    assert note not in md
+    draft = {
+        **data["answer_key"],
+        "status": "DRAFT",
+        "review_status": UNREVIEWED_BANNER,
+    }
+    assert note in render_markdown({**data, "answer_key": draft})
 
 
 def test_replay_scores_every_metric(replay_results):

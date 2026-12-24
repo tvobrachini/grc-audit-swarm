@@ -173,6 +173,13 @@ def write_run_files(record: dict[str, Any], scenario: Scenario, run_dir: Path) -
         )
     if report is not None:
         (run_dir / "report.md").write_text(
-            report_markdown(report, record["approval_trail"], ctx, view),
+            report_markdown(
+                report,
+                record["approval_trail"],
+                ctx,
+                view,
+                unverified=record["unverified_controls"],
+                accepted=record["accepted_controls"],
+            ),
             encoding="utf-8",
         )
