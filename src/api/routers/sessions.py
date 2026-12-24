@@ -395,9 +395,16 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
         set_job(job_id, "failed", reason)
         push_event(session_id, {"type": "error", "reason": reason})
         return
-    if not saved:  # deleted while the phase ran: forget it again
-        set_job(job_id, "failed", "the audit was deleted")
-        remove_flow(session_id)
+    if not saved:
+        if get_flow(session_id) is None:  # deleted while the phase ran
+            set_job(job_id, "failed", "the audit was deleted")
+            remove_flow(session_id)  # the event queue and lock this job made
+            return
+        # Memory has the only copy of the result. The next action saves it.
+        reason = "The result is not saved: the audit is not in the sessions file."
+        logger.error("Session %s: %s", session_id, reason)
+        set_job(job_id, "failed", reason)
+        push_event(session_id, {"type": "error", "reason": reason})
         return
     set_job(job_id, "completed")
     push_event(session_id, {"type": "status", "status": flow.state.status})

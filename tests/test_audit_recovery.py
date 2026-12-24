@@ -12,6 +12,7 @@ from flow_builders import (  # type: ignore[import-not-found]
     APPROVED,
     PHASES,
     crew_result,
+    make_verified_papers,
     run_phase,
 )
 
@@ -23,9 +24,10 @@ from api.job_store import (
     remove_flow,
     set_flow,
 )
-from api.routers import sessions
+from api.routers import exports, sessions
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow
+from swarm.evidence import EvidenceAssuranceProtocol
 from swarm.schema import QA_PushbackSchema
 from swarm.state import repository
 from swarm.state.schema import AuditState
@@ -409,6 +411,61 @@ def test_export_waits_for_an_approval_being_saved(client, disk, monkeypatch, fai
     assert ("Approved at Gate 3" in got[0].text) is not fails
 
 
+def test_export_reports_evidence_of_another_audit(client, monkeypatch):
+    def papers():
+        made = make_verified_papers()
+        [finding] = made.findings
+        finding.vault_id_reference = EvidenceAssuranceProtocol.register_evidence(
+            finding.exact_quote_from_evidence, "test", session_id="another-audit"
+        )["vault_id"]
+        return made
+
+    monkeypatch.setitem(PHASES[2], "make", papers)
+    url = f"/api/sessions/{_audit(3)}/export/report.md"
+    text = client.get(url, headers=AUTH).text
+    assert "## Evidence Quotes Not Verified" in text
+
+
+def test_export_does_not_show_changes_made_after_it_read_the_audit(client, monkeypatch):
+    sid, real = _audit(3), exports.report_markdown
+
+    def render(*args, **kwargs):
+        get_flow(sid).state.final_report.executive_summary = "CHANGED SINCE"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(exports, "report_markdown", render)
+    r = client.get(f"/api/sessions/{sid}/export/report.md", headers=AUTH)
+    assert r.status_code == 200 and "CHANGED SINCE" not in r.text
+
+
+@pytest.mark.parametrize(
+    "phase, results, status",
+    [
+        (1, [_result(1)], "WAITING_HUMAN_GATE_1"),
+        (2, None, "WAITING_HUMAN_GATE_2"),
+        (3, [_result(3)], "WAITING_HUMAN_GATE_3"),
+        (1, [_result(1, REJECTED)] * 2, "QA_REJECTED_PHASE_1"),
+        (1, [RuntimeError("429")], "ERROR_PHASE_1"),
+    ],
+)
+def test_status_changes_after_everything_else(monkeypatch, phase, results, status):
+    """An action is possible as soon as the status shows, so all must be there."""
+    flow, real, seen = (
+        get_flow(_audit(phase, running=True)),
+        AuditFlow._commit_status,
+        [],
+    )
+
+    def commit(self):
+        real(self)
+        seen.append(self.state.model_dump())
+
+    monkeypatch.setattr(AuditFlow, "_commit_status", commit)
+    run_phase(flow, phase, results or [_result(phase)])  # papers need the test's vault
+    assert flow.state.status == status
+    assert seen == [flow.state.model_dump()]
+
+
 @pytest.mark.parametrize("chained", [True, False])
 def test_stopped_process_does_not_overwrite_its_successor(client, executor, chained):
     """The old process finishes its phase after the new one recorded approvals."""
@@ -471,6 +528,21 @@ def test_phase_that_ends_after_its_audit_was_deleted(client, executor, caplog, r
     assert "api.routers.sessions" not in [r.name for r in caplog.records]
 
 
+def test_result_is_kept_while_the_sessions_file_is_missing(client, executor):
+    """For example while a backup is being restored."""
+    sid = _audit(1, qa=REJECTED)
+    assert _act(client, sid, "retry", phase=1).status_code == 200
+    path = Path(session_manager.SESSIONS_PATH)
+    away = path.rename(path.with_suffix(".away"))
+    job, _ = _run_job(executor, 1, [_result(1)])
+    assert job["status"] == "failed" and "not in the sessions file" in job["error"]
+    away.rename(path)
+    assert _detail(client, sid)["status"] == "WAITING_HUMAN_GATE_1"
+    assert _act(client, sid, "approve", gate_number=1).status_code == 200
+    assert _stored(sid)["status"] == "RUNNING_PHASE_2" and _stored(sid)["racm_plan"]
+    assert _detail(client, sid)["trail_verification"]["status"] == "ok"
+
+
 # ── Reading and writing around failures ──────────────────────────────────────
 
 
@@ -507,6 +579,13 @@ def test_half_finished_create_is_recovered(app, executor, monkeypatch):
         assert audit["status"] == "ERROR_PHASE_1"
         r = _act(client, audit["session_id"], "retry", phase=1)
         assert r.status_code == 200
+
+
+def test_create_fails_when_the_audit_is_not_stored(client, executor, monkeypatch):
+    monkeypatch.setattr(repository.FlowRepository, "save", lambda *args: False)
+    body = {"theme": "S3", "business_context": "x", "prepared_by": "Pat"}
+    assert client.post("/api/sessions", headers=AUTH, json=body).status_code == 503
+    executor.submit.assert_not_called()
 
 
 def test_unreadable_sessions_file_does_not_stop_startup(app, monkeypatch):

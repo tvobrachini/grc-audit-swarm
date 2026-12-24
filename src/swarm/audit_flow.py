@@ -229,6 +229,7 @@ class AuditFlow:
         self.session_id: str | None = None
 
     def _commit_status(self) -> None:
+        """When a phase ends, its last step: actions are possible from here on."""
         self.state.status = self.machine.status.value
 
     def restore(self, state: AuditState) -> None:
@@ -956,8 +957,6 @@ class AuditFlow:
 
     def fail_phase(self, phase: int, reason: str) -> None:
         """RUNNING_PHASE_n → ERROR_PHASE_n, from where the phase can be retried."""
-        self.machine.error_phase(phase)
-        self._commit_status()
         run = self._latest_run_for_phase(phase)
         if run is not None and run.outcome == "running":
             run.ended_at = _now()
@@ -967,6 +966,8 @@ class AuditFlow:
             f"{_PHASE_LABELS[phase]} stopped with an error: {reason} "
             "Retry the phase once the cause is fixed."
         )
+        self.machine.error_phase(phase)
+        self._commit_status()
 
     def _evidence_rejection(self, phase: int, artifact: Any) -> str | None:
         """Deterministic check of the Fieldwork artifact's evidence quotes.
@@ -1161,8 +1162,6 @@ class AuditFlow:
                 setattr(self.state, field, None)
             gen_run.ended_at = _now()
             gen_run.outcome = "qa_rejected"
-            self.machine.reject_phase(phase)
-            self._commit_status()
             self.state.qa_rejection_reason = rejection
             by_parts: list[str] = []
             if qa_rejected:
@@ -1183,6 +1182,8 @@ class AuditFlow:
                 "Review the draft, then retry the phase or approve it with a "
                 "written justification."
             )
+            self.machine.reject_phase(phase)
+            self._commit_status()
             return False
 
         if artifact is None:
@@ -1300,12 +1301,12 @@ class AuditFlow:
         if not ok:
             return
 
-        self.machine.complete_phase_1()
-        self._commit_status()
         self.state.current_human_dossier = (
             "Planning QA Loop complete. No major structural flaws found. "
             "Please review the RACM below for final Standard 12.3 (formerly IIA 2340) approval."
         )
+        self.machine.complete_phase_1()
+        self._commit_status()
 
     def generate_fieldwork(self, event_callback=None):
         """Phase 2 — Run the Fieldwork Crew to produce Working Papers.
@@ -1342,8 +1343,6 @@ class AuditFlow:
         if not ok:
             return
 
-        self.machine.complete_phase_2()
-        self._commit_status()
         papers = self.state.working_papers
         count = len(getattr(papers, "findings", None) or [])
         self.state.current_human_dossier = (
@@ -1357,6 +1356,8 @@ class AuditFlow:
                 " Record a sign-off or a challenge for every exception and every "
                 "key-control finding before approving."
             )
+        self.machine.complete_phase_2()
+        self._commit_status()
 
     def generate_reporting(self, event_callback=None):
         """Phase 3 — Run the Reporting Crew to produce the Final Report.
@@ -1397,8 +1398,6 @@ class AuditFlow:
         if not ok:
             return
 
-        self.machine.complete_phase_3()
-        self._commit_status()
         self.state.current_human_dossier = (
             "Reporting complete: the final report passed the tone QA review. "
             "Review the report and the proposed deficiency classifications (a "
@@ -1412,3 +1411,5 @@ class AuditFlow:
                 "deficiency, a scope limitation for each untested key control, "
                 "and the engagement conclusion."
             )
+        self.machine.complete_phase_3()
+        self._commit_status()

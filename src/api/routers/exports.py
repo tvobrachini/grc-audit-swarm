@@ -60,6 +60,7 @@ def _load(session_id: str) -> tuple[AuditFlow, ExportContext, dict[str, Any]]:
         if live is not None:
             flow = AuditFlow()
             flow.restore(live.state.model_copy(deep=True))
+            flow.session_id = live.session_id  # evidence is checked against it
         else:
             loaded = _repo.load(session_id)
             if loaded is None:
