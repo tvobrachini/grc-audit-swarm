@@ -161,6 +161,27 @@ def test_draft_key_matches_the_real_tool_output(scenario_id, evidence):
             assert observed(output) == exp.expected_result.value, (s.id, area)
 
 
+def test_missing_password_policy_is_an_exception_in_every_scenario(evidence):
+    for s in DRAFT.scenarios:
+        output = evidence[s.id]["get_iam_password_policy"]["output"]
+        exp = DRAFT.expectation(s, "password_policy")
+        assert exp is not None, s.id
+        assert exp.expected_result.value == _password_policy(output), s.id
+
+
+def test_a_failing_setting_accepts_the_same_conclusions_as_missing_user_mfa():
+    """Design failure or exceptions in operation: both are accepted, as in s04."""
+    user_mfa = DRAFT.expectation(DRAFT.scenario("s04-mfa-gaps"), "iam_mfa")
+    assert user_mfa is not None
+    for s in DRAFT.scenarios:
+        for area in ("root_mfa", "cloudtrail_logging", "threat_detection"):
+            exp = DRAFT.expectation(s, area)
+            assert exp is not None
+            if exp.expected_result.value == "Exception":
+                assert exp.acceptable_tod == user_mfa.acceptable_tod, (s.id, area)
+                assert exp.acceptable_toe == user_mfa.acceptable_toe, (s.id, area)
+
+
 def test_no_planted_account_has_access_keys(evidence):
     for sid, collected in evidence.items():
         summary = _json(collected["get_access_key_age"]["output"])["Summary"]
@@ -254,6 +275,8 @@ def test_draft_is_not_signed_off_and_is_not_the_default():
         {"reviewed_by": "Someone", "reviewed_on": "2026-12-24"},
         {"status": "REVIEWED"},
         {"status": "REVIEWED", "reviewed_by": "Someone"},
+        {"status": "REVIEWED", "reviewed_by": "Someone", "reviewed_on": " "},
+        {"reviewed_on": "2026-12-24"},
     ],
 )
 def test_key_with_a_partial_sign_off_does_not_load(change):
@@ -262,6 +285,13 @@ def test_key_with_a_partial_sign_off_does_not_load(change):
     AnswerKey.model_validate(unsigned)
     with pytest.raises(ValueError, match="status REVIEWED needs"):
         AnswerKey.model_validate({**unsigned, **change})
+
+
+@pytest.mark.parametrize("status", ["Reviewed", "APPROVED", "REVIEWED BY OWNER"])
+def test_status_is_draft_or_reviewed(status):
+    data = yaml.safe_load(DRAFT_PATH.read_text(encoding="utf-8"))
+    with pytest.raises(ValueError, match="'DRAFT' or 'REVIEWED'"):
+        AnswerKey.model_validate({**data, "status": status})
 
 
 @pytest.mark.parametrize(

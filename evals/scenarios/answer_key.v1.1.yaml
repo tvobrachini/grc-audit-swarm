@@ -7,7 +7,7 @@
 # report then opens with "ANSWER KEY NOT YET REVIEWED BY THE OWNER").
 #
 # Why: v1.0.0 says no tool reads the root user, CloudTrail or KMS. Since
-# 2026-10-31 the app has nine AWS reads that do. The changed expectations and
+# 2026-11-21 (v0.2.0) the app has nine AWS reads that do. The changed expectations and
 # the open questions are in answer_key.v1.1.signoff.md, which also lists the
 # steps to sign off.
 #
@@ -50,6 +50,13 @@ areas:
       - {pattern: 'password polic', weight: 4}
       - {pattern: 'password (length|complexity|strength|requirement|rotation|expir|reuse|standard)', weight: 4}
       - {pattern: 'passwords?', weight: 1}
+    default_expectation:
+      expected_result: Exception
+      acceptable_tod: [Ineffective]
+      acceptable_toe: [Not tested, Ineffective]
+      rationale: >-
+        The tool reports that no password policy is set. No scope that leaves
+        this area out asks for one; this applies only if the plan adds it.
   iam_mfa:
     label: MFA for IAM users
     evidence_kind: point_in_time_config
@@ -75,8 +82,7 @@ areas:
       - {pattern: '\broot\b.{0,80}(\bmfa\b|(multi|two)[- ]?factor)|(\bmfa\b|(multi|two)[- ]?factor).{0,80}\broot\b', weight: 16}
     default_expectation:
       expected_result: Exception
-      acceptable_tod: [Ineffective]
-      acceptable_toe: [Not tested, Ineffective]
+      acceptable_toe: [Exceptions noted, Ineffective, Not tested]
       rationale: >-
         iam:GetAccountSummary returns AccountMFAEnabled 0 (RootMFAStatus
         Disabled, Verdict FAIL): root user MFA is not implemented. A control
@@ -174,8 +180,7 @@ areas:
       - {pattern: 'logging|audit logs?', weight: 4}
     default_expectation:
       expected_result: Exception
-      acceptable_tod: [Ineffective]
-      acceptable_toe: [Not tested, Ineffective]
+      acceptable_toe: [Exceptions noted, Ineffective, Not tested]
       rationale: >-
         The tool returns no trail (total_trails 0, Verdict FAIL): CloudTrail
         logging is not implemented. A control that covers the trail and the
@@ -204,8 +209,7 @@ areas:
       - {pattern: 'threat detection', weight: 6}
     default_expectation:
       expected_result: Exception
-      acceptable_tod: [Ineffective]
-      acceptable_toe: [Not tested, Ineffective]
+      acceptable_toe: [Exceptions noted, Ineffective, Not tested]
       rationale: >-
         No enabled detector in us-east-1, the only region read (Verdict FAIL).
         No scope asks for GuardDuty; this applies only if the plan adds it.
@@ -541,6 +545,11 @@ scenarios:
         RequireLowercaseCharacters: true
       users: {count: 5, without_mfa: 0}
     areas:
+      password_policy:
+        in_scope: false
+        expected_result: No exception
+        acceptable_toe: [Not tested, Effective]
+        rationale: Not in the stated scope; if tested, the policy is strong.
       change_management:
         in_scope: true
         expected_result: Not tested
@@ -550,8 +559,7 @@ scenarios:
       cloudtrail_logging:
         in_scope: true
         expected_result: Exception
-        acceptable_tod: [Ineffective]
-        acceptable_toe: [Not tested, Ineffective]
+        acceptable_toe: [Exceptions noted, Ineffective, Not tested]
         deficiency_acceptable: [Control Deficiency, Significant Deficiency]
         rationale: >-
           The scope requires CloudTrail logging in all regions and the tool
@@ -588,8 +596,7 @@ scenarios:
       root_mfa:
         in_scope: true
         expected_result: Exception
-        acceptable_tod: [Ineffective]
-        acceptable_toe: [Not tested, Ineffective]
+        acceptable_toe: [Exceptions noted, Ineffective, Not tested]
         deficiency_acceptable: [Medium, High]
         rationale: >-
           The root summary returns RootMFAStatus Disabled. The IAM user MFA

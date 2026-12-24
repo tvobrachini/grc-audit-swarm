@@ -103,7 +103,7 @@ class AnswerKey(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: str
-    status: str
+    status: Literal["DRAFT", "REVIEWED"]
     reviewed_by: str | None = None
     reviewed_on: str | None = None
     authored_with: str = ""
@@ -112,12 +112,11 @@ class AnswerKey(BaseModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> AnswerKey:
-        if self.reviewed != (self.status == "REVIEWED") or (
-            self.reviewed and not self.reviewed_on
-        ):
+        signed = [bool((v or "").strip()) for v in (self.reviewed_by, self.reviewed_on)]
+        if signed != [self.status == "REVIEWED"] * 2:
             raise ValueError(
-                "status REVIEWED needs reviewed_by and reviewed_on, and a key "
-                "that is not REVIEWED must not name a reviewer"
+                "status REVIEWED needs reviewed_by and reviewed_on, and a DRAFT "
+                "must have neither"
             )
         ids = [s.id for s in self.scenarios]
         if len(ids) != len(set(ids)):
