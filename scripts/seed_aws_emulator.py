@@ -339,6 +339,19 @@ def _seed_cloudtrail(
                 EnableLogFileValidation=log_validation,
             )
 
+        # AWS logs all management events by default; moto returns no selectors
+        # until some are set.
+        ct.put_event_selectors(
+            TrailName=CLOUDTRAIL_NAME,
+            EventSelectors=[
+                {
+                    "ReadWriteType": "All",
+                    "IncludeManagementEvents": True,
+                    "DataResources": [],
+                }
+            ],
+        )
+
         if profile == "hardened":
             ct.start_logging(Name=CLOUDTRAIL_NAME)
         else:

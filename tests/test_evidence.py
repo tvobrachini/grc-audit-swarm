@@ -266,6 +266,19 @@ class TestVerifyExactQuoteWeakInput:
             result["vault_id"], "eviden"
         )
 
+    @pytest.mark.parametrize(
+        "quote",
+        [" " * 14 + '"users": 60', '"users":' + " " * 10 + "60", "\n" * 20 + "6"],
+    )
+    def test_whitespace_does_not_count_towards_the_minimum(
+        self, quote, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
+        record = EvidenceAssuranceProtocol.register_evidence(quote, "aws.test")
+        assert not EvidenceAssuranceProtocol.verify_exact_quote(
+            record["vault_id"], quote
+        )
+
     def test_minimum_length_quote_still_works(self, tmp_path, monkeypatch):
         monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
         result = EvidenceAssuranceProtocol.register_evidence(
@@ -679,3 +692,76 @@ class TestVaultMetadata:
         assert vault_metadata("") is None
         assert vault_metadata("../etc/passwd") is None
         assert vault_metadata("00000000-0000-0000-0000-000000000000") is None
+
+
+# ── Failed reads ─────────────────────────────────────────────────────────────
+
+
+class TestFailedLines:
+    PAYLOAD = (
+        "first line of evidence\nError: AccessDenied on the read\nlast line of evidence"
+    )
+
+    def _register(self, monkeypatch, tmp_path, failed_lines):
+        monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
+        return EvidenceAssuranceProtocol.register_evidence(
+            self.PAYLOAD, "aws.test", metadata={"failed_lines": failed_lines}
+        )["vault_id"]
+
+    def test_quote_touching_a_failed_line_is_refused(self, tmp_path, monkeypatch):
+        vid = self._register(monkeypatch, tmp_path, [[2, 2]])
+        verify = EvidenceAssuranceProtocol.verify_exact_quote
+        assert verify(vid, "first line of evidence")
+        assert verify(vid, "last line of evidence")
+        assert not verify(vid, "AccessDenied on the read")
+        assert not verify(vid, "of evidence\nError: AccessDenied")
+        assert not verify(vid, self.PAYLOAD)
+
+    @pytest.mark.parametrize(
+        "malformed",
+        ["x", 5, None, {}, [5], [[None, 1]], [["1", "1"]], [[0, 0]], [[1]], [[3, 2]]]
+        + [[[True, True]], [[True, 2]], [[2.0, 2]]],
+        ids=repr,
+    )
+    def test_malformed_marker_refuses_the_quote(self, malformed, tmp_path, monkeypatch):
+        vid = self._register(monkeypatch, tmp_path, malformed)
+        for line in self.PAYLOAD.split("\n"):
+            assert not EvidenceAssuranceProtocol.verify_exact_quote(vid, line)
+
+    @pytest.mark.parametrize(
+        ("metadata", "accepted"),
+        [
+            (None, True),
+            ({}, True),
+            ("", False),
+            ([], False),
+            (0, False),
+            (False, False),
+        ],
+        ids=repr,
+    )
+    def test_metadata_that_is_not_an_object_refuses_the_quote(
+        self, metadata, accepted, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
+        verify = EvidenceAssuranceProtocol.verify_exact_quote
+        vid = EvidenceAssuranceProtocol.register_evidence(self.PAYLOAD, "aws.test")[
+            "vault_id"
+        ]
+        path = tmp_path / f"{vid}.json"
+        record = json.loads(path.read_text())
+        # Records written before metadata existed have no such key.
+        assert "metadata" not in record
+        assert verify(vid, "first line of evidence")
+        path.write_text(json.dumps(record | {"metadata": metadata}))
+        assert verify(vid, "first line of evidence") is accepted
+
+    def test_marker_is_covered_by_the_digest(self, tmp_path, monkeypatch):
+        vid = self._register(monkeypatch, tmp_path, [[2, 2]])
+        path = tmp_path / f"{vid}.json"
+        record = json.loads(path.read_text())
+        del record["metadata"]["failed_lines"]
+        path.write_text(json.dumps(record))
+        assert not EvidenceAssuranceProtocol.verify_exact_quote(
+            vid, "first line of evidence"
+        )
