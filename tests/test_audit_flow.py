@@ -10,8 +10,14 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from flow_builders import (  # type: ignore[import-not-found]
+    make_racm,
+    make_report,
+    make_verified_papers,
+)
+
 from swarm.audit_flow import AuditFlow
-from swarm.schema import FinalReportSchema, QA_PushbackSchema, WorkingPaperSchema
+from swarm.schema import QA_PushbackSchema
 
 
 def _make_qa_output(approved: bool, reason: str = ""):
@@ -22,13 +28,7 @@ def _make_qa_output(approved: bool, reason: str = ""):
 
 
 def _make_report_output():
-    report = MagicMock(spec=FinalReportSchema)
-    report.model_dump.return_value = {
-        "executive_summary": "All controls passed.",
-        "detailed_report": "Detailed findings.",
-        "compliance_tone_approved": True,
-    }
-    return report
+    return make_report()
 
 
 def _make_crew_result(report_output, qa_output):
@@ -55,7 +55,8 @@ class TestGenerateReportingPhase3Retry:
     def _flow_with_fieldwork_done(self):
         flow = AuditFlow(initial_status="WAITING_HUMAN_GATE_2")
         flow.state.business_context = "Fintech S3 audit"
-        flow.state.working_papers = {"theme": "S3", "findings": []}
+        flow.state.racm_plan = make_racm()
+        flow.state.working_papers = make_verified_papers()
         return flow
 
     def test_approved_on_first_attempt_sets_completed(self, tmp_path, monkeypatch):
@@ -170,7 +171,7 @@ class TestApprovalTrail:
     def test_gate1_approval_stamped_with_human_id(self, tmp_path, monkeypatch):
         monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
         flow = AuditFlow(initial_status="WAITING_HUMAN_GATE_1")
-        flow.state.racm_plan = {"theme": "S3", "risks": []}
+        flow.state.racm_plan = make_racm()
 
         # begin_phase_2 stamps the trail before the crew runs
         flow.begin_phase_2("jane.doe@company.com")
@@ -183,7 +184,7 @@ class TestApprovalTrail:
         t_collection.name = "evidence_collection_task"
         t_evaluation = MagicMock()
         t_evaluation.name = "execution_evaluation_task"
-        t_evaluation.pydantic = WorkingPaperSchema(theme="S3", findings=[])
+        t_evaluation.pydantic = make_verified_papers()
         t_qa = MagicMock()
         t_qa.name = "eval_qa_gate_task"
         t_qa.pydantic = qa_ok
@@ -207,7 +208,8 @@ class TestApprovalTrail:
         monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
         flow = AuditFlow(initial_status="WAITING_HUMAN_GATE_2")
         flow.state.business_context = "ctx"
-        flow.state.working_papers = {"theme": "S3", "findings": []}
+        flow.state.racm_plan = make_racm()
+        flow.state.working_papers = make_verified_papers()
 
         # begin_phase_3 stamps the trail before the crew runs
         flow.begin_phase_3("cfo@company.com")

@@ -643,7 +643,7 @@ class DeficiencyEvaluationSetSchema(BaseModel):
         default_factory=list,
         description=(
             "One entry per deficiency or aggregated group. Every finding with "
-            "preliminary_deficiency=true must appear in exactly one entry."
+            "result Exception must appear in exactly one entry."
         ),
     )
 

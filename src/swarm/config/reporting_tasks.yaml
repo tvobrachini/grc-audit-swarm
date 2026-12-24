@@ -9,8 +9,8 @@ deficiency_evaluation_task:
     {working_papers_string}
 
     Evaluate the deficiencies at engagement level. {deficiency_scale_guidance}
-    For the findings with preliminary_deficiency=true: group findings that affect the same risk, assertion or system into one evaluation (aggregation); consider compensating controls from the RACM and credit one only if the working papers show it was tested without exception; rate likelihood and magnitude; propose a classification and explain it in the rationale. Findings concluded 'Not tested' are scope limitations, not deficiencies. Use only the scope, RACM and working papers above; do not invent findings, controls or evidence. This is a DRAFT proposal for the auditor's judgement at Gate 3.
-  expected_output: "A DeficiencyEvaluationSetSchema object: deficiency_scale and one evaluation per deficiency or aggregated group (an empty list if no finding has preliminary_deficiency=true)."
+    Every finding with result 'Exception' must be covered by an evaluation, even one you conclude is 'Not a deficiency'. Give each evaluation its own deficiency_id. Group findings that affect the same risk, assertion or system into one evaluation (aggregation); consider compensating controls from the RACM and credit one only if the working papers show it was tested without exception; rate likelihood and magnitude; propose a classification and explain it in the rationale. Findings concluded 'Not tested' are scope limitations, not deficiencies. Use only the scope, RACM and working papers above; do not invent findings, controls or evidence. This is a DRAFT proposal for the auditor's judgement at Gate 3.{tone_qa_feedback}
+  expected_output: "A DeficiencyEvaluationSetSchema object: deficiency_scale and one evaluation per deficiency or aggregated group (an empty list if no finding has result 'Exception')."
 
 drafting_task:
   description: |-

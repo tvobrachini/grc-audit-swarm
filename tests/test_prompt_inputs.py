@@ -381,6 +381,8 @@ class TestReportingContextWiring:
         evaluation = tasks["deficiency_evaluation_task"]
         assert evaluation.kwargs["output_pydantic"] is DeficiencyEvaluationSetSchema
         assert list(tasks)[0] == "deficiency_evaluation_task"
+        # An uncovered Exception is this task's to fix, so it gets the reason.
+        assert "{tone_qa_feedback}" in evaluation.kwargs["description"]
 
     def test_downstream_tasks_see_the_evaluation(self):
         tasks = _build_crew("reporting_crew", "ReportingCrew")

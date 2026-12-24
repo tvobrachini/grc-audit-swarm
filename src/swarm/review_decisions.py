@@ -69,6 +69,7 @@ __all__ = [
     "build_decision",
     "decision_states",
     "effective_view",
+    "with_missing_findings",
 ]
 
 ENGAGEMENT_SUBJECT_ID = "engagement"
@@ -123,6 +124,62 @@ class DecisionConflictError(ReviewBlockedError):
 
 # ── Context: the artifacts decisions refer to ───────────────────────────────
 
+# Least to most adverse, for choosing between records that share an ID.
+_RESULT_ORDER = ["No exception", "Not tested", "Exception"]
+_CONCLUSION_ORDER = ["Effective", "Not tested", "Exceptions noted", "Ineffective"]
+_CLASSIFICATION_ORDER = [
+    DeficiencyClassification.NOT_A_DEFICIENCY,
+    DeficiencyClassification.LOW,
+    DeficiencyClassification.CONTROL_DEFICIENCY,
+    DeficiencyClassification.MEDIUM,
+    DeficiencyClassification.SIGNIFICANT_DEFICIENCY,
+    DeficiencyClassification.HIGH,
+    DeficiencyClassification.MATERIAL_WEAKNESS,
+]
+
+
+def _adversity(f: AuditFindingSchema) -> tuple[int, int, int]:
+    return (
+        _RESULT_ORDER.index(str(f.result)),
+        _CONCLUSION_ORDER.index(str(f.toe_conclusion)),
+        _CONCLUSION_ORDER.index(str(f.tod_conclusion)),
+    )
+
+
+def with_missing_findings(
+    papers: WorkingPaperSchema, racm: RiskControlMatrixSchema | None
+) -> WorkingPaperSchema:
+    """``papers`` plus a "Not tested" finding for each RACM control without one.
+
+    For the effective view, the reporting crew's input and the exports, so a
+    missing working paper shows up as a gap. The stored draft never changes.
+    """
+    present = {f.control_id for f in papers.findings}
+    missing = dict.fromkeys(
+        c.control_id
+        for r in (racm.risks if racm else [])
+        for c in r.controls
+        if c.control_id not in present
+    )
+    if not missing:
+        return papers
+    return papers.model_copy(
+        update={
+            "findings": papers.findings
+            + [
+                AuditFindingSchema(
+                    control_id=cid,
+                    tod_conclusion=DesignConclusion.NOT_TESTED,
+                    toe_conclusion=OperatingConclusion.NOT_TESTED,
+                    test_conclusion=(
+                        "No working paper was prepared for this RACM control."
+                    ),
+                )
+                for cid in missing
+            ]
+        }
+    )
+
 
 @dataclass(frozen=True)
 class DecisionContext:
@@ -140,23 +197,41 @@ class DecisionContext:
             for a in [self.artifact(name)]
         }
 
+    def findings(self) -> list[AuditFindingSchema]:
+        """One finding per control ID: the most adverse of a duplicated ID, and
+        a "Not tested" one for a RACM control without a working paper."""
+        out: dict[str, AuditFindingSchema] = {}
+        if self.papers is not None:
+            for f in with_missing_findings(self.papers, self.racm).findings:
+                kept = out.get(f.control_id)
+                if kept is None or _adversity(f) > _adversity(kept):
+                    out[f.control_id] = f
+        return list(out.values())
+
     def finding(self, control_id: str) -> AuditFindingSchema | None:
-        for f in self.papers.findings if self.papers else []:
-            if f.control_id == control_id:
-                return f
-        return None
+        return next((f for f in self.findings() if f.control_id == control_id), None)
+
+    def deficiencies(self) -> list[DeficiencyEvaluationSchema]:
+        """One evaluation per deficiency ID: the most severe of a duplicated ID."""
+        rank = _CLASSIFICATION_ORDER.index
+        out: dict[str, DeficiencyEvaluationSchema] = {}
+        for e in self.report.deficiency_evaluations if self.report else []:
+            kept = out.get(e.deficiency_id)
+            if kept is None or rank(e.classification) > rank(kept.classification):
+                out[e.deficiency_id] = e
+        return list(out.values())
 
     def deficiency(self, deficiency_id: str) -> DeficiencyEvaluationSchema | None:
-        for e in self.report.deficiency_evaluations if self.report else []:
-            if e.deficiency_id == deficiency_id:
-                return e
-        return None
+        return next(
+            (e for e in self.deficiencies() if e.deficiency_id == deficiency_id), None
+        )
 
     def key_controls(self) -> dict[str, bool | None]:
         out: dict[str, bool | None] = {}
         for risk in self.racm.risks if self.racm else []:
             for c in risk.controls:
-                out.setdefault(c.control_id, c.key_control)
+                # A duplicated ID is a key control if any copy is.
+                out[c.control_id] = out.get(c.control_id) or c.key_control
         return out
 
 
@@ -588,6 +663,8 @@ class FindingConclusions(BaseModel):
 class FindingView(BaseModel):
     control_id: str
     key_control: bool | None = None
+    # False: a RACM control the working papers leave out (shown as Not tested).
+    has_working_paper: bool = True
     draft: FindingConclusions
     effective: FindingConclusions
     # signed_off | challenged | not_reviewed
@@ -665,12 +742,9 @@ def _finding_views(
     ctx: DecisionContext, active: dict[tuple[str, str, str], ReviewDecision]
 ) -> list[FindingView]:
     keys = ctx.key_controls()
+    with_paper = {f.control_id for f in ctx.papers.findings} if ctx.papers else set()
     views: list[FindingView] = []
-    seen: set[str] = set()
-    for f in ctx.papers.findings if ctx.papers else []:
-        if f.control_id in seen:  # duplicate control IDs share one subject
-            continue
-        seen.add(f.control_id)
+    for f in ctx.findings():
         fid = DecisionSubjectType.FINDING.value
         review = active.get((_FINDING_REVIEW, fid, f.control_id))
         scope = active.get((DecisionType.SCOPE_LIMITATION.value, fid, f.control_id))
@@ -699,6 +773,7 @@ def _finding_views(
             FindingView(
                 control_id=f.control_id,
                 key_control=keys.get(f.control_id),
+                has_working_paper=f.control_id in with_paper,
                 draft=draft,
                 effective=effective,
                 review_status=status,
@@ -717,12 +792,8 @@ def _deficiency_views(
     ctx: DecisionContext, active: dict[tuple[str, str, str], ReviewDecision]
 ) -> list[DeficiencyView]:
     views: list[DeficiencyView] = []
-    seen: set[str] = set()
     did = DecisionSubjectType.DEFICIENCY.value
-    for e in ctx.report.deficiency_evaluations if ctx.report else []:
-        if e.deficiency_id in seen:
-            continue
-        seen.add(e.deficiency_id)
+    for e in ctx.deficiencies():
         classify = active.get((DecisionType.CLASSIFY.value, did, e.deficiency_id))
         draft = Classification(**_draft_classification(e))
         effective = Classification(**classify.values) if classify else draft
@@ -774,6 +845,8 @@ def _missing(
                     reasons.append("result is Exception")
                 if f.key_control:
                     reasons.append("key control")
+                if not f.has_working_paper:
+                    reasons.append("no working paper")
                 gate2.append(
                     MissingDecision(
                         gate=2,
@@ -805,7 +878,9 @@ def _missing(
                     )
         for f in findings:
             if (
-                policy.finding_needs_scope_limitation(f.effective.result, f.key_control)
+                policy.finding_needs_scope_limitation(
+                    f.effective.result, f.key_control, f.has_working_paper
+                )
                 and f.scope_limitation is None
             ):
                 gate3.append(
@@ -815,8 +890,12 @@ def _missing(
                         subject_id=f.control_id,
                         required=["scope_limitation"],
                         reason=(
-                            "Key control not tested: record how it is reported "
-                            "as a scope limitation."
+                            (
+                                "Key control not tested"
+                                if f.has_working_paper
+                                else "RACM control without a working paper"
+                            )
+                            + ": record how it is reported as a scope limitation."
                         ),
                     )
                 )

@@ -76,7 +76,7 @@ The emulator overlay points the API container at `AWS_ENDPOINT_URL=http://moto:5
 
 Three phase pipelines run in sequence over a direct `httpx` structured LLM gateway (`src/swarm/llm_gateway.py`, no `crewai` or `litellm`). **Planning** drafts a Risk and Control Matrix (RACM), **Fieldwork** tests those controls against read-only AWS evidence and writes working papers, and **Reporting** writes the draft report and deficiency evaluation.
 
-Each phase runs deterministic Python audit-methodology linters (`D1`–`D4` and `D6`–`D14` in `src/swarm/linters.py`; rule `D5`, the Gate 2 to Phase 3 handoff, is enforced in `src/swarm/audit_flow.py`), distortion-trap and anti-slop checks, and a fail-closed QA reviewer (optionally on a disjoint model family via `QA_LLM_MODEL` and `ENFORCE_DISJOINT_QA_FAMILY`) with one automatic retry carrying its rejection reason.
+Each phase runs deterministic Python audit-methodology linters (`D1`–`D4` and `D6`–`D14` in `src/swarm/linters.py`; rule `D5`, the Gate 2 to Phase 3 handoff, is enforced in `src/swarm/audit_flow.py`), distortion-trap and anti-slop checks, and a fail-closed QA reviewer (optionally on a disjoint model family via `QA_LLM_MODEL` and `ENFORCE_DISJOINT_QA_FAMILY`) with one automatic retry carrying its rejection reason. Missing, duplicated or unmatched controls and deficiencies always block a gate; the remaining linter rules advise unless `AUDIT_STRICT_LINTER=1`.
 
 Optional library primitives for System-1 `Jev`/`Kev` logprob scoring (`src/swarm/decision_engine.py`), deterministic HMAC-SHA256 audit sampling (`src/swarm/sampling.py`), and Panel-of-LLM (`PoLL`) jury aggregation (`src/swarm/model_routing.py`) are also included for custom or research workflows and do not run unconditionally on every default phase.
 

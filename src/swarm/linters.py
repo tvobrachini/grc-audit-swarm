@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import datetime
 import re
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -138,6 +139,8 @@ class LintViolation:
     subject_id: str
     message: str
     severity: str = "error"  # "error" | "warning"
+    # Completeness checks only: a supervisor's QA override may accept it.
+    overridable: bool = False
 
 
 @dataclass
@@ -145,6 +148,8 @@ class LintReport:
     """Aggregated result of deterministic linting across an artifact."""
 
     violations: list[LintViolation] = field(default_factory=list)
+    # False when the linter crashed or had nothing to check: not a pass.
+    ran: bool = True
 
     @property
     def passed(self) -> bool:
@@ -169,7 +174,126 @@ class LintReport:
         return "Deterministic Audit Linter Violations:\n" + "\n".join(lines)
 
 
-# ── Phase 1: RACM Linter (Rules D6, D7, D10, D13, D14) ───────────────────────
+# ── Completeness and consistency: the parts of D1, D4 and D6 that always block ──
+#
+# Exact ID comparisons between the artifacts, with no threshold or wording
+# involved, so a hit is a missing or contradictory record and never a matter of
+# judgement. AuditFlow enforces them whatever AUDIT_STRICT_LINTER says; every
+# other rule stays advisory unless strict mode is on.
+
+
+def _duplicates(ids: Iterable[str]) -> list[str]:
+    return [i for i, n in Counter(ids).items() if n > 1]
+
+
+def _racm_control_ids(racm: RiskControlMatrixSchema) -> list[str]:
+    return [c.control_id for r in racm.risks for c in r.controls]
+
+
+def racm_completeness(racm: RiskControlMatrixSchema) -> list[LintViolation]:
+    """The RACM has controls, each under its own ID (D1, D6)."""
+    ids = _racm_control_ids(racm)
+    if not ids:
+        return [LintViolation("D6", "RACM", "RACM must contain at least one control.")]
+    return [
+        LintViolation(
+            "D1",
+            cid,
+            f"Duplicate control_id '{cid}' in RACM; every control ID must be unique.",
+        )
+        for cid in _duplicates(ids)
+    ]
+
+
+def papers_completeness(
+    papers: WorkingPaperSchema, racm: RiskControlMatrixSchema
+) -> list[LintViolation]:
+    """Exactly one finding per RACM control and none for any other (D1).
+
+    Only a missing finding is ``overridable``: a reviewer can report the
+    control as a scope limitation, while no decision can settle which of two
+    findings stands or bring a control into the approved RACM.
+    """
+    racm_ids = list(dict.fromkeys(_racm_control_ids(racm)))
+    paper_ids = [f.control_id for f in papers.findings]
+    return (
+        [
+            LintViolation(
+                "D1",
+                cid,
+                f"Working papers are missing a finding for RACM control '{cid}'.",
+                overridable=True,
+            )
+            for cid in racm_ids
+            if cid not in paper_ids
+        ]
+        + [
+            LintViolation(
+                "D1",
+                cid,
+                f"Working papers contain a finding for control '{cid}', which is not "
+                "in the RACM.",
+            )
+            for cid in dict.fromkeys(paper_ids)
+            if cid not in racm_ids
+        ]
+        + [
+            LintViolation(
+                "D1",
+                cid,
+                f"Working papers contain more than one finding for control '{cid}'.",
+            )
+            for cid in _duplicates(paper_ids)
+        ]
+    )
+
+
+def deficiency_completeness(
+    evaluations: Sequence[DeficiencyEvaluationSchema], papers: WorkingPaperSchema
+) -> list[LintViolation]:
+    """Every Exception is covered by a deficiency, every deficiency has its own
+    ID and refers to findings that exist (D4)."""
+    finding_ids = {f.control_id for f in papers.findings}
+    covered = {rf for ev in evaluations for rf in ev.related_findings}
+    exceptions = dict.fromkeys(
+        f.control_id
+        for f in papers.findings
+        if f.result == FindingResult.EXCEPTION or f.preliminary_deficiency
+    )
+    return (
+        [
+            LintViolation(
+                "D4",
+                did,
+                f"Duplicate deficiency_id '{did}'; every deficiency ID must be unique.",
+            )
+            for did in _duplicates(ev.deficiency_id for ev in evaluations)
+        ]
+        + [
+            LintViolation(
+                "D4",
+                ev.deficiency_id,
+                f"Deficiency {ev.deficiency_id} references unknown finding control_id "
+                f"'{rf}'.",
+            )
+            for ev in evaluations
+            for rf in ev.related_findings
+            if rf not in finding_ids
+        ]
+        + [
+            LintViolation(
+                "D4",
+                cid,
+                f"The Exception for control '{cid}' is not covered by any deficiency "
+                "evaluation.",
+            )
+            for cid in exceptions
+            if cid not in covered
+        ]
+    )
+
+
+# ── Phase 1: RACM Linter (Rules D1, D6, D7, D10, D13, D14) ───────────────────
 
 
 def lint_racm(
@@ -178,14 +302,7 @@ def lint_racm(
     strict_attributes: bool = True,
 ) -> LintReport:
     """Deterministically validate a Phase 1 RACM against IIA/PCAOB/AICPA rules."""
-    report = LintReport()
-    seen_control_ids: set[str] = set()
-
-    if not racm.risks:
-        report.violations.append(
-            LintViolation("D6", "RACM", "RACM must contain at least one risk.")
-        )
-        return report
+    report = LintReport(violations=racm_completeness(racm))
 
     for risk in racm.risks:
         # D13: Anti-auditing-standard linter on regulatory_mapping
@@ -215,16 +332,6 @@ def lint_racm(
 
         for ctrl in risk.controls:
             cid = ctrl.control_id
-            if cid in seen_control_ids:
-                report.violations.append(
-                    LintViolation(
-                        "D1",
-                        cid,
-                        f"Duplicate control_id '{cid}' in RACM; every control ID must be unique.",
-                    )
-                )
-            seen_control_ids.add(cid)
-
             tp = ctrl.testing_procedures
             if not tp.test_of_design:
                 report.violations.append(
@@ -555,26 +662,7 @@ def lint_working_papers(
                 controls_by_id[ctrl.control_id] = ctrl
 
         # D1: 1-to-1 RACM <-> WorkingPaper control coverage
-        racm_ids = list(controls_by_id.keys())
-        paper_ids = [f.control_id for f in papers.findings]
-        missing = [cid for cid in racm_ids if cid not in paper_ids]
-        extra = [cid for cid in paper_ids if cid not in controls_by_id]
-        if missing:
-            report.violations.append(
-                LintViolation(
-                    "D1",
-                    ",".join(missing),
-                    f"Working papers are missing findings for RACM control(s): {', '.join(missing)}.",
-                )
-            )
-        if extra:
-            report.violations.append(
-                LintViolation(
-                    "D1",
-                    ",".join(extra),
-                    f"Working papers contain findings for control ID(s) not in the RACM: {', '.join(extra)}.",
-                )
-            )
+        report.violations.extend(papers_completeness(papers, racm))
 
     # Identify Change Management ITGC controls in the engagement for D8
     change_mgmt_Ids = [
@@ -768,20 +856,12 @@ def lint_deficiency_evaluations(
         for r in racm.risks:
             risk_ids.add(r.risk_id)
 
-    # D4: Every preliminary_deficiency=True finding must appear in at least one evaluation
-    covered_findings: set[str] = set()
+    # D4: Exception coverage, unique deficiency IDs, known finding references
+    if papers is not None:
+        report.violations.extend(deficiency_completeness(evaluations, papers))
+
     for ev in evaluations:
         did = ev.deficiency_id
-        for rf in ev.related_findings:
-            covered_findings.add(rf)
-            if papers is not None and rf not in findings_by_id:
-                report.violations.append(
-                    LintViolation(
-                        "D4",
-                        did,
-                        f"Deficiency {did} references unknown finding control_id '{rf}'.",
-                    )
-                )
         for rr in ev.related_risks:
             if racm is not None and rr not in risk_ids:
                 report.violations.append(
@@ -851,19 +931,6 @@ def lint_deficiency_evaluations(
                     )
 
         _check_slop_text(ev.rationale, did, report)
-
-    if papers is not None:
-        prelim_ids = [f.control_id for f in papers.findings if f.preliminary_deficiency]
-        uncovered = [cid for cid in prelim_ids if cid not in covered_findings]
-        if uncovered:
-            report.violations.append(
-                LintViolation(
-                    "D4",
-                    ",".join(uncovered),
-                    "Preliminary deficiency finding(s) missing from deficiency_evaluations: "
-                    + ", ".join(uncovered),
-                )
-            )
 
     return report
 

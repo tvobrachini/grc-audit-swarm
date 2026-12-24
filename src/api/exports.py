@@ -34,7 +34,12 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font
 
 from swarm import review_policy
-from swarm.review_decisions import DecisionRef, EffectiveView, FindingView
+from swarm.review_decisions import (
+    DecisionRef,
+    EffectiveView,
+    FindingView,
+    with_missing_findings,
+)
 from swarm.schema import (
     FinalReportSchema,
     ReviewDecision,
@@ -315,6 +320,7 @@ def working_papers_xlsx(
 ) -> bytes:
     from swarm.evidence import EvidenceAssuranceProtocol
 
+    papers = with_missing_findings(papers, racm)
     wb = Workbook()
     wb.remove(wb.active)  # type: ignore[arg-type]
     sources = identity_sources(view)
@@ -609,6 +615,8 @@ def _finding_review_section(view: EffectiveView) -> list[str]:
         if f.differs_from_draft and review_policy.SHOW_AI_DRAFT_WHEN_DIFFERENT:
             result += f" (AI draft: {f.draft.result}; ToD {f.draft.tod_conclusion}, "
             result += f"ToE {f.draft.toe_conclusion})"
+        if not f.has_working_paper:
+            result += " (no working paper)"
         cells = [
             f.control_id,
             result,
