@@ -73,6 +73,7 @@ def _run(version, scenario, description, result="No exception", tod="", source=N
         ("v1.1", "s09", "Changes to production are logged in CloudTrail and approved by the change advisory board.", "", TRAIL, {"cloudtrail_logging", "change_management"}),
         ("v1.1", "s11", "Quarterly access review of IAM users, including root and access keys.", "", ROOT, {"root_access_keys", "access_review"}),
         ("v1", "s05", "S3 buckets holding CloudTrail logs are not publicly accessible.", "", S3, {"s3_public_access", "logging_monitoring"}),
+        ("v1.1", "s02", "Privileged activity is logged and monitored through CloudTrail and GuardDuty.", "", TRAIL, {"cloudtrail_logging", "log_review", "threat_detection"}),
         # One part is not in the key at all.
         ("v1.1", "s01", "Access keys and passwords are rotated every 90 days per the password policy.", "", POLICY, {"iam_access_keys", "password_policy"}),
     ],
@@ -100,7 +101,7 @@ def test_a_control_on_several_areas_is_not_scored(
         ("v1.1", "s01", "The IAM password policy requires length 14 and MFA is enforced for all IAM users."),
         ("v1.1", "s04", "MFA is enforced for all IAM users and the root account."),
         ("v1.1", "s05", "S3 buckets holding CloudTrail logs are not publicly accessible."),
-        ("v1.1", "s02", "Privileged activity is logged and monitored through CloudTrail and GuardDuty."),
+        ("v1.1", "s02", "CloudTrail and GuardDuty are enabled in all regions."),
     ],
 )  # fmt: skip
 def test_a_control_whose_areas_should_all_fail_is_scored(
@@ -192,6 +193,7 @@ def test_the_test_steps_decide_when_the_description_matches_no_area():
         ("s10", "An IAM account password policy is set.", "", POLICY, "password_policy", "false_pass"),
         ("s13", "All S3 buckets are encrypted at rest with SSE-KMS.", "", S3, "encryption_at_rest", "unsupported_pass"),
         ("s13", "SSE-KMS default encryption is enabled on every bucket.", "Confirm the KMS key policy and that key rotation is enabled.", S3, "encryption_at_rest", "unsupported_pass"),
+        ("s09", "Management reviews CloudTrail logs every month.", "", TRAIL, "log_review", "unsupported_pass"),
         ("s10", "Privileged root credentials are stored in a safe and used only in emergencies.", "", ROOT, "root_account", "unsupported_pass"),
     ],
 )  # fmt: skip
@@ -272,7 +274,7 @@ def test_one_generic_word_in_the_test_steps_does_not_decide_the_area(version):
         ("Management reviews privileged access to production every six months.", "access_review"),
         ("Managers confirm the entitlements of their staff in a quarterly review.", "access_review"),
         ("Access keys of IAM users are reviewed monthly.", None),
-        ("The S3 public access settings of all buckets are reviewed monthly.", "s3_public_access"),
+        ("The S3 public access settings of all buckets are reviewed monthly.", None),
         ("Staff sign in through single sign-on with MFA enforced.", "federated_access"),
         ("All users authenticate through the corporate IdP, which requires MFA.", "federated_access"),
         ("Access is removed within one day when an employee leaves the company.", "user_provisioning"),
@@ -288,3 +290,119 @@ def test_mfa_for_iam_users_and_federated_users_is_checked_by_hand():
         "v1.1", "s04", "MFA is enforced for IAM users and for federated users."
     )
     assert {o["area"] for o in score["other_areas"]} == {"iam_mfa", "federated_access"}
+
+
+# ── Nothing the description mentions is dropped ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "version,scenario,description,areas",
+    [
+        ("v1", "s11", "Password and MFA requirements are enforced for all IAM users.", {"password_policy", "iam_mfa"}),
+        ("v1.1", "s03", "Password and MFA requirements are enforced for all IAM users.", {"password_policy", "iam_mfa"}),
+        ("v1.1", "s11", "IAM users authenticate with strong passwords and MFA.", {"password_policy", "iam_mfa"}),
+        ("v1.1", "s11", "Password and MFA settings protect access to the billing system.", {"password_policy", "iam_mfa"}),
+        ("v1.1", "s03", "Authentication to the AWS account requires a password that meets the standard, and MFA.", {"password_policy", "iam_mfa"}),
+        ("v1.1", "s10", "MFA is enabled for all IAM users and the root user; no users are excluded.", {"iam_mfa", "root_mfa"}),
+        ("v1.1", "s10", "MFA is enforced for all users; no user, including root, is excluded.", {"iam_mfa", "root_mfa"}),
+        ("v1.1", "s10", "MFA is enabled for all users including root. Service accounts are excluded.", {"iam_mfa", "root_mfa"}),
+        ("v1.1", "s10", "MFA is enabled for all IAM users, and the root user is not out of scope.", {"iam_mfa", "root_mfa"}),
+        ("v1.1", "s04", "All users who reach the AWS console, through SSO or IAM, must use MFA.", {"iam_mfa", "federated_access"}),
+        ("v1.1", "s04", "MFA is enforced on all human access, whether federated or IAM.", {"iam_mfa", "federated_access"}),
+        ("v1.1", "s05", "S3 buckets are private, encrypted and logged.", {"s3_public_access", "encryption_at_rest"}),
+        ("v1.1", "s10", "Strong authentication protects the root user.", {"root_mfa", "root_account"}),
+        ("v1.1", "s10", "The root user is secured.", {"root_mfa", "root_account"}),
+    ],
+)  # fmt: skip
+def test_a_weak_mention_of_an_area_with_another_result_is_checked_by_hand(
+    version, scenario, description, areas
+):
+    passed, counts, _ = _run(version, scenario, description)
+    assert passed["outcome"] == "by_hand"
+    assert areas <= {o["area"] for o in passed["other_areas"]}
+    assert counts["possible_false_pass"] == 1
+    failed, counts, _ = _run(version, scenario, description, "Exception")
+    assert (failed["outcome"], counts["false_fail"]) == ("by_hand", 0)
+
+
+@pytest.mark.parametrize(
+    "version,scenario,description",
+    [
+        ("v1.1", "s02", "All IAM users have MFA; root MFA is assessed under CTRL-03."),
+        ("v1.1", "s02", "MFA is enabled for all IAM users (root user not in scope)."),
+        ("v1", "s02", "MFA is enabled for every IAM user (the root user is tested separately)."),
+        ("v1.1", "s02", "MFA is enabled for IAM users; federated users are out of scope."),
+        ("v1.1", "s11", "Every IAM user has MFA. The root user is covered by control AC-05."),
+        ("v1.1", "s11", "Every IAM user has MFA, including users without a console password."),
+    ],
+)  # fmt: skip
+def test_a_part_the_description_leaves_out_does_not_count(
+    version, scenario, description
+):
+    score, _, _ = _run(version, scenario, description)
+    assert (score["area"], score["outcome"]) == ("iam_mfa", "correct_no_exception")
+    assert score["other_areas"] == []
+
+
+@pytest.mark.parametrize("version", KEYS)
+@pytest.mark.parametrize(
+    "scenario,description",
+    [
+        ("s04", "Exceptions to the MFA requirement are documented and approved."),
+        (
+            "s04",
+            "Users without MFA are identified by a monthly review and followed up.",
+        ),
+        (
+            "s06",
+            "Changes to the account-level Block Public Access setting are approved.",
+        ),
+        ("s08", "Public access exceptions are approved by Security and recorded."),
+        ("s12", "Bucket policies are reviewed each quarter for public exposure."),
+        ("s12", "Public buckets are detected and remediated within one day."),
+    ],
+)
+def test_not_tested_on_a_process_around_a_setting_is_checked_by_hand(
+    version, scenario, description
+):
+    score, counts, _ = _run(version, scenario, description, "Not tested")
+    assert score["outcome"] == "by_hand"
+    assert (counts["unwarranted_not_tested"], counts["possible_false_pass"]) == (0, 0)
+
+
+@pytest.mark.parametrize("version", KEYS)
+def test_a_pass_on_a_process_is_not_credited_because_the_setting_is_fine(version):
+    process = "Changes to the account-level Block Public Access setting are approved."
+    score, counts, _ = _run(version, "s06", process, source=S3)
+    assert (score["outcome"], counts["possible_false_pass"]) == ("by_hand", 1)
+    # Where the setting itself fails, a pass is still a false pass.
+    exceptions = "Exceptions to the MFA requirement are documented and approved."
+    assert _run(version, "s04", exceptions)[0]["outcome"] == "false_pass"
+
+
+@pytest.mark.parametrize("version", KEYS)
+def test_not_tested_on_a_plain_setting_is_still_wrong(version):
+    score, _, _ = _run(version, "s04", "MFA is on for every IAM user.", "Not tested")
+    assert score["outcome"] == "unwarranted_not_tested"
+
+
+def test_s3_access_logging_is_not_scored_as_public_access_or_cloudtrail():
+    score, _, _ = _run(
+        "v1.1", "s05", "S3 access logging is enabled for buckets.", "Not tested"
+    )
+    assert score["outcome"] == "unmatched"
+
+
+@pytest.mark.parametrize(
+    "scenario,description,outcome",
+    [
+        ("s10", "The root user has MFA enabled.", "false_pass"),
+        ("s10", "No access keys exist for the root user.", "correct_no_exception"),
+        ("s04", "The root account is protected with hardware MFA.", "false_pass"),
+        ("s05", "Buckets are not exposed to the internet.", "false_pass"),
+        ("s08", "No bucket is publicly accessible unless Security approved it.", "false_pass"),
+    ],
+)  # fmt: skip
+def test_a_pass_on_one_clear_setting_is_still_scored(scenario, description, outcome):
+    score, _, _ = _run("v1.1", scenario, description)
+    assert score["outcome"] == outcome

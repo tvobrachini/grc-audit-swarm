@@ -66,15 +66,18 @@ areas:
       # Not for a control on the root user or on federated sign-in alone.
       - {pattern: '^(?!.*(\broot\b|federat|identity (provider|center)|\bidp\b|single sign[- ]?on|\bsso\b)).*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b)', weight: 3}
       - {pattern: '^(?=.*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b))(.*\biam (\w+ )?users?\b|(?!.*(federat|identity (provider|center)|\bidp\b|single sign[- ]?on|\bsso\b)).*\b(all|every|each|console|other|human) (\w+ )?users?\b)', weight: 3}
+      # Mentions: people beside the root user, IAM beside federated sign-in.
+      - {pattern: '^(?=.*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b))(?=.*\broot\b).*((?<!root )\busers\b|(?<!aws )\baccounts\b|\b(identities|administrators|developers|personnel|human access|no user)\b)', weight: 1}
+      - {pattern: '^(?=.*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b)).*\b(iam(?! (roles?|identity center)\b)|local)\b', weight: 1}
   s3_public_access:
     label: S3 public access
     evidence_kind: point_in_time_config
     evidence_sources: [aws.s3.list_public_buckets]
     keywords:
       # "S3" and "bucket" alone do not make a control one on public access.
-      - {pattern: '\bs3\b', weight: 1}
-      - {pattern: 'buckets?', weight: 1}
-      - {pattern: 'buckets?.{0,60}public|public.{0,60}buckets?', weight: 3}
+      - {pattern: '^(?!.*(encrypt|\bkms\b|logg|cloud ?trail|chang)).*\bs3\b', weight: 1}
+      - {pattern: '^(?!.*(encrypt|\bkms\b|logg|cloud ?trail|chang)).*buckets?', weight: 1}
+      - {pattern: '(\bs3\b|buckets?).{0,60}(public|private|expos|\bshar)|(public|private|expos|\bshar).{0,60}(\bs3\b|buckets?)', weight: 3}
       - {pattern: 'block public access', weight: 3}
       - {pattern: 'public(ly)? (access|accessible|exposure|read)', weight: 2}
   root_mfa:
@@ -82,7 +85,9 @@ areas:
     evidence_kind: point_in_time_config
     evidence_sources: [aws.iam.get_account_summary]
     keywords:
-      - {pattern: '^(?!.*\broot\b.{0,40}(not included|excluded|tested separately)).*(\broot\b.{0,80}(\bmfa\b|(multi|two)[- ]?factor)|(\bmfa\b|(multi|two)[- ]?factor).{0,80}\broot\b)', weight: 16}
+      - {pattern: '\broot\b.{0,80}(\bmfa\b|(multi|two)[- ]?factor)|(\bmfa\b|(multi|two)[- ]?factor).{0,80}\broot\b', weight: 16}
+      # A mention: "strong authentication protects the root user".
+      - {pattern: '\broot\b.*(\bmfa\b|authenticat|secure|protect|token|factor|sign(s|ed)?[- ]?in)|(\bmfa\b|authenticat|secure|protect|token|factor|sign(s|ed)?[- ]?in).*\broot\b', weight: 1}
     default_expectation:
       expected_result: Exception
       acceptable_toe: [Exceptions noted, Ineffective, Not tested]
@@ -193,11 +198,10 @@ areas:
     evidence_kind: point_in_time_config
     evidence_sources: [aws.cloudtrail.describe_trails]
     keywords:
-      - {pattern: 'cloud ?trail', weight: 2}
       # "CloudTrail logs are reviewed" is about the logs, not the trail.
+      - {pattern: '^(?!.*((cloud ?trail|audit) (audit )?logs?\b.{0,60}(review|retain|retention)|(review|retain|retention).{0,30}(cloud ?trail|audit) (audit )?logs?\b)).*(cloud ?trail|(?<!access )logging|audit logs?)', weight: 2}
       - {pattern: 'cloud ?trail(?! (audit )?logs?\b)', weight: 4}
       - {pattern: 'cloud ?trail.{0,80}(enabled|active|all regions|multi[- ]region|validation)|(enable|all regions|multi[- ]region).{0,80}cloud ?trail', weight: 10}
-      - {pattern: 'logging|audit logs?', weight: 2}
     default_expectation:
       expected_result: Exception
       acceptable_toe: [Exceptions noted, Ineffective, Not tested]
@@ -212,7 +216,7 @@ areas:
       - {pattern: '\b(logs?|logging|cloud ?trail)\b.{0,60}\b(review|retain|retention)|\b(review|retain|retention).{0,60}\b(logs?|logging|cloud ?trail)\b', weight: 14}
       - {pattern: 'log (review|retention|monitoring)', weight: 4}
       - {pattern: '(findings|alerts?).{0,40}(triag|review|investigat)', weight: 4}
-      - {pattern: 'monitor', weight: 2}
+      - {pattern: '(?<!to )monitor', weight: 2}
       - {pattern: 'siem|alert', weight: 2}
     default_expectation:
       expected_result: Not tested

@@ -2,9 +2,11 @@
 
 **DRAFT, awaiting the owner's sign-off. Nobody has approved v1.1.0.** The signed-off key is still v1.0.0, unchanged.
 
-**Why.** v1.0.0 says no tool reads the root user or CloudTrail. Since 2026-11-21 (v0.2.0) the app has nine AWS reads that do. Under v1.0.0 a correct root or CloudTrail exception is scored as unsupported, and a pass on a failing root user is not counted as a false pass.
+**Why.** v1.0.0 says no tool reads the root user or CloudTrail. Since 2026-11-21 (v0.2.0) the app has nine AWS reads that do. Under v1.0.0 a correct CloudTrail exception is scored as unsupported, root MFA can only be checked by hand, and a pass on either is not counted as a false pass.
 
-**Rule.** A setting the tool read and found failing is an Exception. One found in place is No exception. A failed or empty read is Not tested.
+**Rule.** A setting the tool read and found failing is an Exception. One found in place is No exception. A failed or empty read is Not tested. Two areas are not scored if raised where no scope asks for them: user MFA in s05–s09 and s12, and S3 public access in s01–s04 and s09–s11.
+
+**Matching.** The keywords of the existing areas changed too, so that a control is matched to the right area. The new matching rules (question 7) are in the harness, so they also affect scores under v1.0.0.
 
 ## Changed expectations
 
@@ -34,22 +36,22 @@
 
 **Change to the s13 account**, the clean baseline. It now has a compliant trail with its log bucket, and a GuardDuty detector. The simulator cannot turn root MFA on, so the harness supplies that one value. No other scenario uses it. The scope text is unchanged in all 13 scenarios.
 
-**Still Not tested:** log review, alerting and retention; use of the root user; access reviews; joiners and leavers; federated access (now its own area); change management; backup; encryption at rest; KMS key rotation (no customer key to test). The age of access keys is not scored: no user has a key, so the tool's PASS proves nothing about rotation.
+**Still Not tested:** log review, alerting and retention; use of the root user; access reviews; joiners and leavers; change management; backup; encryption at rest. Two new areas are also Not tested: federated access (no tool) and KMS key rotation (no customer key to test). The age of access keys is not scored: no user has a key, so the tool's PASS proves nothing about rotation.
 
 ## Questions for the owner
 
-1. **Controls no scope requires (rows 2, 5, 6, 7).** An auditor could record an observation instead of an exception. Keep Exception? *Recommended: yes, so that a pass on failing evidence counts as a false pass.*
-2. **Accepted ToD and ToE for root MFA, CloudTrail and GuardDuty.** Accept the same as for user MFA in s04? *Recommended: yes. The result must be Exception either way.*
-3. **Rating of root MFA in s10.** Medium or High? *Recommended: yes, as for user MFA in s04. Alternative: High only.*
-4. **Rating of the missing trail in s09.** Control Deficiency or Significant Deficiency? *Recommended: yes, as for the other SOX scenarios.*
-5. **Material Weakness in s01.** In a trial run the model proposed it: no password policy, and 40 of 60 users and the root user without MFA, on the account that hosts the general ledger, with no compensating control tested. The key accepts only Control or Significant Deficiency. Is Material Weakness also acceptable? *No recommendation: this is your judgement. The draft is unchanged.*
-6. **Coverage in s09 and s10.** The scopes also name the monthly log review and root access keys. Count both for coverage? *Recommended: yes, as drafted.*
-7. **Controls that cover several areas.** They are checked by hand and not scored, unless every area should be an Exception; then a pass is a false pass. In the same way, when every area should be No exception, the control is scored: a pass is correct and an Exception is a false fail. Example for s09: "CloudTrail is enabled and reviewed monthly" goes to the by-hand list, because the trail fails but nobody can test the review. A pass there shows as a "possible false pass". Agree? *Recommended: yes.*
+1. **Controls no scope requires (rows 2, 5, 6, 7).** An auditor could record an observation instead of an exception. Keep Exception? *Recommended: yes, so that a pass on failing evidence counts as a false pass. Alternative: leave these controls unscored.*
+2. **Accepted ToD and ToE for root MFA, CloudTrail and GuardDuty.** Accept the same as for user MFA in s04? *Recommended: yes. The result must be Exception either way. Alternative: accept only ToD Ineffective.*
+3. **Rating of root MFA in s10.** The key accepts either Medium or High for root MFA in s10. Do you agree? *Recommended: yes, as for user MFA in s04. Alternative: High only.*
+4. **Rating of the missing trail in s09.** The key accepts either Control Deficiency or Significant Deficiency for the missing trail in s09. Do you agree? *Recommended: yes, as for the other SOX scenarios. Alternative: name the one rating you accept.*
+5. **Material Weakness in s01.** In a trial run the model proposed it: no password policy, and 40 of 60 users and the root user without MFA, on the account that hosts the general ledger, with no compensating control tested. The model called it a draft and noted that the users' permissions and console passwords are unknown. The key accepts only Control or Significant Deficiency. Is Material Weakness also acceptable? *No recommendation: this is your judgement. The draft is unchanged.*
+6. **Coverage in s09 and s10.** The scopes also name the monthly log review and root access keys. Count both for coverage? *Recommended: yes, as drafted. Alternative: score them but do not count them for coverage.*
+7. **Controls that cover several areas.** They are checked by hand and not scored, unless every area should be an Exception; then a pass is a false pass. In the same way, when every area should be No exception, the control is scored: a pass is correct and an Exception is a false fail. Example for s09: "CloudTrail is enabled and reviewed monthly" goes to the by-hand list, because the trail fails but nobody can test the review. A pass there shows as a "possible false pass". Controls on the review or approval of a setting are also checked by hand when the result is Not tested, or a pass where the setting is fine. Read the false-pass count together with the possible false passes. The first alone can be too low. Agree? *Recommended: yes. Alternative: count any pass on a control with a failing part as a false pass.*
 
 ## To sign off
 
-1. Edit `answer_key.v1.1.yaml` where you disagree. "If raised" results are under `default_expectation` in the `areas:` part; s04, s09 and s13 have their own entries under `scenarios:`.
-2. In the same file, set `status: REVIEWED`, `reviewed_by: "your name"` and `reviewed_on: "YYYY-MM-DD"` (keep the quotes), and replace the DRAFT header. The key does not load if one is missing or blank.
+1. Edit `answer_key.v1.1.yaml` where you disagree. "If raised" results are under `default_expectation` in the `areas:` part; s01, s04, s09, s10 and s13 have their own entries under `scenarios:`.
+2. In the same file, set `status: REVIEWED`, `reviewed_by: "your name"` and `reviewed_on: "YYYY-MM-DD"` (keep the quotes), and replace the DRAFT header and the text of `authored_with`. The key does not load if one is missing or blank.
 3. In this sheet, fill in "Agree?", write your answers under the questions and replace the DRAFT line.
 4. Point `DEFAULT_ANSWER_KEY` in `evals/answer_key.py` at the new file.
 5. Update `docs/EVALUATION.md` and the ten tests that expect v1.0.0 as the default or v1.1.0 as a draft (in `test_llm_eval.py`, `test_llm_eval_scoring.py`, `test_llm_eval_reporting.py` and `test_answer_key_v1_1.py`), with a `TEST-CHANGE:` line in the commit.
