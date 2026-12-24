@@ -238,7 +238,7 @@ function GenerationRunsCard({ runs }: { runs: GenerationRunSummary[] }) {
             <div className="flex flex-wrap items-center gap-1 text-[11px]">
               {r.cross_family_verified ? (
                 <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-green-400">
-                  Cross-Family PoLL
+                  Different model family
                 </span>
               ) : r.demo_mode ? (
                 <span className="rounded bg-violet-900/30 px-1.5 py-0.5 text-violet-400">

@@ -8,9 +8,17 @@ may ever appear in any of this.
 import json
 import os
 import sys
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from flow_builders import (  # type: ignore[import-not-found]
+    APPROVED,
+    PHASES,
+    crew_result,
+    make_flow,
+    make_racm,
+    run_phase,
+)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -18,7 +26,13 @@ from api.models import GenerationRunSummary
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow, prompt_fingerprint
 from swarm.evidence import EvidenceAssuranceProtocol
-from swarm.llm_factory import LLMConfigurationError, describe_crew_llm, describe_qa_llm
+from swarm.llm_factory import (
+    _PROVIDER_ENV_VARS,
+    LLMConfigurationError,
+    describe_crew_llm,
+    describe_qa_llm,
+    get_qa_llm,
+)
 from swarm.provenance import start_generation_run
 from swarm.state.repository import FlowRepository
 from swarm.state.schema import GenerationRun
@@ -492,3 +506,86 @@ class TestEvidenceMetadata:
         assert "sha256" not in migrated
         assert "hmac_sha256" in migrated
         assert migrated["metadata"] == metadata
+
+
+# ── Model families ───────────────────────────────────────────────────────
+
+_BOTH_FLAGS = ("ENFORCE_DISJOINT_QA_FAMILY", "AUDIT_ENFORCE_CROSS_FAMILY")
+
+
+class TestModelFamilies:
+    @pytest.fixture(autouse=True)
+    def _clear_models(self, monkeypatch):
+        for var in (
+            *_PROVIDER_ENV_VARS,
+            *_BOTH_FLAGS,
+            "DEMO_MODE",
+            "GEMINI_MODEL",
+            "OPENROUTER_MODEL",
+            "QA_LLM_MODEL",
+            "QA_LLM_BASE_URL",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+    @pytest.mark.parametrize(
+        "drafter, qa_model, verified",
+        [
+            # The local Ollama server, addressed as an OpenAI-compatible one.
+            ("qwen3", "openai/qwen3", False),
+            ("phi4", "ollama/phi4:latest", False),
+            # Claude behind OLLAMA_BASE_URL.
+            ("claude-opus-5-6", "anthropic/claude-sonnet-5-6", False),
+            # One family is unknown.
+            ("qwen3", "openai/granite4", False),
+            ("granite4", "openai/gpt-4o-mini", False),
+            # Compressed with GPTQ, which is not OpenAI's GPT.
+            ("qwen2.5", "openai/Qwen2.5-7B-Instruct-GPTQ-Int4", False),
+            ("llama3.3", "openai/Llama-3.3-70B-Instruct-GPTQ", False),
+            # The same model, although one tag names another family.
+            ("deepseek-r1:8b-llama-distill-q4_K_M", "ollama/deepseek-r1:8b", False),
+            ("qwen3", "ollama/llama3.3", True),
+        ],
+    )
+    def test_verified_only_for_two_known_families(
+        self, monkeypatch, drafter, qa_model, verified
+    ):
+        monkeypatch.setenv("OLLAMA_MODEL", drafter)
+        monkeypatch.setenv("QA_LLM_MODEL", qa_model)
+        get_qa_llm()
+        assert start_generation_run(1, []).cross_family_verified is verified
+
+    @pytest.mark.parametrize("phase", [1, 2, 3])
+    def test_refused_family_ends_the_phase_in_error(self, monkeypatch, phase):
+        monkeypatch.setenv("AUDIT_ENFORCE_CROSS_FAMILY", "1")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        monkeypatch.setenv("OPENROUTER_MODEL", "x-ai/grok-4")
+        flow = make_flow(phase)
+        build_crew = MagicMock()
+        monkeypatch.setattr(flow, "_build_crew", build_crew)
+
+        getattr(flow, PHASES[phase]["run"])()
+
+        assert flow.state.status == f"ERROR_PHASE_{phase}"
+        assert "same model" in flow.state.current_human_dossier
+        assert flow.state.generation_runs[-1].outcome == "error"
+        build_crew.assert_not_called()
+
+    def test_gemini_drafter_and_claude_reviewer_pass_with_both_flags(self, monkeypatch):
+        for flag in _BOTH_FLAGS:
+            monkeypatch.setenv(flag, "1")
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+        monkeypatch.setenv("QA_LLM_MODEL", "anthropic/claude-sonnet-5-6")
+        assert get_qa_llm().model == "anthropic/claude-sonnet-5-6"
+        flow = make_flow(1)
+
+        run_phase(flow, 1, [crew_result(1, APPROVED, make_racm())])
+
+        assert flow.state.status == "WAITING_HUMAN_GATE_1"
+        assert flow.state.generation_runs[-1].cross_family_verified is True
+
+    def test_missing_provider_is_reported_as_such(self, monkeypatch):
+        monkeypatch.setenv("AUDIT_ENFORCE_CROSS_FAMILY", "1")
+        flow = make_flow(1)
+        flow.generate_planning()
+        assert flow.state.status == "ERROR_PHASE_1"
+        assert "No LLM provider configured" in flow.state.current_human_dossier

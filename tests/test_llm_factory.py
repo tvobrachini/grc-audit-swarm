@@ -11,6 +11,8 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from swarm.model_routing import SameFamilyBiasError
+
 
 @pytest.fixture(autouse=True)
 def clear_api_keys(monkeypatch):
@@ -141,7 +143,12 @@ class TestLlmFactoryPriority:
 class TestQaLlm:
     @pytest.fixture(autouse=True)
     def _clear_qa(self, monkeypatch):
-        for key in ("QA_LLM_MODEL", "QA_LLM_API_KEY", "QA_LLM_BASE_URL"):
+        for key in (
+            "QA_LLM_MODEL",
+            "QA_LLM_API_KEY",
+            "QA_LLM_BASE_URL",
+            "ENFORCE_DISJOINT_QA_FAMILY",
+        ):
             monkeypatch.delenv(key, raising=False)
 
     def _call(self):
@@ -188,6 +195,21 @@ class TestQaLlm:
         assert result["model"] == "ollama/qwen2.5"
         assert "api_key" not in result
         assert "base_url" not in result
+
+    def test_enforced_family_refuses_the_drafters_own_model(self, monkeypatch):
+        import swarm.llm_factory as factory
+
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+        monkeypatch.setenv("ENFORCE_DISJOINT_QA_FAMILY", "1")
+        with pytest.raises(factory.LLMConfigurationError, match="QA_LLM_MODEL"):
+            self._call()
+
+        monkeypatch.setenv("QA_LLM_MODEL", "gemini/gemini-2.5-pro")
+        with pytest.raises(SameFamilyBiasError):
+            self._call()
+
+        monkeypatch.setenv("QA_LLM_MODEL", "openai/gpt-4o-mini")
+        assert self._call()["model"] == "openai/gpt-4o-mini"
 
     @pytest.mark.parametrize("model", ["claude-sonnet-5-6", "mistral/large", "openai/"])
     def test_model_without_a_known_provider_is_refused(self, monkeypatch, model):

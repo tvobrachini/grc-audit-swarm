@@ -90,8 +90,9 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
   const atGate2 = session.status === "WAITING_HUMAN_GATE_2";
   const atGate3 = session.status === "WAITING_HUMAN_GATE_3";
   const canScopeLimit = atGate3 && view.effective.result === "Not tested";
-  // A challenge left open at Gate 2 has no place at Gate 3.
-  const dialog = openDialog === "challenge" && !atGate2 ? null : openDialog;
+  // A form left open is closed once its gate has passed.
+  const recordable = openDialog === "challenge" ? atGate2 : canScopeLimit;
+  const dialog = recordable ? openDialog : null;
 
   const openChallenge = () => {
     if (dialog === "challenge") return; // already open: keep what was typed
