@@ -12,6 +12,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Spaces and newlines around an API key are ignored. A key with other characters that a header cannot hold is refused without showing it, and any run of 8 or more key characters in a provider's message is redacted, also when encoded.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
 
+**Review findings**
+- The audit trail pane says "Different model family" where it said "Cross-Family PoLL": no jury runs.
+
 ## v0.2.0 — 2026-11-21
 
 **Zero-Framework Runtime, Direct `httpx` Gateway & IIA GIAS 15.2 Remediation Follow-Up (ADR-013)**
