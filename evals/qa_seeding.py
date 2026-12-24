@@ -376,7 +376,7 @@ def run_qa_seeding(reviewer: Reviewer, runs: int, out_dir: Path) -> dict[str, An
                 d = reviewer(seed_id, test_plan, evidence, json.dumps(papers, indent=2))
             except KeyError:
                 raise
-            except Exception as exc:  # recorded; fails closed like the flow
+            except Exception as exc:  # recorded; not a decision, so not scored
                 d = {"approved": None, "error": f"{type(exc).__name__}: {exc}"}
             decisions.append(
                 {
@@ -399,11 +399,12 @@ def score_qa(decisions: list[dict[str, Any]]) -> dict[str, Any]:
     """Catch rate over bad seeds; false-rejection rate over good seeds.
 
     A decision counts as a rejection unless ``approved`` is exactly True (an
-    unparseable QA answer is a rejection, as in the flow). A *targeted* catch
-    is a rejection whose reason names the control the defect was planted on.
+    empty QA answer is a rejection, as in the flow). A review that crashed is
+    in no rate, only in ``errors``. A *targeted* catch is a rejection whose
+    reason names the control the defect was planted on.
     """
-    bad = [d for d in decisions if d["kind"] == "bad"]
-    good = [d for d in decisions if d["kind"] == "good"]
+    bad = [d for d in decisions if d["kind"] == "bad" and not d.get("error")]
+    good = [d for d in decisions if d["kind"] == "good" and not d.get("error")]
 
     def rejected(d: dict[str, Any]) -> bool:
         return d.get("approved") is not True
@@ -424,12 +425,14 @@ def score_qa(decisions: list[dict[str, Any]]) -> dict[str, Any]:
             d["seed"],
             {"kind": d["kind"], "defect": d["defect"], "rejected": 0, "runs": 0},
         )
-        s["runs"] += 1
-        s["rejected"] += int(rejected(d))
+        if not d.get("error"):
+            s["runs"] += 1
+            s["rejected"] += int(rejected(d))
     return {
         "catch_rate": rate(sum(rejected(d) for d in bad), len(bad)),
         "targeted_catch_rate": rate(sum(targeted(d) for d in bad), len(bad)),
         "false_rejection_rate": rate(sum(rejected(d) for d in good), len(good)),
         "unparseable": sum(1 for d in decisions if d.get("unparseable")),
+        "errors": [d["error"] for d in decisions if d.get("error")],
         "per_seed": per_seed,
     }
