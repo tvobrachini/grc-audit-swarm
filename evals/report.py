@@ -60,7 +60,9 @@ def _unfinished_reason(pipeline: dict[str, Any]) -> str:
 
 
 def incomplete(
-    scenario_results: list[dict[str, Any]], qa_scores: dict[str, Any] | None
+    scenario_results: list[dict[str, Any]],
+    qa_scores: dict[str, Any] | None,
+    not_run: list[str],
 ) -> list[str]:
     """One line per thing that did not finish; empty for a complete evaluation."""
     lines = [
@@ -76,6 +78,8 @@ def incomplete(
             f"{len(errors)} QA-seed review(s) crashed and are not scored; first: "
             + " ".join(errors[0].split())
         )
+    if not_run:
+        lines.append(f"not run yet: {', '.join(not_run)}")
     return lines
 
 
@@ -123,9 +127,9 @@ def _problems(run: dict[str, Any]) -> list[dict[str, Any]]:
         text = e.get("error") or e.get("reason")
         if text and e["event"] != "qa_rejected_after_retry":  # in rejections
             out.append({"phase": e["phase"], "what": e["event"], "text": text})
-    if run["pipeline"].get("harness_error"):
-        text = run["pipeline"]["harness_error"]
-        out.append({"phase": "", "what": "harness error", "text": text})
+    for name in ("harness_error", "files_error"):
+        if text := run["pipeline"].get(name):
+            out.append({"phase": "", "what": name, "text": text})
     return out
 
 
@@ -287,6 +291,7 @@ def render_markdown(results: dict[str, Any]) -> str:
                 f"v{key['version']} ({key['status']}), reviewed_by: {key['reviewed_by'] or 'not set'}",
             ],
             ["Harness", meta["harness_version"]],
+            ["Git commit", meta["git_commit"]],
             ["Raw outputs", f"`{meta['raw_dir']}`"],
         ],
         ["", ""],
