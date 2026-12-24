@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 from unittest.mock import MagicMock
@@ -1228,6 +1229,29 @@ class TestBaseUrlNeverLeaks:
             _invoke("ollama/m", base_url=f"http://127.0.0.1:{_URL_SECRET}/v1")
         assert str(exc_info.value) == "The base URL for ollama/m is not a valid URL."
         assert exc_info.value.__suppress_context__ is True
+
+    @pytest.mark.parametrize("failure", ["status", "connect"])
+    def test_ctrl_c_during_the_retry_wait_does_not_print_the_url(
+        self, monkeypatch, failure: str
+    ):
+        base_url = f"http://127.0.0.1:9/{_URL_SECRET}/v1"
+
+        def post(url: str, **_: Any) -> httpx.Response:
+            request = httpx.Request("POST", url)
+            if failure == "connect":
+                raise httpx.ConnectError(f"no route to {url}", request=request)
+            return httpx.Response(503, request=request)
+
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+        monkeypatch.setattr(
+            "swarm.llm_gateway.time.sleep", MagicMock(side_effect=KeyboardInterrupt)
+        )
+        with pytest.raises(KeyboardInterrupt) as exc_info:
+            _invoke("ollama/m", base_url=base_url)
+        printed = "".join(traceback.format_exception(exc_info.value))
+        assert "KeyboardInterrupt" in printed
+        assert _URL_SECRET not in printed
+        assert exc_info.value.__context__ is None
 
     def test_request_log_does_not_hold_the_url(
         self, monkeypatch, caplog, local_provider
