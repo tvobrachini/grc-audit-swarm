@@ -2,6 +2,7 @@ import logging
 import os
 
 from swarm.crews._compat import LLM
+from swarm.llm_gateway import KNOWN_PROVIDERS
 from swarm.model_routing import DEFAULT_GEMINI_MODEL, assert_disjoint_family
 
 logger = logging.getLogger(__name__)
@@ -181,8 +182,11 @@ def get_qa_llm(temperature: float = 0.0) -> LLM:
 
     Raises:
         LLMConfigurationError: if ``ENFORCE_DISJOINT_QA_FAMILY`` is on and
-            ``QA_LLM_MODEL`` is unset, or no provider is configured.
-        SameFamilyBiasError: if it is on and both models are of one family.
+            ``QA_LLM_MODEL`` is unset, if no provider is configured, or if
+            ``QA_LLM_MODEL`` has no known provider prefix. The gateway would
+            take it for an OpenAI model and send the QA key, and the audit
+            content, to api.openai.com.
+        SameFamilyBiasError: if enforcement is on and both models are of one family.
     """
     model = os.environ.get("QA_LLM_MODEL", "").strip()
     enforce_disjoint = os.environ.get("ENFORCE_DISJOINT_QA_FAMILY", "0").strip() in (
@@ -198,6 +202,14 @@ def get_qa_llm(temperature: float = 0.0) -> LLM:
                 "another family, or turn ENFORCE_DISJOINT_QA_FAMILY off."
             )
         return get_crew_llm(temperature=temperature)
+    provider, _, name = model.partition("/")
+    if provider not in KNOWN_PROVIDERS or not name:
+        raise LLMConfigurationError(
+            "QA_LLM_MODEL must be written as provider/model, for example "
+            "anthropic/claude-sonnet-5-6. Known providers: "
+            f"{', '.join(KNOWN_PROVIDERS)}. For another OpenAI-compatible endpoint, "
+            "use openai/<model> with QA_LLM_BASE_URL."
+        )
     kwargs: dict = {
         "model": model,
         "temperature": temperature,

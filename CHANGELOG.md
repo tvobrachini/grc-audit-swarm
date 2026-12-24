@@ -33,6 +33,14 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - A crash is no longer counted as a QA rejection, also in the QA catch rate, and a rejection by a code check is told apart from one by the QA model.
 - A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass.
 - A phase that stops with an error is retried once with the app's own retry action, so one malformed model reply no longer ends a scenario.
+- Each evaluation run writes `racm.xlsx`, `working-papers.xlsx`, `report.md` and a one-page `scoring-sheet.xlsx` for scoring by hand. Files are written as soon as a run ends, and the summary after each scenario.
+- `run.json` keeps the git commit, generation records, every crew attempt's outputs (rejected drafts included), linter results and call receipts. Receipts hold the model name the provider returned and say when token counts are estimates.
+- `evals/run.py` prints the models, their families and the host of a custom base URL before the first call, and refuses to start when `PROWLER_FINDINGS_PATH` is set. Token use is shown per model, and estimates are labelled.
+- Output tokens include thinking that a provider counts only in its total.
+- The fieldwork prompt and the evidence rejection now say that a quote needs at least 15 characters.
+
+**QA reviewer model**
+- A `QA_LLM_MODEL` without a known provider prefix is refused. `claude-...` without `anthropic/` was taken for an OpenAI model, so its API key was sent to api.openai.com.
 
 ## v0.2.0 — 2026-11-21
 

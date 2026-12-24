@@ -60,7 +60,9 @@ def _unfinished_reason(pipeline: dict[str, Any]) -> str:
 
 
 def incomplete(
-    scenario_results: list[dict[str, Any]], qa_scores: dict[str, Any] | None
+    scenario_results: list[dict[str, Any]],
+    qa_scores: dict[str, Any] | None,
+    not_run: list[str],
 ) -> list[str]:
     """One line per thing that did not finish; empty for a complete evaluation."""
     lines = [
@@ -76,6 +78,8 @@ def incomplete(
             f"{len(errors)} QA-seed review(s) crashed and are not scored; first: "
             + " ".join(errors[0].split())
         )
+    if not_run:
+        lines.append(f"not run yet: {', '.join(not_run)}")
     return lines
 
 
@@ -123,9 +127,9 @@ def _problems(run: dict[str, Any]) -> list[dict[str, Any]]:
         text = e.get("error") or e.get("reason")
         if text and e["event"] != "qa_rejected_after_retry":  # in rejections
             out.append({"phase": e["phase"], "what": e["event"], "text": text})
-    if run["pipeline"].get("harness_error"):
-        text = run["pipeline"]["harness_error"]
-        out.append({"phase": "", "what": "harness error", "text": text})
+    for name in ("harness_error", "files_error"):
+        if text := run["pipeline"].get(name):
+            out.append({"phase": "", "what": name, "text": text})
     return out
 
 
@@ -224,28 +228,87 @@ def _table(rows: list[list[str]], header: list[str]) -> list[str]:
     return lines
 
 
-def _usage_lines(usage: dict[str, Any]) -> list[str]:
-    if not usage.get("total"):
-        return [
-            "No token usage was reported"
-            + (
-                " (replay mode makes no model calls)."
-                if usage.get("mode") == "replay"
-                else "."
-            )
-        ]
-    t = usage["total"]
+def model_lines(m: dict[str, Any]) -> list[str]:
+    """The models of a real run, for the console before the first call."""
     lines = [
-        f"- Total tokens: {t.get('total_tokens', 0):,} (prompt {t.get('prompt_tokens', 0):,}, "
-        f"completion {t.get('completion_tokens', 0):,}), successful requests "
-        f"{t.get('successful_requests', 0):,}."
+        f"Drafter: {m['provider']}/{m['model']} (chosen by {m['drafter_chosen_by']}).",
+        f"QA reviewer: {m['qa_model']}.",
+        f"Model families: {_families(m)}.",
     ]
-    if usage.get("estimated_cost_usd") is not None:
+    if m["drafters_not_used"]:
         lines.append(
-            f"- Estimated cost: ${usage['estimated_cost_usd']:.2f} at the prices "
-            "passed on the command line (not verified against the provider's bill)."
+            f"NOTE: also set, but NOT used as the drafter: "
+            f"{', '.join(m['drafters_not_used'])}."
+        )
+    if hosts := _custom_hosts(m):
+        lines.append(f"Custom base URL: {hosts}.")
+    return lines
+
+
+def _families(m: dict[str, Any]) -> str:
+    verdict = {
+        True: "the same, so the reviewer shares the drafter's blind spots",
+        False: "different",
+        None: "cannot tell whether they are the same",
+    }[m["same_family"]]
+    return f"drafter {m['drafter_family']}, reviewer {m['qa_family']} ({verdict})"
+
+
+def _custom_hosts(m: dict[str, Any]) -> str:
+    hosts = {"drafter": m["drafter_base_url_host"], "reviewer": m["qa_base_url_host"]}
+    return ", ".join(f"{who} at {host}" for who, host in hosts.items() if host)
+
+
+def _usage_lines(usage: dict[str, Any]) -> list[str]:
+    t = usage["total"]
+    lines: list[str] = []
+    if not t["calls"]:
+        lines.append(
+            "Replay mode makes no model calls."
+            if usage["mode"] == "replay"
+            else "No model call returned a usable reply."
         )
     else:
+        lines += _table(
+            [
+                [
+                    model,
+                    ", ".join(m["served_as"]) or "not reported",
+                    str(m["calls"]),
+                    f"{m['prompt_tokens']:,}",
+                    f"{m['completion_tokens']:,}",
+                    str(m["estimated_calls"]),
+                ]
+                for model, m in usage["by_model"].items()
+            ],
+            [
+                "Model",
+                "Served as",
+                "Calls",
+                "Prompt tokens",
+                "Completion tokens",
+                "Calls with estimated tokens",
+            ],
+        )
+        lines.append("")
+    if t["estimated_calls"]:
+        lines.append(
+            f"- **Estimated:** the provider gave no full token count for "
+            f"{t['estimated_calls']} of {t['calls']} calls. Those are guesses, at 4 "
+            "characters per token."
+        )
+    if usage["crashed"]:
+        lines.append(
+            f"- Not counted: the failed call of {usage['crashed']} crashed crew run(s) "
+            "or QA-seed review(s). The provider may have billed it."
+        )
+    if usage["estimated_cost_usd"] is not None:
+        lines.append(
+            f"- Estimated cost: ${usage['estimated_cost_usd']:.2f}, with the prices "
+            "passed on the command line applied to every call, the drafter's and the "
+            "reviewer's alike. Not the provider's bill."
+        )
+    elif t["calls"]:
         lines.append(
             "- Cost not estimated: pass --usd-per-mtok-input / --usd-per-mtok-output "
             "with your provider's current prices."
@@ -276,6 +339,14 @@ def render_markdown(results: dict[str, Any]) -> str:
             ["Mode", meta["mode"]],
             ["Crew model", f"{meta['provider']} / {meta['model']}"],
             ["QA model", meta["qa_model"]],
+            *(
+                []
+                if meta["mode"] == "replay"
+                else [
+                    ["Model families", _families(meta)],
+                    ["Custom base URL", _custom_hosts(meta) or "none"],
+                ]
+            ),
             ["Scenarios x runs", f"{meta['scenario_count']} x {meta['runs']}"],
             [
                 "Runs completed (all gates)",
@@ -287,6 +358,7 @@ def render_markdown(results: dict[str, Any]) -> str:
                 f"v{key['version']} ({key['status']}), reviewed_by: {key['reviewed_by'] or 'not set'}",
             ],
             ["Harness", meta["harness_version"]],
+            ["Git commit", meta["git_commit"]],
             ["Raw outputs", f"`{meta['raw_dir']}`"],
         ],
         ["", ""],
@@ -489,7 +561,7 @@ def render_markdown(results: dict[str, Any]) -> str:
         ],
     )
     lines += ["", "## Token usage and cost", ""]
-    lines += _usage_lines(results.get("usage") or {})
+    lines += _usage_lines(results["usage"])
     lines += [
         "",
         "## Reading this report",

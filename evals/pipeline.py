@@ -28,6 +28,7 @@ import logging
 import os
 import re
 from collections.abc import Callable, Iterator
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol
@@ -106,8 +107,18 @@ class CrewSource(Protocol):
 # ── Crew wrappers ────────────────────────────────────────────────────────────
 
 
+def model_calls(crew: Any) -> list[dict[str, Any]]:
+    """The crew's call receipts, without ``cost_usd`` (placeholder prices)."""
+    receipts = getattr(getattr(crew, "gateway", None), "receipts", [])
+    return [
+        {k: v for k, v in asdict(r).items() if k not in ("cost_usd", "phase")}
+        for r in receipts
+    ]
+
+
 class RecordingCrew:
-    """Wraps a crew; records each kickoff's QA verdict, token usage or crash."""
+    """Wraps a crew; records each kickoff's outputs, model calls, QA verdict or
+    crash. A rejected draft is only kept here: the flow replaces it."""
 
     def __init__(self, crew: Any, phase: int, log: list[dict[str, Any]]):
         self._crew = crew
@@ -122,10 +133,12 @@ class RecordingCrew:
         except Exception as exc:
             entry["error"] = f"{type(exc).__name__}: {exc}"
             raise
-        usage = getattr(result, "token_usage", None)
-        if usage is not None:
-            dump = getattr(usage, "model_dump", None)
-            entry["token_usage"] = dump() if callable(dump) else dict(vars(usage))
+        finally:
+            entry["calls"] = model_calls(self._crew)
+        entry["outputs"] = {
+            t.name: _dump(getattr(t, "pydantic", None)) or getattr(t, "raw", None)
+            for t in result.tasks_output
+        }
         try:
             qa = CrewResultAdapter(result).get(QA_TASK[self._phase]).pydantic
             entry["qa_approved"] = getattr(qa, "approved", None)
@@ -293,7 +306,6 @@ class ReplayCrew:
                 *self._outputs(inputs),
                 SimpleNamespace(name=QA_TASK[self.phase], pydantic=qa),
             ],
-            token_usage=None,
         )
 
 
@@ -349,6 +361,11 @@ class EvalAuditFlow(AuditFlow):
         report = super().lint_phase_artifact(phase, artifact)
         strict = os.environ.get("AUDIT_STRICT_LINTER", "").strip() == "1"
         self._note_check(phase, "linter", report.to_feedback() if strict else None)
+        if self._crews.kickoffs:
+            self._crews.kickoffs[-1]["linter"] = {
+                "ran": report.ran,
+                "violations": [asdict(v) for v in report.violations],
+            }
         return report
 
 
@@ -390,6 +407,10 @@ def read_vault(vault_dir: Path) -> dict[str, dict[str, Any]]:
 
 def _dump(model: Any) -> dict[str, Any] | None:
     return None if model is None else model.model_dump(mode="json")
+
+
+def _dumps(models: list[Any]) -> list[dict[str, Any]]:
+    return [m.model_dump(mode="json") for m in models]
 
 
 def _decision_body(flow: AuditFlow, missing: Any) -> dict[str, Any]:
@@ -570,9 +591,8 @@ def run_scenario(
         record["working_papers"] = _dump(state.working_papers)
         record["final_report"] = _dump(state.final_report)
         record["approval_trail"] = list(state.approval_trail)
-        record["review_decisions"] = [
-            d.model_dump(mode="json") for d in state.review_decisions
-        ]
+        record["review_decisions"] = _dumps(state.review_decisions)
+        record["generation_runs"] = _dumps(state.generation_runs)
         record["kickoffs"] = list(getattr(crews, "kickoffs", []))
         record["citations"] = [
             citation(f) for f in (record["working_papers"] or {}).get("findings", [])
@@ -626,7 +646,6 @@ def score_record(
         counts["rejections"] += 1
         counts["rejections_overridden"] += int(r["overridden"])
         counts["qa_model_overridden"] += int(r["overridden"] and "QA model" in r["by"])
-    usage = _sum_usage(record.get("kickoffs") or [])
     return {
         "mapping": mappings,
         "finding_scores": scores,
@@ -636,17 +655,40 @@ def score_record(
         "area_outcomes": {a: metrics.area_outcome(scores, a) for a in scenario.areas},
         "qa_in_pipeline": _qa_in_pipeline(record.get("kickoffs") or []),
         "rejections": rejections,
-        "token_usage": usage,
+        "token_usage": sum_usage(record.get("kickoffs") or [])["total"],
     }
 
 
-def _sum_usage(kickoffs: list[dict[str, Any]]) -> dict[str, int] | None:
-    total: dict[str, int] = {}
-    for k in kickoffs:
-        for name, value in (k.get("token_usage") or {}).items():
-            if isinstance(value, int):
-                total[name] = total.get(name, 0) + value
-    return total or None
+def sum_usage(kickoffs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Tokens of every call that got a usable reply, in all and per model.
+
+    Covers the calls a crashed phase made before it crashed. The call that
+    crashed left no receipt, so ``crashed`` counts those separately.
+    """
+    by_model: dict[str, dict[str, Any]] = {}
+    for call in (c for k in kickoffs for c in k.get("calls") or []):
+        m = by_model.setdefault(
+            call["model_id"],
+            {
+                "served_as": [],
+                "calls": 0,
+                "estimated_calls": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+            },
+        )
+        if call["served_model"] and call["served_model"] not in m["served_as"]:
+            m["served_as"].append(call["served_model"])
+        m["calls"] += 1
+        m["estimated_calls"] += int(call["tokens_estimated"])
+        m["prompt_tokens"] += call["input_tokens"]
+        m["completion_tokens"] += call["output_tokens"]
+    names = ("calls", "estimated_calls", "prompt_tokens", "completion_tokens")
+    return {
+        "total": {n: sum(m[n] for m in by_model.values()) for n in names},
+        "by_model": by_model,
+        "crashed": sum(1 for k in kickoffs if k.get("error")),
+    }
 
 
 def _rejections(record: dict[str, Any]) -> list[dict[str, Any]]:

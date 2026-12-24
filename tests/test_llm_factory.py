@@ -211,6 +211,15 @@ class TestQaLlm:
         monkeypatch.setenv("QA_LLM_MODEL", "openai/gpt-4o-mini")
         assert self._call()["model"] == "openai/gpt-4o-mini"
 
+    @pytest.mark.parametrize("model", ["claude-sonnet-5-6", "mistral/large", "openai/"])
+    def test_model_without_a_known_provider_is_refused(self, monkeypatch, model):
+        # The gateway takes such a model for OpenAI's and would send it the key.
+        import swarm.llm_factory as factory
+
+        monkeypatch.setenv("QA_LLM_MODEL", model)
+        with pytest.raises(factory.LLMConfigurationError, match="provider/model"):
+            self._call()
+
 
 def test_every_crew_builds_its_qa_reviewer_with_get_qa_llm():
     """QA independence only works if the crews ask for the QA model."""

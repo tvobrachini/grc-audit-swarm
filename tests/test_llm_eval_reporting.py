@@ -8,6 +8,10 @@ import os
 import sys
 from pathlib import Path
 
+import httpx
+import pytest
+from openpyxl import load_workbook
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from evals import metrics, pipeline  # noqa: E402
@@ -158,3 +162,239 @@ def test_crashed_qa_seed_reviews_make_the_evaluation_incomplete(
     code, _, _ = _replay(tmp_path, "s06")
     assert code == 3
     assert "12 QA-seed review(s) crashed" in capsys.readouterr().out
+
+
+# ── What a run leaves on disk ────────────────────────────────────────────────
+
+
+def test_each_run_gets_readable_files_and_a_scoring_sheet(tmp_path):
+    _, _, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
+    run_dir = (tmp_path / data["scenarios"][0]["runs"][1]["raw_file"]).parent
+    controls = load_workbook(run_dir / "racm.xlsx")["Controls"]
+    ids = [r[6] for r in controls.iter_rows(min_row=2, values_only=True)]
+    papers = load_workbook(run_dir / "working-papers.xlsx").worksheets[0]
+    verified = [c.value for c in papers[1]].index("Quote Verified in Vault")
+    rows = list(papers.iter_rows(min_row=2, values_only=True))
+    assert rows[0][verified] == "Yes"  # checked against this run's own vault
+    assert "# GRC Audit Report" in (run_dir / "report.md").read_text()
+
+    sheet = load_workbook(run_dir / "scoring-sheet.xlsx").active
+    assert sheet is not None
+    assert sheet.page_setup.fitToHeight == 1
+    first = [r[0] for r in sheet.iter_rows(min_row=2, values_only=True)]
+    assert first[: len(ids)] == ids
+    assert {"Missing controls", "Severity acceptable?", "Would use again?"} <= set(
+        first
+    )
+    text = " ".join(str(c.value) for row in sheet.iter_rows() for c in row)
+    assert "wrongly untested" in text
+    assert "false_pass" not in text  # the harness's own score is not shown
+
+
+def test_scoring_sheet_has_a_row_for_a_control_without_a_finding(tmp_path):
+    from evals.files import write_run_files
+
+    _, _, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
+    raw = tmp_path / data["scenarios"][0]["runs"][0]["raw_file"]
+    record = json.loads(raw.read_text())
+    record["working_papers"] = record["final_report"] = None
+    out = tmp_path / "stopped"
+    out.mkdir()
+    write_run_files(record, S01, out)
+    assert sorted(p.name for p in out.iterdir()) == ["racm.xlsx", "scoring-sheet.xlsx"]
+    sheet = load_workbook(out / "scoring-sheet.xlsx").active
+    assert sheet is not None
+    assert sheet["C2"].value == "(no finding)"
+
+
+def test_run_json_keeps_what_cannot_be_recovered(tmp_path):
+    _, _, data = _replay(tmp_path, "s06", "--skip-qa-seeding")
+    raw = json.loads(
+        (tmp_path / data["scenarios"][0]["runs"][1]["raw_file"]).read_text()
+    )
+    assert raw["meta"]["git_commit"]
+    fieldwork = [k for k in raw["kickoffs"] if k["phase"] == 2]
+    assert [k["qa_approved"] for k in fieldwork] == [False, True]
+    rejected = fieldwork[0]
+    draft = rejected["outputs"]["execution_evaluation_task"]
+    assert draft["findings"][0]["control_id"] == "S3-01"
+    assert rejected["linter"]["ran"] is True
+    planning = raw["kickoffs"][0]["linter"]["violations"]
+    assert planning and all(v["rule_id"] and v["message"] for v in planning)
+    generations = raw["generation_runs"]
+    assert [g["phase"] for g in generations] == [1, 2, 3]
+    assert all(g["prompt_fingerprint"] and "temperature" in g for g in generations)
+
+
+def test_an_interruption_keeps_the_finished_scenarios(monkeypatch, tmp_path):
+    run_scenario = eval_run.run_scenario
+
+    def interrupted(scenario, *args, **kwargs):
+        if scenario.id.startswith("s09"):
+            raise KeyboardInterrupt
+        return run_scenario(scenario, *args, **kwargs)
+
+    monkeypatch.setattr(eval_run, "run_scenario", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        eval_run.main(["--replay", str(REPLAY), "--out", str(tmp_path)])
+    md = next(tmp_path.glob("*.md")).read_text()
+    assert "INCOMPLETE" in md
+    assert "not run yet: s09-sox-change-and-logging, QA seeding" in md
+    data = json.loads(next(tmp_path.glob("*.json")).read_text())
+    assert [len(s["runs"]) for s in data["scenarios"]] == [2, 2]
+
+
+def _call(monkeypatch, usage: dict, content: str = '{"approved": true}') -> dict:
+    """The record of a one-task crew whose provider answers ``content``."""
+    from swarm.crews._compat import LLM, Agent, Crew, Task
+    from swarm.schema import QA_PushbackSchema
+
+    body = {
+        "model": "served-model-2026-12",
+        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+        "usage": usage,
+    }
+
+    def post(url, **_):
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+    agent = Agent(role="QA", llm=LLM(model="gemini/asked-model", temperature=0.0))
+    tasks = [
+        Task(name=name, agent=agent, output_pydantic=QA_PushbackSchema)
+        for name in ("first_task", "qa_gate_task")
+    ]
+    log: list[dict] = []
+    pipeline.RecordingCrew(Crew(agents=[agent], tasks=tasks), 1, log).kickoff({})
+    return log[0]
+
+
+def test_call_receipts_name_the_served_model_and_estimated_tokens(monkeypatch):
+    usage = {"prompt_tokens": 900, "completion_tokens": 7}
+    call = _call(monkeypatch, usage)["calls"][0]
+    assert call["model_id"] == "gemini/asked-model"
+    assert call["served_model"] == "served-model-2026-12"
+    assert call["temperature"] == 0.0
+    assert (call["input_tokens"], call["tokens_estimated"]) == (900, False)
+    assert "cost_usd" not in call  # it comes from placeholder prices
+    assert _call(monkeypatch, {})["calls"][0]["tokens_estimated"] is True
+
+
+def test_output_tokens_include_thinking_counted_only_in_the_total(monkeypatch):
+    usage = {"prompt_tokens": 900, "completion_tokens": 7, "total_tokens": 1500}
+    call = _call(monkeypatch, usage)["calls"][0]
+    assert (call["input_tokens"], call["output_tokens"]) == (900, 600)
+
+
+# ── Before the first paid call ───────────────────────────────────────────────
+
+
+@pytest.fixture
+def real_run(monkeypatch, tmp_path):
+    """Start a real run with these variables; stops before any model call."""
+    for var in list(os.environ):
+        if var.endswith(("_API_KEY", "_MODEL", "_BASE_URL")) or var in (
+            "CI",
+            "GITHUB_ACTIONS",
+            "DEMO_MODE",
+            "PROWLER_FINDINGS_PATH",
+        ):
+            monkeypatch.delenv(var)
+    env_file = tmp_path / "empty.env"
+    env_file.touch()
+
+    class Started(Exception):
+        pass
+
+    def evaluate(*_, **__):
+        raise Started
+
+    monkeypatch.setattr(eval_run, "evaluate", evaluate)
+
+    def start(**env: str) -> int | None:
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        try:
+            return eval_run.main(["--env-file", str(env_file), "--out", str(tmp_path)])
+        except Started:
+            return None
+
+    return start
+
+
+def test_qa_model_without_a_provider_is_refused(real_run, capsys):
+    assert real_run(GEMINI_API_KEY="x", QA_LLM_MODEL="claude-sonnet-5-6") == 2
+    assert "QA_LLM_MODEL must be written as provider/model" in capsys.readouterr().err
+
+
+def test_prowler_findings_are_refused(real_run, capsys):
+    assert real_run(GEMINI_API_KEY="x", PROWLER_FINDINGS_PATH="/client.json") == 2
+    assert "PROWLER_FINDINGS_PATH is set" in capsys.readouterr().err
+
+
+def test_models_are_shown_before_the_first_call(real_run, capsys):
+    started = real_run(
+        OLLAMA_MODEL="gemini-3.8-flash",
+        OLLAMA_BASE_URL="http://user:hidden@bridge.local:9000/secret-path?k=v",  # pragma: allowlist secret
+        GEMINI_API_KEY="x",
+        QA_LLM_MODEL="openai/claude-sonnet-5-6",
+        QA_LLM_BASE_URL="http://127.0.0.1:8000/v1",
+    )
+    assert started is None
+    out = capsys.readouterr().out
+    assert "Drafter: ollama/gemini-3.8-flash (chosen by OLLAMA_MODEL)." in out
+    assert "NOT used as the drafter: GEMINI_API_KEY" in out
+    # The family is the model's, whatever API the bridge offers it through.
+    assert "drafter google, reviewer anthropic (different)" in out
+    assert "drafter at bridge.local, reviewer at 127.0.0.1" in out
+    assert "hidden" not in out and "secret-path" not in out and "9000" not in out
+
+
+@pytest.mark.parametrize(
+    "drafter,reviewer,same",
+    [
+        ("gemini-3.8-flash", "", True),
+        ("qwen2.5", "ollama/qwen3", True),
+        ("house-model", "openai/gpt-4o", None),
+        ("house-model", "", True),
+    ],
+)
+def test_same_model_family(monkeypatch, drafter, reviewer, same):
+    monkeypatch.setenv("OLLAMA_MODEL", drafter)
+    monkeypatch.setenv("QA_LLM_MODEL", reviewer)
+    assert eval_run.describe_models()["same_family"] is same
+
+
+def test_usage_labels_estimates_and_crashes_and_uses_only_given_prices():
+    from evals.report import _usage_lines
+
+    call = {
+        "model_id": "gemini/m",
+        "served_model": "m-001",
+        "input_tokens": 1_000_000,
+        "output_tokens": 500_000,
+        "tokens_estimated": True,
+    }
+    # The crashed kickoff had made one call before it failed.
+    kickoffs = [{"phase": 1, "calls": [call], "error": "HTTP 401"}]
+    text = "\n".join(_usage_lines(eval_run._usage(kickoffs, (None, None), "real")))
+    assert "| gemini/m | m-001 | 1 | 1,000,000 | 500,000 | 1 |" in text
+    assert "no full token count for 1 of 1 calls" in text
+    assert "the failed call of 1 crashed" in text
+    assert "Cost not estimated" in text and "$" not in text
+    text = "\n".join(_usage_lines(eval_run._usage(kickoffs, (1.0, 2.0), "real")))
+    assert "$2.00" in text
+
+
+# ── What the drafter is told ─────────────────────────────────────────────────
+
+
+def test_the_minimum_quote_length_is_told_to_the_drafter():
+    from swarm.audit_flow import _EVIDENCE_REJECTION
+    from swarm.crews.fieldwork_crew import FieldworkCrew
+    from swarm.evidence import _MIN_QUOTE_LENGTH
+
+    task = FieldworkCrew("eval").tasks_config["execution_evaluation_task"]
+    told = f"at least {_MIN_QUOTE_LENGTH} characters"
+    assert told in task["description"]
+    assert told in _EVIDENCE_REJECTION
