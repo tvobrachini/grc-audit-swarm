@@ -43,6 +43,10 @@ class _CorruptSessionsFile(Exception):
     pass
 
 
+class StaleSnapshotError(RuntimeError):
+    """The stored approval trail has entries the snapshot to save lacks."""
+
+
 def _read_file() -> dict:
     """Parse the sessions file. Raises FileNotFoundError or _CorruptSessionsFile."""
     try:
@@ -155,22 +159,43 @@ def update_session(thread_id: str, **fields) -> bool:
 
     Never creates a session: returns False (and writes nothing) when the
     thread_id is unknown, e.g. because it was deleted while a phase was running.
+
+    Raises:
+        StaleSnapshotError: if a new ``state_snapshot`` lacks stored trail
+            entries, e.g. from an API process that was stopped but is still
+            finishing a phase while its successor recorded approvals.
     """
+    from swarm import trail as audit_trail
+
     with _LOCK:
         data = _load()
         if thread_id not in data:
             return False
 
+        if "state_snapshot" in fields:
+            stored = data[thread_id].get("state_snapshot") or {}
+            if not audit_trail.extends(
+                fields["state_snapshot"].get("approval_trail") or [],
+                stored.get("approval_trail") or [],
+            ):
+                raise StaleSnapshotError(
+                    "the stored audit has newer approval trail entries"
+                )
         data[thread_id].update(fields)
         _save(data)
         return True
 
 
 def list_sessions() -> dict:
-    """Return all saved sessions, newest first."""
-    data = _load()
+    """Return all saved sessions, newest first, without malformed entries."""
+    entries = []
+    for thread_id, entry in _load().items():
+        if isinstance(entry, dict):
+            entries.append((thread_id, entry))
+        else:
+            logger.error("Stored session %s is malformed; not listed", thread_id)
     return dict(
-        sorted(data.items(), key=lambda kv: kv[1].get("created_at", ""), reverse=True)
+        sorted(entries, key=lambda kv: str(kv[1].get("created_at", "")), reverse=True)
     )
 
 
@@ -181,11 +206,11 @@ def delete_session(thread_id: str) -> None:
         _save(data)
         try:
             anchors = _load_anchors()
-        except (ValueError, UnicodeDecodeError):
-            return
-        if thread_id in anchors:
-            anchors.pop(thread_id)
-            _save(anchors, _anchors_path())
+            if thread_id in anchors:
+                anchors.pop(thread_id)
+                _save(anchors, _anchors_path())
+        except Exception:  # the session itself is gone
+            logger.exception("Trail anchor of deleted session %s left", thread_id)
 
 
 def get_session(thread_id: str) -> dict | None:

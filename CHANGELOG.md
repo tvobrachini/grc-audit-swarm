@@ -18,6 +18,16 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - The path, query and login of a base URL can hold a secret, so they are redacted in a provider's message, and a base URL that cannot be read is not quoted. `httpx` no longer logs the full URL of each request.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
 
+**Recovery**
+- An audit whose phase was running when the API stopped moves to `ERROR_PHASE_n` at the next start, with the reason, and can be retried. So does one whose phase job fails outside the crew, or whose result cannot be saved.
+- Review notes from a return for rework stay in the prompt through every retry of that round, together with the latest QA rejection reason. Before, a crew error or a second QA rejection dropped them.
+- A human action that cannot be saved returns 503 and changes nothing, so the same request works later. One that fails before that, for example while the approval is being recorded, changes nothing either.
+- An action on an audit with a stored part that cannot be read returns 409, and the stored data is kept. Before, the action overwrote it.
+- An API process that was stopped but is still finishing a phase can no longer overwrite approvals recorded by the process that replaced it: a save whose approval trail lacks stored entries is refused.
+- An approval that is saved but whose trail anchor is not stands, and an export waits for an action that is being saved.
+- The status of a phase that ends changes after its reason and summary are in place, so an action at that moment cannot lose the QA rejection reason.
+- One malformed stored session no longer breaks the audit list. It is left out of the list and logged.
+
 **Review findings**
 - The audit trail pane says "Different model family" where it said "Cross-Family PoLL": no jury runs.
 - Half of a surrogate pair in a new audit's text, or in its uploaded scope document, is replaced with U+FFFD. One already stored in an audit's name, theme, context, frameworks or preparer no longer makes the audit list or that audit fail with a 500. One inside a stored plan, working papers or report still does.

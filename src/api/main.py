@@ -48,6 +48,7 @@ async def lifespan(app: FastAPI):
         reviewer_tokens.load_registry(path)
     set_main_loop(asyncio.get_running_loop())
     init_executor()
+    sessions.recover_interrupted_sessions()
     yield
     shutdown_executor()
 

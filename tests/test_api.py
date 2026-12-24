@@ -264,6 +264,7 @@ class TestSessionsCreate:
         with (
             patch("api.routers.sessions.AuditFlow", return_value=mock_flow),
             patch("api.routers.sessions.set_flow"),
+            patch("api.routers.sessions._repo"),
             patch("api.routers.sessions.save_session"),
             patch("api.routers.sessions.set_job"),
             patch("api.routers.sessions.get_executor", return_value=mock_executor),
@@ -340,6 +341,7 @@ class TestApproveGate:
         with (
             patch("api.routers.sessions.get_session", return_value=session_data),
             patch("api.routers.sessions.get_flow", return_value=mock_flow),
+            patch("api.routers.sessions._repo"),
             patch("api.routers.sessions.set_job"),
             patch("api.routers.sessions.get_executor", return_value=mock_executor),
         ):

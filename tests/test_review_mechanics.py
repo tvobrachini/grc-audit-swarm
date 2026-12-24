@@ -118,6 +118,15 @@ class TestReturnForRework:
         returned = _at_gate(phase)
         returned.return_for_rework(phase, "Rita", "Fix the OSCAL file.")
         rework, _ = run_phase(returned, phase, approved)
+        # Notes and a rejection reason together: added by the automatic retry,
+        # then carried by a human one.
+        noted = _at_gate(phase)
+        noted.return_for_rework(phase, "Rita", "Fix the OSCAL file.")
+        both_auto, _ = run_phase(
+            noted, phase, [crew_result(phase, rejected, artifact)] * 2
+        )
+        noted.retry_phase(phase, "Rita")
+        both_human, _ = run_phase(noted, phase, approved)
         flow = make_flow(phase)
         auto, _ = run_phase(flow, phase, [crew_result(phase, rejected, artifact)] * 2)
         flow.retry_phase(phase, "Rita")
@@ -142,8 +151,19 @@ class TestReturnForRework:
             ).read_text(encoding="utf-8")
         )
         key = _FEEDBACK_KEY[phase]
-        for crew in (rework, auto, human):
+        notes, reason = "Fix the OSCAL file.", "Weak ToE"
+        for crew, carried in (
+            (rework, [notes]),
+            (auto, [reason]),
+            (human, [reason]),
+            (both_auto, [notes, reason]),
+            (both_human, [notes, reason]),
+        ):
             feedback = crew.kickoff.call_args.kwargs["inputs"][key]
+            assert [t for t in (notes, reason) if t in feedback] == carried
+            # The rule is there once, after everything it applies to.
+            assert feedback.count("Never mention this feedback") == 1
+            assert feedback.endswith("earlier drafts in your output.")
             prompts = {
                 name: task["description"].replace("{" + key + "}", feedback)
                 for name, task in tasks.items()

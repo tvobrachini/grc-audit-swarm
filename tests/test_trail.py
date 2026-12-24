@@ -359,7 +359,8 @@ class TestAnchorStore:
         forged = copy.deepcopy(flow.state.approval_trail[:2])
         t.append_entry(forged, {**_entry(3), "human": "someone-else"})
         flow.state.approval_trail = forged
-        FlowRepository().save("s1", flow)
+        with pytest.raises(session_manager.StaleSnapshotError):
+            FlowRepository().save("s1", flow)
         result = flow.verify_trail(anchor=session_manager.get_trail_anchor("s1"))
         assert result["status"] == "anchor_mismatch"
 

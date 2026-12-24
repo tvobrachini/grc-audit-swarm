@@ -1,6 +1,7 @@
 """
 In-memory store for active AuditFlow instances and per-session SSE event queues.
-Intentionally simple: no persistence, restarts lose in-flight jobs (acceptable limitation).
+Intentionally simple: no persistence. A restart loses in-flight jobs; their audits are
+moved to ERROR_PHASE_n at startup (sessions.recover_interrupted_sessions).
 """
 
 import asyncio
@@ -24,8 +25,9 @@ _event_queues: dict[str, asyncio.Queue] = {}
 _queues_lock = threading.Lock()
 
 # session_id → Lock serialising state-changing actions (approve / retry /
-# override): check-transition-submit must be atomic per session so a double
-# request cannot start two crews on one flow.
+# override): check-transition-save must be atomic per session so a double
+# request cannot start two crews on one flow. A phase job takes it too, but only
+# to save, never while a crew runs.
 _session_locks: dict[str, threading.Lock] = {}
 _session_locks_guard = threading.Lock()
 

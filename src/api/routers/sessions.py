@@ -1,6 +1,8 @@
 import logging
 import re
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from typing import Any
 
@@ -106,7 +108,11 @@ def _make_event_callback(session_id: str):
 
 
 def _get_or_load_flow(session_id: str) -> AuditFlow | None:
-    """Return in-memory flow, or load and cache from disk on miss."""
+    """Return in-memory flow, or load and cache from disk on miss.
+
+    409 if part of the stored audit cannot be read: the flow would lack it, and
+    saving that flow would erase it.
+    """
     flow = get_flow(session_id)
     if flow:
         return flow
@@ -114,12 +120,12 @@ def _get_or_load_flow(session_id: str) -> AuditFlow | None:
     if result is None:
         return None
     if not result.is_clean:
-        import logging
-
-        logging.getLogger(__name__).warning(
-            "Session %s loaded with schema mismatches: %s",
-            session_id,
-            result.skipped_fields,
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This audit can only be viewed: its stored "
+                f"{', '.join(result.skipped_fields)} cannot be read."
+            ),
         )
     set_flow(session_id, result.flow)
     return result.flow
@@ -371,21 +377,122 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
         set_job(job_id, "failed", "flow not found")
         return
     running_status, method_name, artifact = _PHASE_SPEC[phase]
+    started = flow.state.status == running_status
+    entries = len(flow.state.approval_trail)
     try:
         push_event(session_id, {"type": "status", "status": running_status})
         getattr(flow, method_name)(event_callback=_make_event_callback(session_id))
-        push_event(session_id, {"type": "status", "status": flow.state.status})
-        push_event(
-            session_id,
-            {"type": "complete", "status": flow.state.status, "artifact": artifact},
-        )
-        _repo.save(session_id, flow)
-        set_job(job_id, "completed")
+        with session_lock(session_id):
+            saved = _repo.save(session_id, flow)
     except Exception as exc:
         logger.exception("Phase %d failed for session %s", phase, session_id)
         reason = _safe_error_reason(exc)
-        push_event(session_id, {"type": "error", "reason": reason})
+        try:
+            if started:
+                _stop_phase(session_id, flow, phase, reason, entries)
+        except Exception:
+            logger.exception("Error status of session %s not saved", session_id)
         set_job(job_id, "failed", reason)
+        push_event(session_id, {"type": "error", "reason": reason})
+        return
+    if not saved:
+        if get_flow(session_id) is None:  # deleted while the phase ran
+            set_job(job_id, "failed", "the audit was deleted")
+            remove_flow(session_id)  # the event queue and lock this job made
+            return
+        # Memory has the only copy of the result. The next action saves it.
+        reason = "The result is not saved: the audit is not in the sessions file."
+        logger.error("Session %s: %s", session_id, reason)
+        set_job(job_id, "failed", reason)
+        push_event(session_id, {"type": "error", "reason": reason})
+        return
+    set_job(job_id, "completed")
+    push_event(session_id, {"type": "status", "status": flow.state.status})
+    push_event(
+        session_id,
+        {"type": "complete", "status": flow.state.status, "artifact": artifact},
+    )
+
+
+def _stop_phase(
+    session_id: str, flow: AuditFlow, phase: int, reason: str, entries: int
+) -> None:
+    """Move a phase whose job failed to ERROR_PHASE_n and save it.
+
+    ``entries`` is the trail length when the job started. A longer trail means
+    a reviewer already acted on the result, which saved it: nothing to stop.
+    """
+    with session_lock(session_id):
+        if len(flow.state.approval_trail) != entries:
+            return
+        if flow.state.status != f"ERROR_PHASE_{phase}":
+            # The run may have finished; unsaved, it counts as still running.
+            running = {"status": _PHASE_SPEC[phase][0]}
+            flow.restore(flow.state.model_copy(update=running))
+            flow.fail_phase(phase, reason)
+        _repo.save(session_id, flow)
+
+
+def recover_interrupted_sessions() -> None:
+    """At startup no phase job exists, so an audit stored as running was
+    interrupted: move it to ERROR_PHASE_n, from where it can be retried."""
+    phases = {spec[0]: phase for phase, spec in _PHASE_SPEC.items()}
+    try:
+        stored = list_sessions()
+    except Exception:
+        logger.exception("Stored sessions could not be read; none recovered")
+        return
+    for session_id, data in stored.items():
+        try:
+            phase = phases.get((data.get("state_snapshot") or {}).get("status"))
+            if phase is None or get_flow(session_id) is not None:
+                continue
+            flow = _get_or_load_flow(session_id)
+            if flow:
+                flow.fail_phase(phase, "The API stopped while it was running.")
+                _repo.save(session_id, flow)
+        except Exception:
+            logger.exception("Session %s could not be recovered", session_id)
+
+
+def _not_saved() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail="The change could not be saved. Try again.",
+    )
+
+
+@contextmanager
+def _action(session_id: str) -> Iterator[AuditFlow]:
+    """The flow, locked for one human action, which is undone if anything raises.
+
+    Submit a phase only after this block: by then the action is saved, so an
+    error must not undo it, and the job takes the lock itself.
+    """
+    with session_lock(session_id):
+        flow = _require_flow(session_id)
+        status = flow.state.status
+        if status.startswith("RUNNING_PHASE"):  # the crew is writing to the state
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot change the audit while a phase runs (status={status})",
+            )
+        before = flow.state.model_copy(deep=True)
+        try:
+            yield flow
+        except Exception:
+            flow.restore(before)
+            raise
+
+
+def _save_action(session_id: str, flow: AuditFlow) -> None:
+    """Save a human action, or fail with 503."""
+    try:
+        if not _repo.save(session_id, flow):
+            raise LookupError("the session is no longer stored")
+    except Exception as exc:
+        logger.exception("Session %s could not be saved", session_id)
+        raise _not_saved() from exc
 
 
 def _run_phase_1(session_id: str, job_id: str) -> None:
@@ -478,16 +585,25 @@ def _create_and_launch(
     flow.begin_phase_1()
     set_flow(session_id, flow)
 
-    save_session(
-        thread_id=session_id,
-        name=name,
-        scope_text=business_context,
-        status=flow.state.status,
-        created_at=created_at,
-        prepared_by=flow.state.prepared_by,
-    )
-    # Persist the snapshot (and the trail's first, chained entry) right away.
-    _repo.save(session_id, flow)
+    try:
+        save_session(
+            thread_id=session_id,
+            name=name,
+            scope_text=business_context,
+            status=flow.state.status,
+            created_at=created_at,
+            prepared_by=flow.state.prepared_by,
+            state_snapshot=flow.state.model_dump(mode="json"),
+        )
+        # Anchor the trail's first entry right away.
+        if not _repo.save(session_id, flow):
+            raise LookupError("the session is no longer stored")
+    except Exception as exc:
+        logger.exception("New session %s could not be saved", session_id)
+        remove_flow(session_id)
+        with suppress(Exception):
+            delete_session(session_id)
+        raise _not_saved() from exc
 
     job_id = str(uuid.uuid4())
     set_job(job_id, "running")
@@ -506,8 +622,15 @@ def _create_and_launch(
 
 @router.get("", response_model=list[SessionSummary])
 def list_all_sessions() -> list[SessionSummary]:
-    sessions = list_sessions()
-    return [_build_summary(sid, data) for sid, data in sessions.items()]
+    summaries = []
+    for sid, data in list_sessions().items():
+        try:
+            summary = _build_summary(sid, data)
+            summary.model_dump_json()  # text that is not UTF-8 fails here, alone
+            summaries.append(summary)
+        except Exception:
+            logger.exception("Stored session %s is malformed; not listed", sid)
+    return summaries
 
 
 @router.get("/{session_id}", response_model=SessionDetail)
@@ -575,7 +698,11 @@ def remove_session(
                     "audit is completed, so its work and approval trail are kept."
                 ),
             )
-        delete_session(session_id)
+        try:
+            delete_session(session_id)
+        except Exception as exc:
+            logger.exception("Session %s could not be deleted", session_id)
+            raise _not_saved() from exc
         remove_flow(session_id)
     logger.info(
         "Draft audit %s deleted by %r (%s)", session_id, deleted_by, identity_source
@@ -648,10 +775,9 @@ def approve_gate(
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)
 
-    # check-transition-submit is atomic per session: a concurrent duplicate
+    # check-transition-save is atomic per session: a concurrent duplicate
     # request blocks here, then sees the new status and gets a 409.
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
+    with _action(session_id) as flow:
         approve = {
             1: flow.begin_phase_2,
             2: flow.begin_phase_3,
@@ -699,13 +825,13 @@ def approve_gate(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         # Persist the sign-off before any crew runs.
-        _repo.save(session_id, flow)
-        if req.gate_number == 3:
-            next_status = flow.state.status
-        else:
-            _submit_phase(session_id, req.gate_number + 1)
-            next_status = f"RUNNING_PHASE_{req.gate_number + 1}"
+        _save_action(session_id, flow)
 
+    if req.gate_number == 3:
+        next_status = flow.state.status
+    else:
+        _submit_phase(session_id, req.gate_number + 1)
+        next_status = f"RUNNING_PHASE_{req.gate_number + 1}"
     return _summary(session_id, data, next_status)
 
 
@@ -722,18 +848,17 @@ def retry_phase(
     """
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
+    with _action(session_id) as flow:
         try:
             flow.retry_phase(req.phase, human_id, identity_source=source)
         except InvalidTransitionError as exc:
             raise _conflict(f"retry phase {req.phase}", flow, exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _repo.save(session_id, flow)
-        _submit_phase(session_id, req.phase)
-        next_status = flow.state.status
+        _save_action(session_id, flow)
 
+    _submit_phase(session_id, req.phase)
+    next_status = flow.state.status
     return _summary(session_id, data, next_status)
 
 
@@ -751,8 +876,7 @@ def override_qa_rejection(
     """
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
+    with _action(session_id) as flow:
         try:
             flow.override_qa_rejection(
                 req.phase, human_id, req.reason, identity_source=source
@@ -765,7 +889,7 @@ def override_qa_rejection(
             raise _blocked(f"override QA rejection for phase {req.phase}", exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _repo.save(session_id, flow)
+        _save_action(session_id, flow)
         next_status = flow.state.status
 
     return _summary(session_id, data, next_status, needs_input=True)
@@ -786,8 +910,7 @@ def return_for_rework(
     """
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
+    with _action(session_id) as flow:
         try:
             flow.return_for_rework(
                 req.phase, human_id, req.notes, identity_source=source
@@ -798,10 +921,10 @@ def return_for_rework(
             raise _blocked(f"return phase {req.phase}", exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _repo.save(session_id, flow)
-        _submit_phase(session_id, req.phase)
-        next_status = flow.state.status
+        _save_action(session_id, flow)
 
+    _submit_phase(session_id, req.phase)
+    next_status = flow.state.status
     return _summary(session_id, data, next_status)
 
 
@@ -828,8 +951,7 @@ def record_decision(
     """
     decided_by, source = who.resolve(req.decided_by, "decided_by")
     _require_session(session_id)
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
+    with _action(session_id) as flow:
         try:
             decision = flow.record_decision(
                 decision_type=req.decision_type,
@@ -845,7 +967,7 @@ def record_decision(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ReviewBlockedError as exc:
             raise _blocked(f"record a {req.decision_type} decision", exc) from exc
-        _repo.save(session_id, flow)
+        _save_action(session_id, flow)
     return ReviewDecisionRecord(**decision.model_dump(mode="json"), state="active")
 
 
