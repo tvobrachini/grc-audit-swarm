@@ -3,14 +3,17 @@ Offline: replay crews stand in for the model and AWS is moto."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 import httpx
 import pytest
 from openpyxl import load_workbook
+from pydantic import ValidationError
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -20,6 +23,7 @@ from evals.answer_key import load_answer_key  # noqa: E402
 from evals.mapping import map_finding, racm_controls  # noqa: E402
 from evals.pipeline import expand_racm  # noqa: E402
 from evals.qa_seeding import score_qa  # noqa: E402
+from swarm.llm_gateway import LLMResponseError  # noqa: E402
 
 REPLAY = Path(__file__).resolve().parent.parent / "evals" / "fixtures" / "replay"
 KEY = load_answer_key()
@@ -34,15 +38,13 @@ def _replay(out: Path, scenarios: str, *extra: str) -> tuple[int, str, dict]:
     return code, next(out.glob("*.md")).read_text(), data
 
 
-def _crash(monkeypatch, phase: int, times: int) -> None:
-    """Make the first ``times`` kickoffs of ``phase`` fail in each run."""
+def _crash(monkeypatch, phase: int, error: BaseException) -> None:
+    """Make every kickoff of ``phase`` fail."""
     kickoff = pipeline.ReplayCrew.kickoff
 
     def failing(self, inputs):
-        done = self._attempts.get(-1, 0)  # shared by the crews of one run
-        if self.phase == phase and done < times:
-            self._attempts[-1] = done + 1
-            raise RuntimeError("HTTP 401 | invalid\nx-api-key")
+        if self.phase == phase:
+            raise error
         return kickoff(self, inputs)
 
     monkeypatch.setattr(pipeline.ReplayCrew, "kickoff", failing)
@@ -51,7 +53,7 @@ def _crash(monkeypatch, phase: int, times: int) -> None:
 def test_unfinished_runs_are_incomplete_and_not_qa_rejections(
     monkeypatch, tmp_path, capsys
 ):
-    _crash(monkeypatch, phase=1, times=99)
+    _crash(monkeypatch, 1, RuntimeError("HTTP 500 | invalid\nreply"))
     code, md, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
     assert code == 3
     out = capsys.readouterr().out
@@ -59,23 +61,98 @@ def test_unfinished_runs_are_incomplete_and_not_qa_rejections(
     assert "missing: 4;" in out  # password policy and MFA, in both runs
     assert "INCOMPLETE" in md
     # The error text is one table cell: escaped, on one line.
-    assert "Planning crew error: HTTP 401 \\| invalid x-api-key |" in md
+    assert "Planning crew error: HTTP 500 \\| invalid reply |" in md
     run = data["scenarios"][0]["runs"][0]
-    assert run["qa_in_pipeline"]["1"] == {"attempts": 2, "qa_rejections": 0}
+    assert run["qa_in_pipeline"]["1"] == {"attempts": 1, "qa_rejections": 0}
     assert run["rejections"] == []
 
 
-def test_one_crash_is_retried_once_and_recorded(monkeypatch, tmp_path, capsys):
-    _crash(monkeypatch, phase=2, times=1)
+def test_a_crash_ends_the_run_and_is_not_retried(monkeypatch, tmp_path, capsys):
+    _crash(monkeypatch, 2, RuntimeError("malformed reply"))
     code, md, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
-    assert code == 0
-    assert "Phases that crashed and were retried once: 2." in capsys.readouterr().out
-    assert "| 2 | error_retried | Fieldwork crew error:" in md
+    assert code == 3
+    assert "run 1 stopped at ERROR_PHASE_2: Fieldwork crew error: malformed" in (
+        capsys.readouterr().out
+    )
+    assert "| 2 | error | Fieldwork crew error: malformed reply |" in md
     run = data["scenarios"][0]["runs"][0]
-    assert run["pipeline"]["completed"]
+    assert run["qa_in_pipeline"]["2"]["attempts"] == 1
     raw = json.loads((tmp_path / run["raw_file"]).read_text())
-    retries = [e for e in raw["approval_trail"] if e["action"] == "retry"]
-    assert [e["previous_status"] for e in retries] == ["ERROR_PHASE_2"]
+    assert not [e for e in raw["approval_trail"] if e["action"] == "retry"]
+
+
+def _http_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://provider.example/v1")
+    return httpx.HTTPStatusError(
+        f"HTTP {status} from anthropic/m: no",
+        request=request,
+        response=httpx.Response(status, request=request),
+    )
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+def test_a_refused_request_stops_the_evaluation(monkeypatch, tmp_path, capsys, status):
+    _crash(monkeypatch, 2, _http_error(status))
+    code, _, data = _replay(tmp_path, "all")
+    assert code == 3
+    assert [len(s["runs"]) for s in data["scenarios"]] == [1]
+    assert data["scenarios"][0]["runs"][0]["area_outcomes"]
+    out = capsys.readouterr().out
+    reason = f"Fieldwork crew error: HTTP {status} from anthropic/m: no"
+    assert f"{S01.id} run 1: stopped at ERROR_PHASE_2: {reason}. Files:" in out
+    assert (
+        "Not finished: not run, because the provider refused the request "
+        f"(HTTP {status}): {S01.id} (after run 1 of 2), s06-s3-account-bpa-mitigates, "
+        "s09-sox-change-and-logging, QA seeding"
+    ) in out
+
+
+@pytest.mark.parametrize(
+    ("code", "refused"), [(402, 402), ("401", 401), (429, None), ("no_credit", None)]
+)
+def test_a_refusal_in_an_http_200_reply_is_recorded(monkeypatch, code, refused):
+    error = {"code": code, "message": "HTTP 403 is only in the text"}
+    record = _call(monkeypatch, {}, error=error)
+    assert "HTTP 403 is only in the text" in record["error"]
+    assert record.get("refused") == refused
+
+
+def test_another_http_error_does_not_stop_the_evaluation(monkeypatch, tmp_path):
+    _crash(monkeypatch, 2, _http_error(500))
+    code, _, data = _replay(tmp_path, "s01,s06", "--skip-qa-seeding")
+    assert code == 3
+    assert [len(s["runs"]) for s in data["scenarios"]] == [2, 2]
+
+
+def test_a_refused_key_stops_qa_seeding(monkeypatch, tmp_path, capsys):
+    asked = []
+
+    def refusing(_decisions):
+        def review(seed_id, *_):
+            asked.append(seed_id)
+            raise _http_error(401)
+
+        return review
+
+    monkeypatch.setattr(eval_run, "replay_reviewer", refusing)
+    code, _, _ = _replay(tmp_path, "s06")
+    assert (code, len(asked)) == (3, 1)
+    assert "(HTTP 401): QA seeding (after review 1 of 12)" in capsys.readouterr().out
+
+
+def test_a_harness_error_keeps_the_events_before_it(monkeypatch, tmp_path):
+    def broken(*_):
+        raise RuntimeError("boom")
+
+    # s09 run 1: the harness overrides a rejection in phase 2, then this fails.
+    monkeypatch.setattr(pipeline.AuditFlow, "_reporting_inputs", broken)
+    code, _, data = _replay(tmp_path, "s09", "--skip-qa-seeding")
+    assert code == 3
+    run = data["scenarios"][0]["runs"][0]
+    assert run["pipeline"]["harness_error"] == "RuntimeError: boom"
+    events = [(e["phase"], e["event"]) for e in run["pipeline"]["events"]]
+    assert (2, "qa_overridden") in events
+    assert run["counts"]["rejections_overridden"] == 1
 
 
 def test_a_rejection_says_who_made_it_and_why(tmp_path, capsys):
@@ -127,6 +204,111 @@ def test_a_control_that_covers_two_areas_is_flagged_for_hand_review():
 
 def test_a_control_on_one_area_is_not_flagged():
     assert _score("MFA is on for every IAM user.", "Exception")["other_areas"] == []
+
+
+def _all_passed(tmp_path: Path, scenario: str, controls: dict[str, str]) -> tuple:
+    """Replay a run that passes every control, quoting the password policy."""
+    finding = {
+        "vault_id_reference": "@tool:get_iam_password_policy",
+        "exact_quote_from_evidence": '"MinimumPasswordLength": 14',
+        "tod_conclusion": "Effective",
+        "toe_conclusion": "Not tested",
+        "items_tested": 1,
+        "exceptions_noted": 0,
+        "result": "No exception",
+        "test_conclusion": "Meets the standard.",
+    }
+    run = {
+        "planning": {
+            "qa": {"approved": True},
+            "racm": {
+                "risks": {"RISK-01": "Unauthorised access."},
+                "controls": [
+                    {"control_id": i, "risk_id": "RISK-01", "description": text}
+                    for i, text in controls.items()
+                ],
+            },
+        },
+        "fieldwork": {
+            "qa": {"approved": True},
+            "working_papers": {
+                "findings": [{"control_id": i, **finding} for i in controls]
+            },
+        },
+        "reporting": {"qa": {"approved": True}},
+    }
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    data = {"scenario": KEY.scenario(scenario).id, "runs": [run]}
+    (fixture / "run.json").write_text(json.dumps(data))
+    out = tmp_path / "out"
+    args = ["--replay", str(fixture), "--out", str(out), "--skip-qa-seeding"]
+    code = eval_run.main(args)
+    return code, next(out.glob("*.md")).read_text(), _summary(out)
+
+
+def test_passes_without_evidence_are_in_the_headline(tmp_path, capsys):
+    code, md, _ = _all_passed(
+        tmp_path,
+        "s09-sox-change-and-logging",
+        {
+            "CM-01": "Program changes are approved before deployment.",
+            "LM-01": "CloudTrail logging is enabled in all regions.",
+        },
+    )
+    assert code == 0
+    line = "Passes without supporting evidence: 2 of 2 passes"
+    assert line in capsys.readouterr().out
+    assert line in md.split("## Aggregate")[0]
+
+
+def test_a_pass_that_quotes_another_controls_evidence_is_unsupported(tmp_path):
+    _, md, data = _all_passed(
+        tmp_path,
+        "s02-strong-baseline",
+        {
+            "AC-01": "The password policy enforces length and complexity.",
+            "AC-02": "MFA (multi-factor authentication) is on for every user.",
+        },
+    )
+    counts = data["aggregate"]["counts"]
+    assert (counts["passes"], counts["passes_without_evidence"]) == (2, 1)
+    listed = md.split("## Unsupported conclusions")[1].split("##")[0]
+    assert "| AC-02 | iam_mfa |" in listed and "AC-01" not in listed
+
+
+def test_a_pass_that_matches_no_area_is_in_the_headline(tmp_path, capsys):
+    # s09's key has no password policy, so the evidence it cites gives no area either.
+    _, md, _ = _all_passed(
+        tmp_path,
+        "s09-sox-change-and-logging",
+        {"AC-09": "Every person signs in with a hardware token as a second step."},
+    )
+    out = capsys.readouterr().out
+    assert "0 of 0 passes in a scored area" in out
+    line = "Findings that match no scored area, to check by hand: 1 (passed: 1)."
+    assert line in out
+    assert line in md.split("## Aggregate")[0]
+    listed = md.split("## Unmatched findings")[1].split("##")[0]
+    assert "| AC-09 |" in listed and "result No exception" in listed
+
+
+def test_a_match_made_only_by_the_cited_evidence_is_flagged(tmp_path, capsys):
+    _, md, data = _all_passed(
+        tmp_path,
+        "s04-mfa-gaps",
+        {
+            "AC-01": "The password policy enforces length and complexity.",
+            "AC-09": "Every person signs in with a hardware token as a second step.",
+        },
+    )
+    scores = data["scenarios"][0]["runs"][0]["finding_scores"]
+    assert [s["area"] for s in scores] == ["password_policy"] * 2
+    assert "only by the evidence they cite, to check by hand: 1." in (
+        capsys.readouterr().out
+    )
+    listed = md.split("## Controls to check by hand")[1].split("##")[0]
+    assert "| AC-09 | password_policy (correct" in listed and "AC-01" not in listed
 
 
 def test_failing_control_wrongly_not_tested_is_counted():
@@ -244,18 +426,143 @@ def test_an_interruption_keeps_the_finished_scenarios(monkeypatch, tmp_path):
     assert [len(s["runs"]) for s in data["scenarios"]] == [2, 2]
 
 
-def _call(monkeypatch, usage: dict, content: str = '{"approved": true}') -> dict:
-    """The record of a one-task crew whose provider answers ``content``."""
+def _summary(out: Path) -> dict:
+    return json.loads(next(out.glob("*.json")).read_text())
+
+
+def test_an_interrupted_scenario_keeps_its_finished_runs_and_calls(
+    monkeypatch, tmp_path, capsys
+):
+    call = {
+        "model_id": "gemini/m",
+        "served_model": "m",
+        "input_tokens": 10,
+        "output_tokens": 1,
+        "tokens_estimated": False,
+    }
+    monkeypatch.setattr(pipeline, "model_calls", lambda _crew: [call])
+    kickoff = pipeline.ReplayCrew.kickoff
+    started = []
+
+    def interrupted(self, inputs):
+        started.append(self.phase)
+        if started.count(2) == 2:  # fieldwork of run 2, in the first scenario
+            raise KeyboardInterrupt
+        return kickoff(self, inputs)
+
+    monkeypatch.setattr(pipeline.ReplayCrew, "kickoff", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _replay(tmp_path, "s01", "--skip-qa-seeding")
+    data = _summary(tmp_path)
+    assert data["aggregate"]["runs_completed"] == 1
+    assert data["incomplete"] == [f"not run yet: {S01.id} (after run 1 of 2)"]
+    assert data["usage"]["total"]["calls"] == len(started) == 5
+    assert data["usage"]["crashed"] == 1  # the interrupted call may be billed
+    out = capsys.readouterr().out
+    assert f"{S01.id} run 1: COMPLETED." in out
+    assert "Ended early by KeyboardInterrupt. Report: " in out
+
+
+def test_an_interrupted_qa_seeding_keeps_the_reviews_so_far(monkeypatch, tmp_path):
+    def reviewer(_decisions):
+        answers = iter([True] * 3)
+
+        def review(*_):
+            if (approved := next(answers, None)) is None:
+                raise KeyboardInterrupt
+            return {"approved": approved, "calls": []}
+
+        return review
+
+    monkeypatch.setattr(eval_run, "replay_reviewer", reviewer)
+    with pytest.raises(KeyboardInterrupt):
+        _replay(tmp_path, "s06")
+    data = _summary(tmp_path)
+    assert data["incomplete"] == ["not run yet: QA seeding (after review 3 of 12)"]
+    saved = json.loads(next(tmp_path.glob("*/qa_seeding.json")).read_text())
+    assert len(saved["decisions"]) == 3
+
+
+def test_an_error_in_mid_run_is_not_a_refusal(monkeypatch, tmp_path, capsys):
+    score = eval_run.score_record
+
+    def broken(record, *args):
+        if record["run"] == 2:
+            raise KeyError("area")
+        return score(record, *args)
+
+    monkeypatch.setattr(eval_run, "score_record", broken)
+    with pytest.raises(KeyError):
+        _replay(tmp_path, "s01", "--skip-qa-seeding")
+    assert "refused" not in capsys.readouterr().err
+    assert _summary(tmp_path)["aggregate"]["runs_total"] == 1
+
+
+def _disk_full(monkeypatch, name: str, after: int) -> None:
+    """Writes of files named ``name`` (a pattern) stop half-way, from number ``after`` + 1 on."""
+    write_text = Path.write_text
+    written = []
+
+    def failing(self, data, *args, **kwargs):
+        if re.match(name, self.name):
+            written.append(self)
+            if len(written) > after:
+                write_text(self, data[:20], *args, **kwargs)
+                raise OSError(28, "No space left on device")
+        return write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", failing)
+
+
+def test_a_failed_write_keeps_the_good_run_json(monkeypatch, tmp_path, capsys):
+    _disk_full(monkeypatch, r"run\.json", after=1)
+    code, _, data = _replay(tmp_path, "s06", "--skip-qa-seeding")
+    assert code == 3
+    raw = tmp_path / data["scenarios"][0]["runs"][0]["raw_file"]
+    assert json.loads(raw.read_text())["racm"]
+    out = capsys.readouterr().out
+    assert (
+        f"Not finished: {data['scenarios'][0]['id']} run 1 files not written: " in out
+    )
+    assert "No space left on device" in out
+
+
+@pytest.mark.parametrize("suffix", ["json", "md"])
+def test_a_failed_write_keeps_the_last_good_summary(monkeypatch, tmp_path, suffix):
+    _disk_full(monkeypatch, rf"\d{{4}}-.*replay\.{suffix}", after=1)
+    with pytest.raises(OSError):
+        _replay(tmp_path, "s01,s06", "--skip-qa-seeding")
+    assert _summary(tmp_path)["aggregate"]["runs_total"] >= 1
+    assert "## Reading this report" in next(tmp_path.glob("*.md")).read_text()
+
+
+def test_missing_run_files_are_in_the_headline(monkeypatch, tmp_path, capsys):
+    def broken(*_):
+        raise ValueError("bad sheet")
+
+    monkeypatch.setattr(eval_run, "write_run_files", broken)
+    code, md, _ = _replay(tmp_path, "s06", "--skip-qa-seeding")
+    assert code == 3
+    line = "run 1 files not written: ValueError: bad sheet"
+    assert line in md.split("## Aggregate")[0]
+    assert line in capsys.readouterr().out
+
+
+def _call(monkeypatch, usage: dict, *replies: str, error: dict | None = None) -> dict:
+    """The record of a crew of two tasks, whose provider answers ``replies``."""
     from swarm.crews._compat import LLM, Agent, Crew, Task
     from swarm.schema import QA_PushbackSchema
 
-    body = {
-        "model": "served-model-2026-12",
-        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
-        "usage": usage,
-    }
+    contents = iter(replies or ['{"approved": true}'] * 2)
 
     def post(url, **_):
+        message = {"content": next(contents)}
+        body = {
+            "model": "served-model-2026-12",
+            "choices": [{"message": message, "finish_reason": "stop"}],
+            "usage": usage,
+            "error": error,
+        }
         return httpx.Response(200, json=body, request=httpx.Request("POST", url))
 
     monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
@@ -265,7 +572,9 @@ def _call(monkeypatch, usage: dict, content: str = '{"approved": true}') -> dict
         for name in ("first_task", "qa_gate_task")
     ]
     log: list[dict] = []
-    pipeline.RecordingCrew(Crew(agents=[agent], tasks=tasks), 1, log).kickoff({})
+    crew = pipeline.RecordingCrew(Crew(agents=[agent], tasks=tasks), 1, log)
+    with contextlib.suppress(ValidationError, LLMResponseError):
+        crew.kickoff({})
     return log[0]
 
 
@@ -278,6 +587,15 @@ def test_call_receipts_name_the_served_model_and_estimated_tokens(monkeypatch):
     assert (call["input_tokens"], call["tokens_estimated"]) == (900, False)
     assert "cost_usd" not in call  # it comes from placeholder prices
     assert _call(monkeypatch, {})["calls"][0]["tokens_estimated"] is True
+
+
+def test_a_crash_keeps_the_drafts_that_were_finished(monkeypatch):
+    record = _call(monkeypatch, {}, '{"approved": true}', "Wrong: no MFA.")
+    assert "Wrong: no MFA." in record["error"]
+    assert record["outputs"] == {
+        "first_task": {"approved": True, "rejection_reason": None}
+    }
+    assert len(record["calls"]) == 1
 
 
 def test_output_tokens_include_thinking_counted_only_in_the_total(monkeypatch):

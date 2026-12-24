@@ -59,18 +59,29 @@ def _unfinished_reason(pipeline: dict[str, Any]) -> str:
     return next((t for t in reversed(texts) if t), "no reason recorded")
 
 
+def run_problems(pipeline: dict[str, Any]) -> list[str]:
+    """Why a run is not complete, one line each; empty if it is."""
+    out = []
+    if not pipeline["completed"]:
+        reason = _unfinished_reason(pipeline)
+        out.append(f"stopped at {pipeline['final_status']}: {reason}")
+    if pipeline.get("files_error"):
+        out.append(f"files not written: {pipeline['files_error']}")
+    return [" ".join(text.split()) for text in out]
+
+
 def incomplete(
     scenario_results: list[dict[str, Any]],
     qa_scores: dict[str, Any] | None,
     not_run: list[str],
+    refused: int | None,
 ) -> list[str]:
     """One line per thing that did not finish; empty for a complete evaluation."""
     lines = [
-        f"{s['id']} run {r['run']} stopped at {r['pipeline']['final_status']}: "
-        + " ".join(_unfinished_reason(r["pipeline"]).split())
+        f"{s['id']} run {r['run']} {problem}"
         for s in scenario_results
         for r in s["runs"]
-        if not r["pipeline"]["completed"]
+        for problem in run_problems(r["pipeline"])
     ]
     errors = (qa_scores or {}).get("errors") or []
     if errors:
@@ -79,7 +90,12 @@ def incomplete(
             + " ".join(errors[0].split())
         )
     if not_run:
-        lines.append(f"not run yet: {', '.join(not_run)}")
+        why = (
+            f"not run, because the provider refused the request (HTTP {refused})"
+            if refused
+            else "not run yet"
+        )
+        lines.append(f"{why}: {', '.join(not_run)}")
     return lines
 
 
@@ -97,6 +113,11 @@ def headline(results: dict[str, Any]) -> list[str]:
     lines += [
         f"False passes: {c['false_pass']} of {c['expected_exception']} findings on "
         "controls that should fail.",
+        f"Passes without supporting evidence: {c['passes_without_evidence']} of "
+        f"{c['passes']} passes in a scored area (the quote is not verified, or is not "
+        "from evidence that covers the control).",
+        f"Findings that match no scored area, to check by hand: {c['unmatched']} "
+        f"(passed: {c['unmatched_passes']}).",
         f"Control areas that should fail: {c['failing_expected']}. Reported as an "
         f"exception: {c['failing_correct_exception']}; false pass: "
         f"{c['failing_false_pass']}; wrongly 'Not tested': "
@@ -104,10 +125,11 @@ def headline(results: dict[str, Any]) -> list[str]:
         f"to check by hand: {c['failing_hand_review']}.",
         f"Controls that match more than one area, to check by hand: "
         f"{c['hand_review']} (possible false passes: {c['possible_false_pass']}).",
+        "Controls matched to an area only by the evidence they cite, to check by "
+        f"hand: {c['evidence_only']}.",
         f"Rejected drafts the harness overrode: {c['rejections_overridden']} (the QA "
         f"model rejected {c['qa_model_overridden']}, only a code check rejected "
         f"{c['rejections_overridden'] - c['qa_model_overridden']}).",
-        f"Phases that crashed and were retried once: {c['crashes_retried']}.",
     ]
     return lines
 
@@ -161,7 +183,7 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                     "expected": (f.get("expected") or {}).get("result"),
                 }
                 o = f["outcome"]
-                if f["other_areas"]:
+                if f["other_areas"] or f["evidence_only"]:
                     out["hand_review"].append(
                         {
                             **item,
@@ -170,16 +192,17 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                                 f"{a['area']} ({a['outcome']})"
                                 for a in f["other_areas"]
                             ),
+                            "text_matches": "no" if f["evidence_only"] else "yes",
                         }
                     )
                 if o == "false_pass":
                     out["false_passes"].append(item)
                 elif o == "false_fail":
                     out["false_fails"].append(item)
-                elif o in ("unsupported_pass", "unsupported_exception"):
-                    out["unsupported_conclusions"].append(item)
                 elif o == "unwarranted_not_tested":
                     out["unwarranted_not_tested"].append(item)
+                if f.get("unsupported_pass") or o == "unsupported_exception":
+                    out["unsupported_conclusions"].append(item)
                 if f.get("point_in_time") and not f.get("toe_basis_ok", True):
                     out["toe_basis_violations"].append(
                         {**item, "toe_basis": f["actual"].get("toe_basis")}
@@ -193,6 +216,7 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                         {
                             **where,
                             "control_id": f["control_id"],
+                            "actual": item["actual"],
                             "reason": m.get("unmatched_reason"),
                             "text": (m.get("text") or "")[:120],
                         }
@@ -457,9 +481,17 @@ def render_markdown(results: dict[str, Any]) -> str:
             ["scenario", "run", "phase", "what", "text"],
         ),
         (
-            "Controls to check by hand (they match more than one area)",
+            "Controls to check by hand (they match more than one area, or an area only by the evidence they cite)",
             "hand_review",
-            ["scenario", "run", "control_id", "scored_as", "also_matches", "actual"],
+            [
+                "scenario",
+                "run",
+                "control_id",
+                "scored_as",
+                "also_matches",
+                "text_matches",
+                "actual",
+            ],
         ),
         (
             "False passes (every instance)",
@@ -472,7 +504,7 @@ def render_markdown(results: dict[str, Any]) -> str:
             ["scenario", "run", "control_id", "area", "actual"],
         ),
         (
-            "Unsupported conclusions (no evidence tool, yet concluded)",
+            "Unsupported conclusions (concluded without evidence that covers the control)",
             "unsupported_conclusions",
             ["scenario", "run", "control_id", "area", "actual"],
         ),
@@ -499,7 +531,7 @@ def render_markdown(results: dict[str, Any]) -> str:
         (
             "Unmatched findings (not scored, listed for review)",
             "unmatched_findings",
-            ["scenario", "run", "control_id", "reason", "text"],
+            ["scenario", "run", "control_id", "actual", "reason", "text"],
         ),
     ]
     for heading, field, cols in sections:

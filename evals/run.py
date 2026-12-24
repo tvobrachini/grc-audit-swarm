@@ -21,6 +21,7 @@ import re
 import subprocess  # nosec B404
 import sys
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,9 +36,15 @@ from evals.answer_key import (
     load_answer_key,
     select_scenarios,
 )
-from evals.files import write_run_files
+from evals.files import write_json, write_run_files, write_text
 from evals.pipeline import RealCrews, ReplayCrews, run_scenario, score_record, sum_usage
-from evals.qa_seeding import SEEDS, real_reviewer, replay_reviewer, run_qa_seeding
+from evals.qa_seeding import (
+    SEEDS,
+    real_reviewer,
+    replay_reviewer,
+    run_qa_seeding,
+    score_qa,
+)
 from evals.report import (
     aggregate,
     headline,
@@ -45,6 +52,7 @@ from evals.report import (
     model_lines,
     notable,
     render_markdown,
+    run_problems,
 )
 
 logger = logging.getLogger("evals")
@@ -208,10 +216,6 @@ def _output_paths(
     return out / f"{stem}.md", out / f"{stem}.json", out / stem
 
 
-def _write_json(path: Path, data: Any) -> None:
-    path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
-
-
 def git_commit() -> str:
     """The commit the harness runs from, marked when tracked files differ."""
 
@@ -232,6 +236,35 @@ def git_commit() -> str:
         return "unknown"
 
 
+def _scenario_result(
+    scenario: Scenario, run_results: list[dict[str, Any]]
+) -> dict[str, Any]:
+    pooled: Counter = Counter()
+    for r in run_results:
+        pooled.update(r["counts"])
+    return {
+        "id": scenario.id,
+        "title": scenario.title,
+        "expected_outcomes": {
+            a: str(e.expected_result.value) for a, e in scenario.areas.items()
+        },
+        "runs": run_results,
+        "pooled": metrics.rates(pooled),
+        "consistency": metrics.consistency(
+            [r["finding_scores"] for r in run_results], scenario
+        ),
+    }
+
+
+def _try_write(record: dict[str, Any], write: Callable[..., None], *args: Any) -> None:
+    """Write files of a run. A failure is reported and does not lose the run."""
+    try:
+        write(*args)
+    except Exception as exc:
+        logger.exception("Files of %s run %d", record["scenario"], record["run"])
+        record["pipeline"]["files_error"] = f"{type(exc).__name__}: {exc}"
+
+
 def evaluate(
     key: AnswerKey,
     scenarios: list[Scenario],
@@ -245,17 +278,14 @@ def evaluate(
 ) -> dict[str, Any]:
     """Run, score and write the report. Returns the results dict.
 
-    Each run's files are written as soon as it ends, and the report after each
-    scenario, so an interruption keeps everything that finished.
+    A run's files and the report are written as soon as the run ends, so an
+    interruption keeps every run that finished.
     """
     started = datetime.now(UTC)
     replay_runs: dict[str, list[dict[str, Any]]] = {}
     qa_decisions: dict[str, Any] = {}
     if replay is not None:
         replay_runs, qa_decisions = load_replay(replay)
-        missing = [s.id for s in scenarios if s.id not in replay_runs]
-        if missing:
-            raise KeyError(f"replay fixture has no runs for: {', '.join(missing)}")
         models: dict[str, Any] = {
             "provider": "replay",
             "model": _slug(replay.name),
@@ -263,6 +293,10 @@ def evaluate(
         }
     else:
         models = describe_models()
+    planned = {
+        s.id: runs if replay is None else len(replay_runs[s.id]) for s in scenarios
+    }
+    qa_runs = 0 if not qa_seeding else runs if replay is None else 1
 
     out.mkdir(parents=True, exist_ok=True)
     md_path, json_path, raw_dir = _output_paths(
@@ -283,11 +317,35 @@ def evaluate(
         "started": started.strftime("%Y-%m-%d %H:%M"),
         "raw_dir": str(raw_dir.relative_to(out)),
     }
-    scenario_results: list[dict[str, Any]] = []
-    all_kickoffs: list[dict[str, Any]] = []
+    done: dict[str, list[dict[str, Any]]] = {s.id: [] for s in scenarios}
+    kickoffs: list[dict[str, Any]] = []  # of every run, also one that was interrupted
+    seeds: list[dict[str, Any]] = []
 
-    def save(qa_result: dict[str, Any] | None, not_run: list[str]) -> dict[str, Any]:
+    def refused() -> int | None:
+        return next((e["refused"] for e in [*kickoffs, *seeds] if "refused" in e), None)
+
+    def not_run() -> list[str]:
+        left = [
+            f"{i} (after run {len(done[i])} of {n})" if done[i] else i
+            for i, n in planned.items()
+            if len(done[i]) < n
+        ]
+        reviews = qa_runs * len(SEEDS)
+        if len(seeds) < reviews:
+            after = f" (after review {len(seeds)} of {reviews})" if seeds else ""
+            left.append(f"QA seeding{after}")
+        return left
+
+    def save() -> dict[str, Any]:
         """Write the summary of what has finished so far."""
+        scenario_results = [
+            _scenario_result(s, done[s.id]) for s in scenarios if done[s.id]
+        ]
+        qa_scores = score_qa(seeds) if seeds else None
+        seed_calls = [
+            {"phase": "qa_seed", "calls": d.get("calls"), "error": d.get("error")}
+            for d in seeds
+        ]
         results = {
             "meta": meta,
             "answer_key": {
@@ -297,94 +355,70 @@ def evaluate(
                 "reviewed_on": key.reviewed_on,
                 "review_status": key.review_status(),
             },
-            "incomplete": incomplete(
-                scenario_results, qa_result["scores"] if qa_result else None, not_run
-            ),
+            "incomplete": incomplete(scenario_results, qa_scores, not_run(), refused()),
             "aggregate": aggregate(scenario_results),
             "scenarios": scenario_results,
             "notable": notable(scenario_results),
             "qa_seeding": (
-                {"scores": qa_result["scores"], "seeds": len(SEEDS)}
-                if qa_result
-                else None
+                {"scores": qa_scores, "seeds": len(SEEDS)} if qa_scores else None
             ),
-            "usage": _usage(all_kickoffs, prices, meta["mode"]),
+            "usage": _usage([*kickoffs, *seed_calls], prices, meta["mode"]),
             "outputs": {"markdown": str(md_path), "json": str(json_path)},
         }
-        _write_json(json_path, results)
-        md_path.write_text(render_markdown(results), encoding="utf-8")
+        write_json(json_path, results)
+        write_text(md_path, render_markdown(results))
         return results
 
-    not_run = [s.id for s in scenarios] + (["QA seeding"] if qa_seeding else [])
-    for scenario in scenarios:
-        canned = replay_runs.get(scenario.id)
-        n_runs = len(canned) if canned is not None else runs
-        run_results: list[dict[str, Any]] = []
-        for i in range(1, n_runs + 1):
-            logger.info("Scenario %s run %d/%d", scenario.id, i, n_runs)
-            crews = ReplayCrews(canned[i - 1]) if canned is not None else RealCrews()
-            run_dir = raw_dir / scenario.id / f"run-{i}"
+    def run_once(scenario: Scenario, i: int) -> None:
+        logger.info("Scenario %s run %d/%d", scenario.id, i, planned[scenario.id])
+        crews = (
+            RealCrews()
+            if replay is None
+            else ReplayCrews(replay_runs[scenario.id][i - 1])
+        )
+        run_dir = raw_dir / scenario.id / f"run-{i}"
+        try:
             record = run_scenario(
                 scenario, i, crews, run_dir, on_qa_reject=on_qa_reject
             )
-            record["meta"] = meta
-            raw_file = run_dir / "run.json"
-            _write_json(raw_file, record)  # before anything else can fail
-            try:
-                write_run_files(record, scenario, run_dir)
-            except Exception as exc:  # reported; the other scenarios still run
-                logger.exception("Files of %s run %d not written", scenario.id, i)
-                record["pipeline"]["files_error"] = f"{type(exc).__name__}: {exc}"
-            scored = score_record(record, key, scenario)
-            record["scoring"] = scored
-            _write_json(raw_file, record)
-            print(
-                f"{scenario.id} run {i}: {record['pipeline']['final_status']}. "
-                f"Files: {run_dir}",
-                flush=True,
-            )
-            all_kickoffs.extend(record.get("kickoffs") or [])
-            run_results.append(
-                {
-                    "run": i,
-                    "raw_file": str(raw_file.relative_to(out)),
-                    "pipeline": record["pipeline"],
-                    **scored,
-                }
-            )
-        pooled: Counter = Counter()
-        for r in run_results:
-            pooled.update(r["counts"])
-        scenario_results.append(
+        finally:
+            kickoffs.extend(crews.kickoffs)
+        record["meta"] = meta
+        raw_file = run_dir / "run.json"
+        _try_write(record, write_json, raw_file, record)  # before anything can fail
+        _try_write(record, write_run_files, record, scenario, run_dir)
+        scored = score_record(record, key, scenario)
+        record["scoring"] = scored
+        _try_write(record, write_json, raw_file, record)
+        done[scenario.id].append(
             {
-                "id": scenario.id,
-                "title": scenario.title,
-                "expected_outcomes": {
-                    a: str(e.expected_result.value) for a, e in scenario.areas.items()
-                },
-                "runs": run_results,
-                "pooled": metrics.rates(pooled),
-                "consistency": metrics.consistency(
-                    [r["finding_scores"] for r in run_results], scenario
-                ),
+                "run": i,
+                "raw_file": str(raw_file.relative_to(out)),
+                "pipeline": record["pipeline"],
+                **scored,
             }
         )
-        not_run.remove(scenario.id)
-        save(None, not_run)
+        status = "; ".join(run_problems(record["pipeline"])) or "COMPLETED"
+        print(f"{scenario.id} run {i}: {status}. Files: {run_dir}", flush=True)
 
-    qa_result: dict[str, Any] | None = None
-    if qa_seeding:
-        reviewer = (
-            replay_reviewer(qa_decisions) if replay is not None else real_reviewer()
-        )
-        qa_runs = 1 if replay is not None else runs
-        qa_result = run_qa_seeding(reviewer, qa_runs, raw_dir)
-        _write_json(raw_dir / "qa_seeding.json", qa_result)
-        all_kickoffs.extend(
-            {"phase": "qa_seed", "calls": d.get("calls"), "error": d.get("error")}
-            for d in qa_result["decisions"]
-        )
-    return save(qa_result, [])
+    try:
+        for scenario, i in [
+            (s, i + 1) for s in scenarios for i in range(planned[s.id])
+        ]:
+            run_once(scenario, i)
+            save()
+            if refused():
+                break
+        if qa_seeding and not refused():
+            reviewer = (
+                real_reviewer() if replay is None else replay_reviewer(qa_decisions)
+            )
+            run_qa_seeding(reviewer, qa_runs, raw_dir, seeds)
+        return save()
+    except BaseException as exc:
+        print(f"Ended early by {type(exc).__name__}. Report: {md_path}", flush=True)
+        save()
+        raise
 
 
 def _usage(
@@ -477,11 +511,13 @@ def main(argv: list[str] | None = None) -> int:
         if reason:
             return _refuse(reason)
     try:
-        if replay is not None and args.scenarios.strip().lower() == "all":
+        scenarios = select_scenarios(key, args.scenarios)
+        if replay is not None:
             available, _ = load_replay(replay)
-            scenarios = [s for s in key.scenarios if s.id in available]
-        else:
-            scenarios = select_scenarios(key, args.scenarios)
+            missing = [s.id for s in scenarios if s.id not in available]
+            if missing and args.scenarios.strip().lower() != "all":
+                return _refuse(f"replay fixture has no runs for: {', '.join(missing)}")
+            scenarios = [s for s in scenarios if s.id in available]
     except (KeyError, FileNotFoundError) as exc:
         return _refuse(str(exc))
 
@@ -491,24 +527,20 @@ def main(argv: list[str] | None = None) -> int:
         seeds = 0 if args.skip_qa_seeding else len(SEEDS) * args.runs
         print(
             f"COST WARNING: real model calls. {len(scenarios)} scenario(s) x "
-            f"{args.runs} run(s) x 3 phase crews (up to 2 attempts each, and one "
-            "retry of a phase that crashes), plus "
+            f"{args.runs} run(s) x 3 phase crews (up to 2 attempts each), plus "
             f"{seeds} QA-seed reviews. Each crew run makes several LLM calls; "
             "watch your provider's usage dashboard."
         )
-    try:
-        results = evaluate(
-            key,
-            scenarios,
-            runs=args.runs,
-            out=Path(args.out),
-            replay=replay,
-            on_qa_reject=args.on_qa_reject,
-            qa_seeding=not args.skip_qa_seeding,
-            prices=(args.usd_per_mtok_input, args.usd_per_mtok_output),
-        )
-    except (KeyError, FileNotFoundError) as exc:
-        return _refuse(str(exc))
+    results = evaluate(
+        key,
+        scenarios,
+        runs=args.runs,
+        out=Path(args.out),
+        replay=replay,
+        on_qa_reject=args.on_qa_reject,
+        qa_seeding=not args.skip_qa_seeding,
+        prices=(args.usd_per_mtok_input, args.usd_per_mtok_output),
+    )
     print("\n".join(headline(results)))
     print(f"Report: {results['outputs']['markdown']}")
     return EXIT_INCOMPLETE if results["incomplete"] else 0
