@@ -643,7 +643,8 @@ class DeficiencyEvaluationSetSchema(BaseModel):
         default_factory=list,
         description=(
             "One entry per deficiency or aggregated group. Every finding with "
-            "result Exception must appear in exactly one entry."
+            "result Exception must be covered by an entry and should appear in "
+            "only one."
         ),
     )
 
@@ -665,8 +666,8 @@ class FinalReportSchema(BaseModel):
     compliance_tone_approved: bool = Field(
         ...,
         description=(
-            "The tone QA's verdict on this draft. Set in code; False on a "
-            "rejected draft, also after a supervisor overrides the rejection."
+            "The tone QA's verdict on this draft. Set in code. True on a draft "
+            "rejected only by a code check; a supervisor override never changes it."
         ),
     )
     deficiency_evaluations: list[DeficiencyEvaluationSchema] = Field(

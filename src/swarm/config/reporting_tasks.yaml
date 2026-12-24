@@ -26,7 +26,7 @@ drafting_task:
   expected_output: "A detailed drafting of the technical report."
 
 executive_summary_task:
-  description: "Consume the Draft Audit Report. Distill the most significant deficiencies (by their proposed classification) and any scope limitations into a succinct Executive Summary."
+  description: "Consume the Draft Audit Report. Distill the most significant deficiencies (by their proposed classification) and any scope limitations into a succinct Executive Summary.{tone_qa_feedback}"
   expected_output: "Board-ready Executive Summary overview."
 
 tone_qa_task:
@@ -40,5 +40,5 @@ generate_oscal_sar_task:
     Authoritative findings index from the Phase 2 working papers (control_id | result (ToD; ToE) | vault_id):
     {findings_index}
 
-    Create one observation per finding in the index: put its control_id in subjects and its vault_id in relevant_evidence exactly as listed (never invent IDs; use an empty list where the index says '(no evidence)'), and use the draft report for the narrative description. Include the required import_ap field referencing the assessment plan this audit was conducted against (use the audit theme as the href if no formal OSCAL assessment plan document exists).
+    Create one observation per finding in the index: put its control_id in subjects and its vault_id in relevant_evidence exactly as listed (never invent IDs; use an empty list where the index says '(no evidence)'), and use the draft report for the narrative description. Include the required import_ap field referencing the assessment plan this audit was conducted against (use the audit theme as the href if no formal OSCAL assessment plan document exists).{tone_qa_feedback}
   expected_output: "A complete OSCAL_SAR_Schema object, including import_ap."

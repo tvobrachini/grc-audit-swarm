@@ -38,6 +38,7 @@ from evals.answer_key import AnswerKey, Scenario
 from evals.aws_sim import simulated_account
 from swarm.audit_flow import AuditFlow
 from swarm.crews.result_adapter import CrewResultAdapter
+from swarm.demo import scale_from_guidance
 from swarm.evidence import EvidenceAssuranceProtocol
 from swarm.schema import (
     Control,
@@ -262,7 +263,10 @@ class ReplayCrew:
                 name="deficiency_evaluation_task",
                 pydantic=DeficiencyEvaluationSetSchema.model_validate(
                     {
-                        "deficiency_scale": spec.get("deficiency_scale"),
+                        "deficiency_scale": spec.get("deficiency_scale")
+                        or scale_from_guidance(
+                            str(inputs.get("deficiency_scale_guidance", ""))
+                        ),
                         "evaluations": spec.get("deficiency_evaluations") or [],
                     }
                 ),

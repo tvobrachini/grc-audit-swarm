@@ -367,6 +367,14 @@ def test_replay_crew_qa_sequence_and_full_racm():
     assert racm.theme == "T" and racm.risks[0].controls[0].control_id == "C1"
 
 
+@pytest.mark.parametrize("scale", ["ICFR deficiency scale", "Risk rating"])
+def test_replay_without_a_scale_uses_the_one_the_task_gives(scale):
+    result = ReplayCrew(3, {}, {}).kickoff(
+        {"deficiency_scale_guidance": f"Use the {scale}."}
+    )
+    assert result.tasks_output[0].pydantic.deficiency_scale == scale
+
+
 # ── QA seeding ───────────────────────────────────────────────────────────────
 
 V = {

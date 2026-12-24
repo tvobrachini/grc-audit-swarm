@@ -36,11 +36,13 @@ SUMMARY = "One High-rated deficiency: customer data is publicly readable."
 NARRATIVE = "Bucket policy allows public reads."
 
 
-def _evaluation(classification: str) -> DeficiencyEvaluationSchema:
+def _evaluation(
+    classification: str, covered: str = "CTRL-01"
+) -> DeficiencyEvaluationSchema:
     return DeficiencyEvaluationSchema(
         deficiency_id="DEF-01",
         title="Public access",
-        related_findings=["CTRL-01"],
+        related_findings=[covered],
         compensating_controls="None identified",
         likelihood="High",
         magnitude="High",
@@ -79,12 +81,16 @@ class _Model:
         self.approved = approved
         self.draft = draft
         self.prompts: dict[type, str] = {}
+        self.sent: list[str] = []
+        self.covered = "CTRL-01"
 
     def __call__(self, *, spec, system_prompt, user_prompt, response_model):
         self.prompts[response_model] = user_prompt
+        self.sent.append(user_prompt)
         if response_model is DeficiencyEvaluationSetSchema:
             return DeficiencyEvaluationSetSchema(
-                deficiency_scale="Risk rating", evaluations=[_evaluation("High")]
+                deficiency_scale="Risk rating",
+                evaluations=[_evaluation("High", self.covered)],
             )
         if response_model is QA_PushbackSchema:
             reason = None if self.approved else "Softened."
@@ -158,6 +164,22 @@ def test_every_part_of_the_report_was_in_the_qa_prompt(monkeypatch):
     assert report.oscal_sar.results[0].observations[0].description in reviewed
 
 
+def test_every_reviewed_task_gets_the_rejection_reason(monkeypatch):
+    """Five tasks per attempt; the QA task itself is the last."""
+    model = _Model(approved=False)
+    _run(model, monkeypatch)
+    first, retry = model.sent[:5], model.sent[5:]
+    assert len(retry) == 5
+    assert ["Softened." in p for p in first[:4]] == [False] * 4
+    assert ["Softened." in p for p in retry[:4]] == [True] * 4
+
+
+def test_oscal_task_sees_the_evaluation_it_is_judged_against(monkeypatch):
+    model = _Model()
+    _run(model, monkeypatch)
+    assert '"classification": "High"' in model.prompts[OSCAL_SAR_Schema]
+
+
 def test_rejected_draft_says_the_tone_was_not_approved(monkeypatch):
     flow = _run(_Model(approved=False), monkeypatch)
     assert flow.state.status == "QA_REJECTED_PHASE_3"
@@ -174,3 +196,18 @@ def test_blank_draft_is_an_error_not_an_empty_report(draft, monkeypatch):
     flow = _run(_Model(draft=draft), monkeypatch)
     assert flow.state.status == "ERROR_PHASE_3"
     assert flow.state.final_report is None
+
+
+def test_blank_draft_that_qa_also_rejects_leaves_nothing_to_override(monkeypatch):
+    flow = _run(_Model(approved=False, draft=""), monkeypatch)
+    assert flow.state.status == "QA_REJECTED_PHASE_3"
+    assert flow.state.final_report is None
+
+
+def test_tone_verdict_is_not_changed_by_a_code_check(monkeypatch):
+    model = _Model()
+    model.covered = "CTRL-99"
+    flow = _run(model, monkeypatch)
+    assert flow.state.status == "QA_REJECTED_PHASE_3"
+    assert flow.state.final_report is not None
+    assert flow.state.final_report.compliance_tone_approved is True

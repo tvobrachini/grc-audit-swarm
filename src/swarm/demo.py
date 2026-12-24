@@ -496,7 +496,7 @@ def _demo_evaluation(
     )
 
 
-def _scale_from_guidance(guidance: str) -> DeficiencyScale:
+def scale_from_guidance(guidance: str) -> DeficiencyScale:
     if DeficiencyScale.ICFR.value in (guidance or ""):
         return DeficiencyScale.ICFR
     return DeficiencyScale.RISK_RATING
@@ -515,7 +515,12 @@ def demo_final_report(
     for f in papers.findings:
         counts[str(f.result)] = counts.get(str(f.result), 0) + 1
     tally = ", ".join(f"{n} × {res}" for res, n in sorted(counts.items())) or "none"
-    flagged = [f for f in papers.findings if f.preliminary_deficiency]
+    # Same rule as linters.deficiency_completeness, which Gate 3 enforces.
+    flagged = [
+        f
+        for f in papers.findings
+        if f.result == FindingResult.EXCEPTION or f.preliminary_deficiency
+    ]
     evaluations = [_demo_evaluation(i, f, scale) for i, f in enumerate(flagged, 1)]
     lines = [
         f"- {f.control_id} (ToD {f.tod_conclusion}; ToE {f.toe_conclusion}; "
@@ -662,7 +667,7 @@ class DemoCrew:
                     theme, str(inputs.get("test_plan", "")), self._session_id
                 )
             }
-        scale = _scale_from_guidance(str(inputs.get("deficiency_scale_guidance", "")))
+        scale = scale_from_guidance(str(inputs.get("deficiency_scale_guidance", "")))
         report = demo_final_report(
             theme, str(inputs.get("working_papers_string", "")), scale
         )

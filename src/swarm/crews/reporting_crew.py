@@ -119,7 +119,8 @@ class ReportingCrew:
             name="generate_oscal_sar_task",
             agent=oscal_engineer,
             output_pydantic=OSCAL_SAR_Schema,
-            context=[drafting],  # Needs the technical details to map to OSCAL
+            # The technical details to map, and what QA judges the wording against
+            context=[drafting, evaluation],
         )
         # Last, so it reviews every part of the report
         # (see assemble_final_report) against the proposed classifications.
