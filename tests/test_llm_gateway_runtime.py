@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -16,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from flow_builders import make_racm  # type: ignore[import-not-found]
 
+from swarm import session_manager
 from swarm.audit_flow import AuditFlow
 from swarm.crews._compat import LLM, Agent, Crew, Process, Task
 from swarm.crews.planning_crew import PlanningCrew
@@ -23,6 +26,7 @@ from swarm.llm_factory import get_qa_llm
 from swarm.llm_gateway import LLMResponseError, ZeroFrameworkLLMGateway
 from swarm.model_routing import EffortLevel, ModelFamily, ModelSpec
 from swarm.schema import QA_PushbackSchema, RiskControlMatrixSchema
+from swarm.state.repository import FlowRepository
 
 
 def _mock_httpx_response(payload: dict[str, Any]) -> MagicMock:
@@ -1001,6 +1005,165 @@ class TestCompatCredentialForwardingAndTokenUsage:
             "completion_tokens": 100,
             "total_tokens": 450,
         }
+
+
+_FAKE_KEY = "fake-key/for-tests+only"  # pragma: allowlist secret
+
+
+def _assert_no_key_part(text: str, key: str = _FAKE_KEY) -> None:
+    for start in range(len(key) - 7):
+        assert key[start : start + 8] not in text
+
+
+@pytest.fixture
+def local_provider(monkeypatch):
+    """A real HTTP server that answers 400, so httpx itself handles the headers."""
+    seen: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(self.headers["Authorization"])
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(400)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for var in ("OLLAMA_MODEL", "DEMO_MODE", "QA_LLM_MODEL", "NVIDIA_NIM_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("NVIDIA_BASE_URL", f"http://127.0.0.1:{server.server_port}/v1")
+    yield seen
+    server.shutdown()
+    server.server_close()
+
+
+class TestApiKeyNeverLeaks:
+    @pytest.mark.parametrize(
+        ("key", "sent", "expected"),
+        [
+            (f"{_FAKE_KEY}\n", True, "HTTP 400 from"),
+            (f" {_FAKE_KEY}\r\n", True, "HTTP 400 from"),
+            (f"{_FAKE_KEY}\n{_FAKE_KEY}", False, "characters that are not allowed"),
+            (f"{_FAKE_KEY}\x01x", False, "characters that are not allowed"),
+            (f"{_FAKE_KEY}\u00e9", False, "characters that are not allowed"),
+            (f"{_FAKE_KEY}\u200b", False, "characters that are not allowed"),
+        ],
+    )
+    def test_malformed_key_is_not_in_saved_state_or_logs(
+        self, monkeypatch, tmp_path, caplog, local_provider, key, sent, expected
+    ):
+        monkeypatch.setenv("NVIDIA_API_KEY", key)
+        sessions = tmp_path / "audit_sessions.json"
+        monkeypatch.setattr(session_manager, "SESSIONS_PATH", str(sessions))
+        caplog.set_level("DEBUG")
+        flow = AuditFlow()
+
+        flow.generate_planning()
+        session_manager.save_session("s1", "Test", "scope", status=flow.state.status)
+        assert FlowRepository().save("s1", flow) is True
+
+        saved = sessions.read_text()
+        assert flow.state.status == "ERROR_PHASE_1"
+        assert expected in (flow.state.qa_rejection_reason or "")
+        assert expected in saved
+        assert "nvidia_nim/meta/llama-3.3-70b-instruct" in saved
+        assert "crew failed" in caplog.text  # the traceback was captured
+        _assert_no_key_part(saved)
+        _assert_no_key_part(caplog.text)
+        assert local_provider == ([f"Bearer {_FAKE_KEY}"] if sent else [])
+
+    @pytest.mark.parametrize("bad", ["\n", "\u00e9"])
+    def test_refused_key_is_in_no_chained_exception(self, monkeypatch, bad: str):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", f"{_FAKE_KEY}{bad}x")
+        with pytest.raises(LLMResponseError) as exc_info:
+            # Nothing listens here: the key must be refused before any connection.
+            _invoke("anthropic/claude-sonnet-5-6", base_url="http://127.0.0.1:9")
+        assert str(exc_info.value) == (
+            "The API key for anthropic/claude-sonnet-5-6 contains characters that "
+            "are not allowed in an HTTP header."
+        )
+        assert exc_info.value.__context__ is None
+
+    @pytest.mark.parametrize("explicit", [True, False])
+    def test_key_is_stripped_for_argument_and_environment(self, monkeypatch, explicit):
+        key = f"\t{_FAKE_KEY} \n"
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "other" if explicit else key)
+        post = MagicMock(
+            return_value=_mock_httpx_response(
+                {"content": [{"type": "text", "text": '{"approved": true}'}]}
+            )
+        )
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+
+        ZeroFrameworkLLMGateway().invoke_structured(
+            phase=1,
+            role="qa",
+            spec=ModelSpec("anthropic/claude-sonnet-5-6", ModelFamily.ANTHROPIC),
+            system_prompt="Sys",
+            user_prompt="Usr",
+            response_model=QA_PushbackSchema,
+            api_key=key if explicit else None,
+        )
+
+        assert post.call_args.kwargs["headers"]["x-api-key"] == _FAKE_KEY
+
+    @pytest.mark.parametrize(
+        "echoed",
+        [
+            _FAKE_KEY,
+            _FAKE_KEY[:8],
+            _FAKE_KEY[:15],
+            _FAKE_KEY.replace("/", "\\/"),
+            _FAKE_KEY.replace("/", "\\/")[:15],
+            "fake-key%2Ffor-tests%2Bonly",
+            "fake-key%2ffor-tests%2bonly",
+            "fake-key%2Ffor-te",
+        ],
+    )
+    def test_echoed_key_is_redacted_in_every_form(self, monkeypatch, echoed: str):
+        monkeypatch.setenv("OPENAI_API_KEY", _FAKE_KEY)
+        request = httpx.Request("POST", "https://host.example/v1")
+        response = httpx.Response(401, request=request, text=f"Bad key <{echoed}>.")
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post", MagicMock(return_value=response)
+        )
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            _invoke("openai/gpt-4o-mini")
+
+        assert str(exc_info.value) == (
+            "HTTP 401 from openai/gpt-4o-mini: Bad key <[redacted]>."
+        )
+
+    def test_partial_key_is_redacted_before_truncation(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", _FAKE_KEY)
+        # The partial key straddles the 500-character bound.
+        body = {"error": {"message": "x" * 488 + " " + _FAKE_KEY[:15] + "." * 50}}
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        with pytest.raises(LLMResponseError) as exc_info:
+            _invoke("openai/gpt-4o-mini")
+
+        assert "fake" not in str(exc_info.value)
+
+    def test_text_that_shares_less_than_eight_characters_is_kept(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", _FAKE_KEY)
+        body = {"error": {"message": "Unknown field fake-ke"}}
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        with pytest.raises(LLMResponseError, match="Unknown field fake-ke$"):
+            _invoke("openai/gpt-4o-mini")
 
 
 class TestAgentWithoutAnLlm:

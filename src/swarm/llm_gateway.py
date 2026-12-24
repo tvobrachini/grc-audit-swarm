@@ -30,6 +30,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, NoReturn, TypeVar
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel
@@ -234,10 +235,11 @@ def _resolve_endpoint_url(provider: str, base_url: str | None) -> str:
 
 
 def _resolve_api_key(provider: str, api_key: str | None) -> str | None:
-    if api_key:
-        return api_key
+    # A key pasted with a trailing newline is an illegal header value.
+    if api_key and api_key.strip():
+        return api_key.strip()
     for env_var in _PROVIDER_CONFIG[provider][1]:
-        val = os.environ.get(env_var)
+        val = os.environ.get(env_var, "").strip()
         if val:
             return val
     return None
@@ -258,7 +260,8 @@ def _extract_json_text(content: Any) -> str:
 
 
 class LLMResponseError(RuntimeError):
-    """No usable reply: an error body, cut-off reply or refusal with HTTP 200, or a read timeout."""
+    """No usable reply: an error body, cut-off reply or refusal with HTTP 200, a read timeout,
+    or an API key that cannot be sent."""
 
 
 _MAX_PROVIDER_MESSAGE_LEN = 500
@@ -268,12 +271,35 @@ _MAX_PROVIDER_MESSAGE_LEN = 500
 _ANTHROPIC_MAX_TOKENS = 20_000
 
 
+_MIN_REDACTED_PREFIX_LEN = 8
+
+
+def _redact_key(text: str, api_key: str) -> str:
+    """Remove the key and any prefix of 8 or more characters, also JSON-escaped or percent-encoded."""
+    encoded = quote(api_key, safe="")
+    forms = (
+        api_key,
+        api_key.replace("/", "\\/"),
+        encoded,
+        re.sub(r"%..", lambda m: m[0].lower(), encoded),
+    )
+    prefixes = {
+        form[:end]
+        for form in forms
+        for end in range(min(_MIN_REDACTED_PREFIX_LEN, len(form)), len(form) + 1)
+    }
+    # Longest first, so a short prefix never leaves the rest of the key behind.
+    for prefix in sorted(prefixes, key=len, reverse=True):
+        text = text.replace(prefix, "[redacted]")
+    return text
+
+
 def _error_text(error: Any, api_key: str | None) -> str:
     """The provider's message from an ``error`` value, without the API key or any URL."""
     text = str(error.get("message") or error) if isinstance(error, dict) else str(error)
     # Redact before truncating, so a cut can never leave part of a key or URL.
     if api_key:
-        text = text.replace(api_key, "[redacted]")
+        text = _redact_key(text, api_key)
     text = re.sub(r"\b\w+://\S+", "[url]", text)
     if len(text) > _MAX_PROVIDER_MESSAGE_LEN:
         text = text[: _MAX_PROVIDER_MESSAGE_LEN - 3] + "..."
@@ -423,6 +449,12 @@ class ZeroFrameworkLLMGateway:
         provider, model_name = _resolve_provider_and_model(spec.model_id)
         url = _resolve_endpoint_url(provider, base_url)
         resolved_key = _resolve_api_key(provider, api_key)
+        # Checked here because httpx puts the whole header value in its own error.
+        if resolved_key and not (resolved_key.isascii() and resolved_key.isprintable()):
+            raise LLMResponseError(
+                f"The API key for {spec.model_id} contains characters that are not "
+                "allowed in an HTTP header."
+            )
         schema_system = (
             f"{system_prompt}\n\n"
             f"Respond ONLY with valid JSON matching this JSON Schema:\n{schema_json}"
