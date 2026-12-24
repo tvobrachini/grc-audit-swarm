@@ -31,7 +31,7 @@ A call is tried up to three times when the connection fails or the provider answ
 |---|---|
 | `QA_LLM_MODEL` | Optional `provider/model` string (for example `openai/gpt-4o-mini`) for the QA reviewer agents. Unset: QA uses the same provider as the other agents. |
 | `QA_LLM_API_KEY`, `QA_LLM_BASE_URL` | Optional key and endpoint passed only to the QA model's client. |
-| `ENFORCE_DISJOINT_QA_FAMILY` | `1` (or `true`, `yes`) refuses to configure a QA model from the same model family as the primary drafting model (`src/swarm/llm_factory.py`). |
+| `ENFORCE_DISJOINT_QA_FAMILY` | `1` (or `true`, `yes`) stops the phase with an error when `QA_LLM_MODEL` is unset, because QA would then run on the drafting model, or when it names a model of the same family as the drafting model (`src/swarm/llm_factory.py`). The family is read from the model name. Two different models whose family is not recognised are accepted. |
 | `AUDIT_ENFORCE_CROSS_FAMILY` | `1` makes generation provenance raise an error when the drafting model and the QA model are in the same family (`src/swarm/provenance.py`). Unset: the same-family case is recorded in the provenance record but not blocked. |
 
 ## System-1 decision engine (optional)

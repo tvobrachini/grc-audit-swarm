@@ -23,7 +23,7 @@ _PROVIDER_ENV_VARS = (
 
 
 class LLMConfigurationError(RuntimeError):
-    """Raised when no LLM provider is configured in the environment."""
+    """Raised when the LLM settings in the environment are missing or contradictory."""
 
 
 def get_crew_llm(temperature: float = 0.1, prefer_fast: bool = False) -> LLM:
@@ -178,9 +178,25 @@ def get_qa_llm(temperature: float = 0.0) -> LLM:
     Without ``QA_LLM_MODEL`` this is exactly :func:`get_crew_llm` (the
     default, unchanged behaviour). A different model is still not a human
     reviewer: the human gates remain the sign-off.
+
+    Raises:
+        LLMConfigurationError: if ``ENFORCE_DISJOINT_QA_FAMILY`` is on and
+            ``QA_LLM_MODEL`` is unset, or no provider is configured.
+        SameFamilyBiasError: if it is on and both models are of one family.
     """
     model = os.environ.get("QA_LLM_MODEL", "").strip()
+    enforce_disjoint = os.environ.get("ENFORCE_DISJOINT_QA_FAMILY", "0").strip() in (
+        "1",
+        "true",
+        "yes",
+    )
     if not model:
+        if enforce_disjoint:
+            raise LLMConfigurationError(
+                "ENFORCE_DISJOINT_QA_FAMILY is on but QA_LLM_MODEL is not set, so "
+                "QA would run on the drafting model. Set QA_LLM_MODEL to a model of "
+                "another family, or turn ENFORCE_DISJOINT_QA_FAMILY off."
+            )
         return get_crew_llm(temperature=temperature)
     kwargs: dict = {
         "model": model,
@@ -194,15 +210,14 @@ def get_qa_llm(temperature: float = 0.0) -> LLM:
     if base_url:
         kwargs["base_url"] = base_url
     logger.info(f"[LLM Factory] QA reviewers bound to separate model: {model}.")
-    if os.environ.get("ENFORCE_DISJOINT_QA_FAMILY", "0").strip() in (
-        "1",
-        "true",
-        "yes",
-    ):
+    if enforce_disjoint:
         try:
             drafter = describe_crew_llm()
+        except LLMConfigurationError:
+            # No drafter to compare with, e.g. a QA-only run (evals/qa_seeding.py).
+            # The crews build the drafter first, so there the error is raised.
+            pass
+        else:
             drafter_full = f"{drafter['provider']}/{drafter['model']}"
             assert_disjoint_family(drafter_full, model)
-        except LLMConfigurationError:
-            pass
     return LLM(**kwargs)
