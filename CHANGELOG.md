@@ -17,7 +17,8 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Half of a surrogate pair in a new audit's text, or in its uploaded scope document, is replaced with U+FFFD. One already stored in an audit's name, theme, context, frameworks or preparer no longer makes the audit list or that audit fail with a 500. One inside a stored plan, working papers or report still does.
 - A scope limitation form left open closes when the audit leaves Gate 3.
 - `ENFORCE_DISJOINT_QA_FAMILY=1` stops the phase when `QA_LLM_MODEL` is not set, instead of letting QA run on the drafting model.
-- Models served by Ollama are recorded under their own family; `ollama/qwen3` was recorded as `meta`. Two models of unknown family count as the same only if they are the same model.
+- The model family is read from the model's name, not from the server that runs it: `ollama/qwen3` was recorded as `meta`, and `openai/qwen3` as `openai`. Gemma, Phi and Grok are recognised. The same model under another provider or tag is refused as its own reviewer when families are enforced.
+- With `AUDIT_ENFORCE_CROSS_FAMILY=1`, a refused model pair ends the phase in `ERROR_PHASE_n`. The audit used to stay in `RUNNING_PHASE_n`.
 - Corrected statements in the architecture, case study, security and decision documents that no longer matched the code.
 
 ## v0.2.0 — 2026-11-21

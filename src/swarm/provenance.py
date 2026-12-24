@@ -20,6 +20,7 @@ from swarm.model_routing import accepts_temperature
 from swarm.state.schema import GenerationRun
 
 __all__ = [
+    "enforce_cross_family",
     "latest_run_for_phase",
     "prompt_fingerprint",
     "run_provenance_extra",
@@ -119,11 +120,7 @@ def start_generation_run(phase: int, skill_context: list[Any]) -> GenerationRun:
         cascade_tier = "tier_0_deterministic"
     else:
         from swarm.llm_factory import describe_crew_llm, describe_qa_llm
-        from swarm.model_routing import (
-            ModelFamily,
-            assert_disjoint_family,
-            detect_model_family,
-        )
+        from swarm.model_routing import ModelFamily, detect_model_family
 
         try:
             crew_info = describe_crew_llm()
@@ -137,31 +134,14 @@ def start_generation_run(phase: int, skill_context: list[Any]) -> GenerationRun:
         except Exception:
             qa_info = {"provider": "unknown", "model": "unknown"}
 
-        dfam = detect_model_family(
-            f"{crew_info['provider']}/{crew_info['model']}"
-            if crew_info["provider"] not in ("unknown", "custom")
-            else crew_info["model"]
-        )
-        qfam = detect_model_family(
-            f"{qa_info['provider']}/{qa_info['model']}"
-            if qa_info["provider"] not in ("unknown", "custom")
-            else qa_info["model"]
-        )
+        dfam = detect_model_family(_model_id(crew_info))
+        qfam = detect_model_family(_model_id(qa_info))
         drafter_family = dfam.value
         qa_family = qfam.value
         cross_family = (
             dfam != ModelFamily.OTHER and qfam != ModelFamily.OTHER and dfam != qfam
         )
         cascade_tier = "tier_2_cross_family" if cross_family else "tier_1_system1"
-
-        if (
-            os.environ.get("AUDIT_ENFORCE_CROSS_FAMILY", "").strip() == "1"
-            and crew_info["provider"] != "unknown"
-        ):
-            assert_disjoint_family(
-                f"{crew_info['provider']}/{crew_info['model']}",
-                f"{qa_info['provider']}/{qa_info['model']}",
-            )
     return GenerationRun(
         run_id=str(uuid.uuid4()),
         phase=phase,
@@ -181,6 +161,42 @@ def start_generation_run(phase: int, skill_context: list[Any]) -> GenerationRun:
         cross_family_verified=cross_family,
         cascade_tier=cascade_tier,
     )
+
+
+def _model_id(info: dict[str, str]) -> str:
+    """``provider/model``; a ``QA_LLM_MODEL`` string already has its provider."""
+    provider, model = info["provider"], info["model"]
+    if provider in ("unknown", "custom") or model.startswith(f"{provider}/"):
+        return model
+    return f"{provider}/{model}"
+
+
+def enforce_cross_family() -> None:
+    """Refuse a QA model of the drafter's family if AUDIT_ENFORCE_CROSS_FAMILY=1.
+
+    Called where a crew build error is handled, so a refusal ends the phase in
+    ERROR_PHASE_n. A missing provider is left to the crew build to report.
+
+    Raises:
+        SameFamilyBiasError: if both models are of one family.
+    """
+    if (
+        os.environ.get("AUDIT_ENFORCE_CROSS_FAMILY", "").strip() != "1"
+        or demo_mode_requested()
+    ):
+        return
+    from swarm.llm_factory import (
+        LLMConfigurationError,
+        describe_crew_llm,
+        describe_qa_llm,
+    )
+    from swarm.model_routing import assert_disjoint_family
+
+    try:
+        drafter = describe_crew_llm()
+    except LLMConfigurationError:
+        return
+    assert_disjoint_family(_model_id(drafter), _model_id(describe_qa_llm()))
 
 
 def latest_run_for_phase(
