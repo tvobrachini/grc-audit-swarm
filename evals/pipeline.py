@@ -28,6 +28,7 @@ import logging
 import os
 import re
 from collections.abc import Callable, Iterator
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol
@@ -106,8 +107,18 @@ class CrewSource(Protocol):
 # ── Crew wrappers ────────────────────────────────────────────────────────────
 
 
+def model_calls(crew: Any) -> list[dict[str, Any]]:
+    """The crew's call receipts, without ``cost_usd`` (placeholder prices)."""
+    receipts = getattr(getattr(crew, "gateway", None), "receipts", [])
+    return [
+        {k: v for k, v in asdict(r).items() if k not in ("cost_usd", "phase")}
+        for r in receipts
+    ]
+
+
 class RecordingCrew:
-    """Wraps a crew; records each kickoff's QA verdict, token usage or crash."""
+    """Wraps a crew; records each kickoff's outputs, model calls, QA verdict or
+    crash. A rejected draft is only kept here: the flow replaces it."""
 
     def __init__(self, crew: Any, phase: int, log: list[dict[str, Any]]):
         self._crew = crew
@@ -122,6 +133,12 @@ class RecordingCrew:
         except Exception as exc:
             entry["error"] = f"{type(exc).__name__}: {exc}"
             raise
+        finally:
+            entry["calls"] = model_calls(self._crew)
+        entry["outputs"] = {
+            t.name: _dump(getattr(t, "pydantic", None)) or getattr(t, "raw", None)
+            for t in result.tasks_output
+        }
         usage = getattr(result, "token_usage", None)
         if usage is not None:
             dump = getattr(usage, "model_dump", None)
@@ -349,6 +366,11 @@ class EvalAuditFlow(AuditFlow):
         report = super().lint_phase_artifact(phase, artifact)
         strict = os.environ.get("AUDIT_STRICT_LINTER", "").strip() == "1"
         self._note_check(phase, "linter", report.to_feedback() if strict else None)
+        if self._crews.kickoffs:
+            self._crews.kickoffs[-1]["linter"] = {
+                "ran": report.ran,
+                "violations": [asdict(v) for v in report.violations],
+            }
         return report
 
 
@@ -390,6 +412,10 @@ def read_vault(vault_dir: Path) -> dict[str, dict[str, Any]]:
 
 def _dump(model: Any) -> dict[str, Any] | None:
     return None if model is None else model.model_dump(mode="json")
+
+
+def _dumps(models: list[Any]) -> list[dict[str, Any]]:
+    return [m.model_dump(mode="json") for m in models]
 
 
 def _decision_body(flow: AuditFlow, missing: Any) -> dict[str, Any]:
@@ -570,9 +596,8 @@ def run_scenario(
         record["working_papers"] = _dump(state.working_papers)
         record["final_report"] = _dump(state.final_report)
         record["approval_trail"] = list(state.approval_trail)
-        record["review_decisions"] = [
-            d.model_dump(mode="json") for d in state.review_decisions
-        ]
+        record["review_decisions"] = _dumps(state.review_decisions)
+        record["generation_runs"] = _dumps(state.generation_runs)
         record["kickoffs"] = list(getattr(crews, "kickoffs", []))
         record["citations"] = [
             citation(f) for f in (record["working_papers"] or {}).get("findings", [])

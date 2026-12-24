@@ -4,6 +4,11 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Fieldwork at Gate 3**
+- At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.
+- A summary above the report lists quotes that do not verify in the vault now, a QA override of the fieldwork and controls without a working paper, with links to the findings. It says so when the working papers, the plan or an old override could not be checked.
+- `report.md` has a section "Evidence Quotes Not Verified or Accepted by Override", with one line per control, or a line saying the working papers could not be read. It is left out when there is nothing to list.
+
 **Current models**
 - The default Gemini model is `gemini-3.8-flash`; `gemini-2.5-flash` was shut down on 2026-12-01.
 - Claude and OpenAI reasoning models are called without a `temperature`. Call receipts and generation records hold no temperature when none was sent, including in demo runs.
@@ -28,6 +33,8 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - A crash is no longer counted as a QA rejection, also in the QA catch rate, and a rejection by a code check is told apart from one by the QA model.
 - A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass.
 - A phase that stops with an error is retried once with the app's own retry action, so one malformed model reply no longer ends a scenario.
+- Each evaluation run writes `racm.xlsx`, `working-papers.xlsx`, `report.md` and a one-page `scoring-sheet.xlsx` for scoring by hand. Files are written as soon as a run ends, and the summary after each scenario.
+- `run.json` keeps the git commit, generation records, every crew attempt's outputs (rejected drafts included), linter results and call receipts. Receipts hold the model name the provider returned and say when token counts are estimates.
 
 ## v0.2.0 — 2026-11-21
 
