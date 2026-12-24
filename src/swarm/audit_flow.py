@@ -110,22 +110,31 @@ _GATE_LABELS = {
 }
 _ARTIFACT_FIELDS = {1: "racm_plan", 2: "working_papers", 3: "final_report"}
 
+# Every task of a phase gets the same feedback, so each must be told to leave
+# out the items about the other documents, and not to answer the reviewer.
+_FEEDBACK_SCOPE = (
+    "\nApply the items that concern the document you are writing and ignore items "
+    "about other documents. Never mention this feedback, the rework or earlier "
+    "drafts in your output."
+)
+
 # Per phase: the crew input that carries QA feedback into the drafting prompt,
 # and the text used to fill it (auto-retry and human-initiated retry alike).
 _QA_FEEDBACK = {
     1: (
         "qa_feedback",
         " IMPORTANT: A previous draft was rejected for the following "
-        "reason — fix all issues before re-drafting: {reason}",
+        "reason — fix all issues before re-drafting: {reason}" + _FEEDBACK_SCOPE,
     ),
     2: (
         "qa_feedback",
         " IMPORTANT: A previous evaluation was rejected — fix the ToD/ToE "
-        "conclusions and evidence issues: {reason}",
+        "conclusions and evidence issues: {reason}" + _FEEDBACK_SCOPE,
     ),
     3: (
         "tone_qa_feedback",
-        " IMPORTANT: A previous draft was rejected — fix all issues: {reason}",
+        " IMPORTANT: A previous draft was rejected — fix all issues: {reason}"
+        + _FEEDBACK_SCOPE,
     ),
 }
 
@@ -134,7 +143,7 @@ _QA_FEEDBACK = {
 # feedback input the QA retries use.
 _REWORK_FEEDBACK = (
     " IMPORTANT: The human reviewer returned the previous draft for rework. "
-    "Address every review note before re-drafting: {notes}"
+    "Address every review note before re-drafting: {notes}" + _FEEDBACK_SCOPE
 )
 
 _EVIDENCE_REJECTION = (

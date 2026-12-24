@@ -8,10 +8,12 @@ import json
 import os
 import sys
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -28,7 +30,7 @@ from flow_builders import (  # type: ignore[import-not-found]
 )
 
 from api.job_store import get_flow, remove_flow, set_flow
-from swarm import session_manager
+from swarm import audit_flow, session_manager
 from swarm.audit_flow import AuditFlow, InvalidTransitionError
 from swarm.evidence import finding_marked_not_tested, unverified_findings
 from swarm.review_policy import (
@@ -106,6 +108,52 @@ class TestReturnForRework:
         retry_feedback = crew.kickoff.call_args_list[1].kwargs["inputs"]["qa_feedback"]
         assert "Map every risk to COSO." in retry_feedback
         assert "Weak ToE" in retry_feedback
+
+    @pytest.mark.parametrize("phase", [1, 2, 3])
+    def test_each_task_is_told_which_feedback_items_to_apply(self, phase):
+        """Shows only that the text reaches the tasks, not that a model obeys it."""
+        artifact = _MAKE[phase]()
+        approved = [crew_result(phase, APPROVED, artifact)]
+        rejected = QA_PushbackSchema(approved=False, rejection_reason="Weak ToE")
+        returned = _at_gate(phase)
+        returned.return_for_rework(phase, "Rita", "Fix the OSCAL file.")
+        rework, _ = run_phase(returned, phase, approved)
+        flow = make_flow(phase)
+        auto, _ = run_phase(flow, phase, [crew_result(phase, rejected, artifact)] * 2)
+        flow.retry_phase(phase, "Rita")
+        human, _ = run_phase(flow, phase, approved)
+
+        config, receiving = {
+            1: ("planning", {"racm_drafting_task"}),
+            2: ("fieldwork", {"execution_evaluation_task"}),
+            3: (
+                "reporting",
+                {
+                    "deficiency_evaluation_task",
+                    "drafting_task",
+                    "executive_summary_task",
+                    "generate_oscal_sar_task",
+                },
+            ),
+        }[phase]
+        tasks = yaml.safe_load(
+            (
+                Path(audit_flow.__file__).parent / f"config/{config}_tasks.yaml"
+            ).read_text(encoding="utf-8")
+        )
+        key = _FEEDBACK_KEY[phase]
+        for crew in (rework, auto, human):
+            feedback = crew.kickoff.call_args.kwargs["inputs"][key]
+            prompts = {
+                name: task["description"].replace("{" + key + "}", feedback)
+                for name, task in tasks.items()
+            }
+            for instruction in (
+                "Apply the items that concern the document you are writing",
+                "ignore items about other documents",
+                "Never mention this feedback, the rework or earlier drafts",
+            ):
+                assert {n for n, p in prompts.items() if instruction in p} == receiving
 
     def test_notes_do_not_leak_into_next_phase(self):
         flow = _at_gate(1)
