@@ -725,9 +725,10 @@ class TestDirectHttpxGateway:
         assert _invoke(model_id).approved is True
 
     def test_long_provider_message_is_redacted_then_truncated(self, monkeypatch):
-        monkeypatch.setenv("OPENAI_API_KEY", "test-key-0123456789")
+        fake_key = "k" * 19
+        monkeypatch.setenv("OPENAI_API_KEY", fake_key)
         # The key straddles the 500-character bound.
-        message = "x" * 490 + "test-key-0123456789" + "x" * 40_000
+        message = "x" * 490 + fake_key + "x" * 40_000
         monkeypatch.setattr(
             "swarm.llm_gateway.httpx.post",
             MagicMock(
@@ -740,7 +741,7 @@ class TestDirectHttpxGateway:
             _invoke("openai/gpt-4o-mini")
 
         assert time.monotonic() - started < 2.0
-        assert "test-key" not in str(exc_info.value)
+        assert "kk" not in str(exc_info.value)
         assert str(exc_info.value).endswith("...")
         assert len(str(exc_info.value)) < 600
 
