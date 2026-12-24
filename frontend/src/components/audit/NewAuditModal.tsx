@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
-import { api, describeError, getReviewerToken, setReviewerToken } from "@/api/client";
+import { api, describeError } from "@/api/client";
+import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
 
 interface Props {
   onClose: () => void;
@@ -29,15 +30,17 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   const [theme, setTheme] = useState("");
   const [context, setContext] = useState("");
   const [preparedBy, setPreparedBy] = useState("");
-  const [reviewerToken, setReviewerTokenInput] = useState(getReviewerToken);
+  const { token, setToken } = useReviewerIdentity();
+  const [reviewerToken, setReviewerTokenInput] = useState(token);
   const [frameworks, setFrameworks] = useState(DEFAULT_FRAMEWORKS);
   const [scopeFile, setScopeFile] = useState<File | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const themeRef = useRef<HTMLInputElement>(null);
   const documentTooLarge = scopeFile !== null && scopeFile.size > MAX_DOCUMENT_BYTES;
 
   const mutation = useMutation({
     mutationFn: () => {
-      setReviewerToken(reviewerToken.trim());
+      setToken(reviewerToken.trim());
       const body = {
         theme,
         business_context: context,
@@ -61,13 +64,25 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
     return () => opener?.focus();
   }, []);
 
+  // The dialog stays open while launching, so a failure is seen.
+  const launching = mutation.isPending;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !launching) onClose();
+      if (e.key !== "Tab") return;
+      const items = dialogRef.current!.querySelectorAll<HTMLElement>(
+        "button:not(:disabled), input, textarea"
+      );
+      const [first, last] = [items[0], items[items.length - 1]];
+      const inside = dialogRef.current!.contains(document.activeElement);
+      if (!inside || document.activeElement === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, launching]);
 
   const toggleFramework = (fw: string) =>
     setFrameworks((prev) =>
@@ -77,6 +92,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
       <div
+        ref={dialogRef}
         className="max-h-full w-full max-w-lg overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-surface)] p-6 shadow-2xl"
         role="dialog"
         aria-modal="true"
@@ -88,8 +104,9 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
           </h2>
           <button
             onClick={onClose}
+            disabled={launching}
             aria-label="Close"
-            className="rounded p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
+            className="rounded p-1 text-[var(--color-text-muted)] disabled:opacity-50 hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
           >
             <X size={16} />
           </button>
@@ -208,7 +225,8 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
         <div className="mt-6 flex justify-end gap-2">
           <button
             onClick={onClose}
-            className="rounded-lg px-4 py-2 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]"
+            disabled={launching}
+            className="rounded-lg px-4 py-2 text-sm text-[var(--color-text-secondary)] disabled:opacity-50 hover:bg-[var(--color-bg-elevated)]"
           >
             Cancel
           </button>

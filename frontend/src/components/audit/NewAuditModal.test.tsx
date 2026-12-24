@@ -104,4 +104,48 @@ describe("NewAuditModal", () => {
     await user.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalled();
   });
+
+  it("stays open while launching, so a failure is seen", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    let fail!: (error: Error) => void;
+    mockedApi.sessions.create.mockReturnValue(
+      new Promise((_, reject) => {
+        fail = reject;
+      })
+    );
+    renderWithClient(<NewAuditModal onClose={onClose} onCreated={vi.fn()} />);
+    await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM");
+    await user.type(screen.getByPlaceholderText(/Describe the environment/i), "AWS");
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera");
+    await user.click(screen.getByRole("button", { name: /launch audit/i }));
+
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    fail(new Error("The server did not respond"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The server did not respond");
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("keeps Tab inside the dialog", async () => {
+    const user = userEvent.setup();
+    renderWithClient(
+      <>
+        <button>Behind</button>
+        <NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />
+        <button>After</button>
+      </>
+    );
+    const close = screen.getByRole("button", { name: "Close" });
+    const cancel = screen.getByRole("button", { name: "Cancel" }); // Launch is disabled
+    close.focus();
+    await user.tab({ shift: true });
+    expect(cancel).toHaveFocus();
+    await user.tab();
+    expect(close).toHaveFocus();
+  });
 });
