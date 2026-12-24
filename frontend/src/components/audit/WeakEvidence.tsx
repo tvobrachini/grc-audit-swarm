@@ -11,23 +11,38 @@ interface CitedFinding {
 
 /** Findings that must have a quote in the vault. Mirrors unverified_findings
  * (src/swarm/evidence.py): only an untested control may go without one. */
-function citedFindings(session: SessionDetail): CitedFinding[] {
-  const papers = session.working_papers as { findings?: CitedFinding[] } | null;
-  return (papers?.findings ?? []).filter(
+function citedFindings(findings: CitedFinding[]): CitedFinding[] {
+  return findings.filter(
     (f) =>
       f.exact_quote_from_evidence?.trim() ||
       (f.result !== "Not tested" && f.toe_conclusion !== "Not tested")
   );
 }
 
-/** The QA override behind the working papers approved at Gate 2, if any. As in
- * AuditFlow._accepted_by_override, one of an earlier draft does not count. */
-function fieldworkOverride(trail: TrailEntry[]): TrailEntry | undefined {
-  const digest = trail
-    .filter((e) => e.action === "gate_approval" && e.artifact === "working_papers")
+/** QA overrides of the fieldwork that stand behind the papers approved at
+ * Gate 2, or may: entries from before trail digests existed cannot be matched
+ * to a draft. One of another draft does not count, as in
+ * AuditFlow._accepted_by_override. */
+function fieldworkOverrides(trail: TrailEntry[]) {
+  const approved = trail
+    .filter((e) => e.action === "gate_approval" && e.gate === "Gate 2 (Fieldwork)")
     .at(-1)?.artifact_digest;
-  if (!digest) return undefined;
-  return trail.filter((e) => e.action === "qa_override" && e.artifact_digest === digest).at(-1);
+  return trail
+    .filter((e) => e.action === "qa_override" && e.gate === "QA Override (Fieldwork)")
+    .map((entry) => ({ entry, matched: !!approved && entry.artifact_digest === approved }))
+    .filter(({ entry, matched }) => matched || !approved || !entry.artifact_digest);
+}
+
+/** RACM controls without a working paper, or null if that cannot be told: the
+ * RACM or the server's view of the findings is missing or leaves some out. */
+function controlsWithoutPaper(session: SessionDetail): string[] | null {
+  const racm = session.racm_plan as {
+    risks?: { controls: { control_id: string }[] }[];
+  } | null;
+  const views = new Map((session.effective?.findings ?? []).map((f) => [f.control_id, f]));
+  const planned = racm?.risks?.flatMap((r) => r.controls.map((c) => c.control_id));
+  if (!planned?.every((id) => views.get(id)?.has_working_paper !== undefined)) return null;
+  return [...views.values()].filter((f) => f.has_working_paper === false).map((f) => f.control_id);
 }
 
 /** Control IDs from a trail value; mirrors _split_ids in audit_flow.py. */
@@ -51,7 +66,10 @@ interface Props {
  * findings board was reviewed at Gate 2. */
 export function WeakEvidence({ session, onOpenFinding }: Props) {
   const qc = useQueryClient();
-  const cited = citedFindings(session).map((f) => ({
+  // Papers that no longer fit the schema arrive as they were stored, or not at all.
+  const stored = (session.working_papers as { findings?: unknown } | null)?.findings;
+  const findings = Array.isArray(stored) ? (stored as CitedFinding[]) : null;
+  const cited = citedFindings(findings ?? []).map((f) => ({
     id: f.control_id,
     vaultId: f.vault_id_reference ?? "",
     quote: f.exact_quote_from_evidence ?? "",
@@ -79,28 +97,48 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
 
   const idsWhere = (verified: boolean | null) =>
     (checks ?? []).filter((c) => c.verified === verified).map((c) => c.id);
-  const override = fieldworkOverride(session.approval_trail);
-  const noPaper = (session.effective?.findings ?? [])
-    .filter((f) => f.has_working_paper === false)
-    .map((f) => f.control_id);
+  const overrides = fieldworkOverrides(session.approval_trail);
+  const noPaper = findings ? controlsWithoutPaper(session) : [];
 
-  const rows = [
-    { label: "Quote missing or does not verify in the vault now", ids: idsWhere(false) },
-    { label: "Quote could not be checked now", ids: idsWhere(null) },
-    { label: "No working paper", ids: noPaper },
+  const rows: { label: string; ids: string[] }[] = [
+    { label: "Quote missing or does not verify in the vault now:", ids: idsWhere(false) },
+    { label: "Quote could not be checked now:", ids: idsWhere(null) },
+    { label: "No working paper:", ids: noPaper ?? [] },
   ].filter((row) => row.ids.length > 0);
-  if (override) {
+  if (!findings) {
     rows.push({
-      label: `Fieldwork accepted by ${override.human} despite a QA rejection ("${override.reason ?? ""}")`,
-      ids: [...splitIds(override.unverified_controls), ...splitIds(override.missing_findings)],
+      label: "The working papers cannot be read, so the evidence was not checked.",
+      ids: [],
+    });
+  }
+  if (!noPaper) {
+    rows.push({
+      label: "Could not check whether every control in the plan has a working paper.",
+      ids: [],
+    });
+  }
+  for (const { entry, matched } of overrides) {
+    const ids = [...splitIds(entry.unverified_controls), ...splitIds(entry.missing_findings)];
+    rows.push({
+      label:
+        (matched
+          ? `Fieldwork accepted by ${entry.human} after a QA rejection.`
+          : `A fieldwork draft was accepted by ${entry.human} after a QA rejection; it could not be matched to the approved draft.`) +
+        (entry.reason ? ` ${entry.human}'s reason: "${entry.reason}".` : " No reason recorded.") +
+        (ids.length > 0 ? " Controls:" : ""),
+      ids,
     });
   }
 
   if (rows.length === 0) {
+    const quotes =
+      cited.length > 0
+        ? "Every evidence quote verifies in the vault now."
+        : "No finding has an evidence quote to check.";
     return (
       <p className="shrink-0 text-[11px] text-[var(--color-text-muted)]">
         {checks
-          ? "Every evidence quote verifies in the vault now. No QA override of the fieldwork, no control without a working paper."
+          ? `${quotes} No QA override of the fieldwork, no control without a working paper.`
           : "Checking evidence quotes..."}
       </p>
     );
@@ -111,10 +149,9 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
       className="shrink-0 space-y-1 rounded-lg border border-red-700/40 bg-red-900/10 p-3 text-[11px] text-[var(--color-text-secondary)]"
     >
       <p className="text-xs font-semibold text-red-400">Weak evidence</p>
-      {rows.map(({ label, ids }) => (
-        <p key={label} className="break-words">
-          {label}
-          {ids.length > 0 && ": "}
+      {rows.map(({ label, ids }, row) => (
+        <p key={row} className="break-words">
+          {label}{" "}
           {[...new Set(ids)].map((id, i) => (
             <span key={id}>
               {i > 0 && ", "}

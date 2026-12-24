@@ -647,15 +647,24 @@ def _finding_review_section(view: EffectiveView) -> list[str]:
     return lines
 
 
-def _weak_evidence_section(
-    unverified: Collection[str], accepted: Collection[str]
+def _unverified_quotes_section(
+    unverified: Collection[str] | None, accepted: Collection[str]
 ) -> list[str]:
     """One line per control whose quote does not verify now, or did not when a
-    supervisor accepted the working papers."""
+    supervisor accepted the working papers. ``None``: there are no papers to
+    check."""
+    heading = "## Evidence Quotes Not Verified or Accepted by Override"
+    if unverified is None:
+        return [
+            heading,
+            "",
+            "The working papers could not be read, so no evidence quote was checked.",
+            "",
+        ]
     if not (unverified or accepted):
         return []
     lines = [
-        "## Findings with Weak Evidence",
+        heading,
         "",
         "> Evidence quotes were checked against the evidence vault at export.",
         "",
@@ -858,11 +867,12 @@ def report_markdown(
     view: EffectiveView | None = None,
     trail_verification: Mapping[str, Any] | None = None,
     *,
-    unverified: Collection[str] = (),
+    unverified: Collection[str] | None = (),
     accepted: Collection[str] = (),
 ) -> str:
-    """``unverified``: controls whose quote does not verify now. ``accepted``:
-    controls whose unverified quote an override accepted."""
+    """``unverified``: controls whose quote does not verify now, or None if the
+    working papers could not be read. ``accepted``: controls whose unverified
+    quote an override accepted."""
     exec_summary_heading = (
         "## Executive Summary (AI-drafted summary)"
         if _has_reviewer_decisions(view)
@@ -886,7 +896,7 @@ def report_markdown(
         *(_engagement_section(view) if view else []),
         *_deficiency_section(report, ctx, view),
         *(_findings_detail_section(view) if view else []),
-        *_weak_evidence_section(unverified, accepted),
+        *_unverified_quotes_section(unverified, accepted),
         *(_finding_review_section(view) if view else []),
         "## Approval Trail",
         "",

@@ -228,12 +228,16 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
     exact_quote_from_evidence: `quote for ${control_id}`,
     test_conclusion: "Fine.",
   });
-  const trail = (action: string, extra: object) => ({
-    gate: "g",
+  const GATES: Record<string, string> = {
+    qa_override: "QA Override (Fieldwork)",
+    gate_approval: "Gate 2 (Fieldwork)",
+    return_for_rework: "Return for rework (Fieldwork)",
+  };
+  const trail = (action: string, extra: object = {}) => ({
+    gate: GATES[action],
     human: "T. Lead",
     timestamp: "2026-01-01T00:00:00Z",
     action,
-    artifact: "working_papers",
     ...extra,
   });
 
@@ -323,7 +327,7 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
           missing_findings: '["A, B"]',
         }),
         trail("gate_approval", { artifact_digest: "now" }),
-      ] as SessionDetail["approval_trail"],
+      ],
     });
     session.effective!.findings.push(
       makeFindingView({ control_id: "A, B", has_working_paper: false })
@@ -337,7 +341,7 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
     expect(summary.getByText(/^Quote could not be checked/)).toHaveTextContent(/: CTRL-002$/);
     expect(summary.getByText(/^No working paper/)).toHaveTextContent(/: A, B$/);
     expect(summary.getByText(/^Fieldwork accepted by T. Lead/)).toHaveTextContent(
-      /"Seen on screen."\): CTRL-001, A, B$/
+      /after a QA rejection\. T\. Lead's reason: "Seen on screen\."\. Controls: CTRL-001, A, B$/
     );
     expect(summary.queryByText("CTRL-009")).not.toBeInTheDocument();
 
@@ -346,5 +350,92 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
     expect(card).toHaveFocus();
     expect(card).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Quote not verified")).toBeVisible();
+  });
+
+  const CLEAR = /verifies in the vault now|No QA override|no control without/;
+  const summary = () => screen.findByRole("region", { name: "Weak evidence" });
+
+  it.each([
+    ["missing", null],
+    ["malformed", { findings: "not a list" }],
+  ])("says the evidence was not checked when the papers are %s", async (_, working_papers) => {
+    renderPanel(reviewed({ working_papers, effective: makeEffective() }));
+    expect(await summary()).toHaveTextContent(
+      "The working papers cannot be read, so the evidence was not checked."
+    );
+    expect(screen.queryByText(CLEAR)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["the plan is missing", { racm_plan: null }],
+    [
+      "the findings leave out a planned control",
+      {
+        racm_plan: {
+          risks: [
+            {
+              risk_id: "RISK-01",
+              description: "",
+              regulatory_mapping: [],
+              controls: [{ control_id: "CTRL-003" }],
+            },
+          ],
+        },
+      },
+    ],
+  ])("does not claim every control has a working paper when %s", async (_, overrides) => {
+    renderPanel(reviewed(overrides));
+    expect(await summary()).toHaveTextContent(
+      "Could not check whether every control in the plan has a working paper."
+    );
+    expect(screen.queryByText(CLEAR)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["the override", {}, { artifact_digest: "now" }],
+    ["the approval", { artifact_digest: "now" }, {}],
+  ])("lists an override that cannot be matched: no digest on %s", async (_, override, approval) => {
+    renderPanel(
+      reviewed({
+        approval_trail: [
+          trail("qa_override", { reason: "Seen on screen.", ...override }),
+          trail("gate_approval", approval),
+        ],
+      })
+    );
+    expect(await summary()).toHaveTextContent(
+      /accepted by T\. Lead after a QA rejection; it could not be matched to the approved draft\. T\. Lead's reason: "Seen on screen\."\./
+    );
+    expect(screen.queryByText(CLEAR)).not.toBeInTheDocument();
+  });
+
+  it("does not say quotes verify when there are none to check", async () => {
+    const untested = {
+      ...paper("CTRL-001"),
+      tod_conclusion: "Not tested",
+      toe_conclusion: "Not tested",
+      result: "Not tested",
+      vault_id_reference: "",
+      exact_quote_from_evidence: "",
+    };
+    renderPanel(reviewed({ working_papers: { findings: [untested] } }));
+    expect(
+      await screen.findByText(/^No finding has an evidence quote to check\./)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/quote verifies/)).not.toBeInTheDocument();
+  });
+
+  it("does not warn about an override of a draft that was reworked since", async () => {
+    renderPanel(
+      reviewed({
+        approval_trail: [
+          trail("qa_override", { artifact_digest: "draft-1", unverified_controls: "CTRL-001" }),
+          trail("return_for_rework", { artifact_digest: "draft-1", notes: "Redo." }),
+          trail("gate_approval", { artifact_digest: "draft-2" }),
+        ],
+      })
+    );
+    expect(await screen.findByText(/Every evidence quote verifies/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Weak evidence" })).not.toBeInTheDocument();
   });
 });
