@@ -377,8 +377,9 @@ def working_papers_xlsx(
     notes = [
         f"Theme: {papers.theme}",
         "Quote Verified in Vault is re-checked at export time: the quote "
-        "must appear verbatim in the stored evidence and the record's "
-        "digest must match.",
+        "must appear verbatim in the stored evidence, must not rest on a "
+        "failed read, must be whole lines for scanner records, and the "
+        "record's digest must match.",
         "Preliminary Deficiency is a fieldwork flag only. Deficiencies are "
         "classified at engagement level in the report's deficiency evaluation.",
         "ToD / ToE / Result show the conclusion of record: the AI draft, unless "

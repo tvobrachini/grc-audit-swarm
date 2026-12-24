@@ -53,6 +53,18 @@ class TestGetIamPasswordPolicy:
 
         assert result.startswith("Finding: No IAM account password policy is set")
 
+    def test_denied_read_is_a_redacted_error(self):
+        mock_client = MagicMock()
+        mock_client.get_account_password_policy.side_effect = ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "123456789012 denied"}},
+            "GetAccountPasswordPolicy",
+        )
+        with patch("boto3.client", return_value=mock_client):
+            result = get_iam_password_policy()
+        assert (
+            result == "Error fetching password policy: AccessDenied: [REDACTED] denied"
+        )
+
 
 # ─── list_iam_users_with_mfa ─────────────────────────────────────────────────
 
