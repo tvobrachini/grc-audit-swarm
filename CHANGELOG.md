@@ -4,12 +4,18 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Fieldwork at Gate 3**
+- At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.
+- A summary above the report lists quotes that do not verify in the vault now, a QA override of the fieldwork and controls without a working paper, with links to the findings. It says so when the working papers, the plan or an old override could not be checked.
+- `report.md` has a section "Evidence Quotes Not Verified or Accepted by Override", with one line per control, or a line saying the working papers could not be read. It is left out when there is nothing to list.
+
 **Current models**
 - The default Gemini model is `gemini-3.8-flash`; `gemini-2.5-flash` was shut down on 2026-12-01.
 - Claude and OpenAI reasoning models are called without a `temperature`. Call receipts and generation records hold no temperature when none was sent, including in demo runs.
 - Anthropic requests allow 20000 tokens, thinking included, and the Gemini drafter and a separate QA model have 600 seconds to answer. A refusal stops the phase with a clear error.
 - A read timeout names the model and the limit, and an HTTP error shows the provider's own message without the API key or any URL.
 - Spaces and newlines around an API key are ignored. A key with other characters that a header cannot hold is refused without showing it, and any run of 8 or more key characters in a provider's message is redacted, also when encoded.
+- The path, query and login of a base URL can hold a secret, so they are redacted in a provider's message, and a base URL that cannot be read is not quoted. `httpx` no longer logs the full URL of each request.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
 
 **Evaluation**

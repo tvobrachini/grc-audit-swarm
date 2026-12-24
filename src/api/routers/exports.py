@@ -122,6 +122,8 @@ def export_report(session_id: str) -> Response:
         ctx,
         flow.effective_view(),
         trail_verification=verification,
+        unverified=flow.unverified_evidence() if flow.state.working_papers else None,
+        accepted=flow._accepted_by_override("unverified_controls"),
     ).encode("utf-8")
     return _download(
         body, "text/markdown; charset=utf-8", export_filename(ctx, "report", "md")
