@@ -120,7 +120,7 @@ def start_generation_run(phase: int, skill_context: list[Any]) -> GenerationRun:
         cascade_tier = "tier_0_deterministic"
     else:
         from swarm.llm_factory import describe_crew_llm, describe_qa_llm
-        from swarm.model_routing import ModelFamily, detect_model_family
+        from swarm.model_routing import ModelFamily, detect_model_family, same_model
 
         try:
             crew_info = describe_crew_llm()
@@ -134,12 +134,16 @@ def start_generation_run(phase: int, skill_context: list[Any]) -> GenerationRun:
         except Exception:
             qa_info = {"provider": "unknown", "model": "unknown"}
 
-        dfam = detect_model_family(_model_id(crew_info))
-        qfam = detect_model_family(_model_id(qa_info))
+        drafter, critic = _model_id(crew_info), _model_id(qa_info)
+        dfam = detect_model_family(drafter)
+        qfam = detect_model_family(critic)
         drafter_family = dfam.value
         qa_family = qfam.value
         cross_family = (
-            dfam != ModelFamily.OTHER and qfam != ModelFamily.OTHER and dfam != qfam
+            dfam != ModelFamily.OTHER
+            and qfam != ModelFamily.OTHER
+            and dfam != qfam
+            and not same_model(drafter, critic)
         )
         cascade_tier = "tier_2_cross_family" if cross_family else "tier_1_system1"
     return GenerationRun(

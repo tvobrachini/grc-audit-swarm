@@ -538,6 +538,11 @@ class TestModelFamilies:
             # One family is unknown.
             ("qwen3", "openai/granite4", False),
             ("granite4", "openai/gpt-4o-mini", False),
+            # Compressed with GPTQ, which is not OpenAI's GPT.
+            ("qwen2.5", "openai/Qwen2.5-7B-Instruct-GPTQ-Int4", False),
+            ("llama3.3", "openai/Llama-3.3-70B-Instruct-GPTQ", False),
+            # The same model, although one tag names another family.
+            ("deepseek-r1:8b-llama-distill-q4_K_M", "ollama/deepseek-r1:8b", False),
             ("qwen3", "ollama/llama3.3", True),
         ],
     )

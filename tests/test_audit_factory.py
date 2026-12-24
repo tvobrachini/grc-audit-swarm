@@ -433,6 +433,12 @@ class TestCrossFamilyModelRoutingAndPoLL:
             ("openai/phi4", ModelFamily.MICROSOFT),
             ("openai/granite4", ModelFamily.OTHER),
             ("openai/o3-mini", ModelFamily.OPENAI),
+            ("openai/ft:gpt-4o-mini:org::id", ModelFamily.OPENAI),
+            ("openai/ft:o4-mini:org::id", ModelFamily.OPENAI),
+            # GPTQ is a compression format, and o1 is only a suffix here.
+            ("openai/Qwen2.5-7B-Instruct-GPTQ-Int4", ModelFamily.QWEN),
+            ("openai/Llama-3.3-70B-Instruct-GPTQ", ModelFamily.META),
+            ("ollama/marco-o1", ModelFamily.OTHER),
             # The name says nothing, so the maker's prefix decides.
             ("openrouter/openai/some-model", ModelFamily.OPENAI),
             ("mistral/some-model", ModelFamily.MISTRAL),

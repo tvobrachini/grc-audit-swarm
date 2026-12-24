@@ -198,7 +198,7 @@ DEFAULT_FAMILY_MODELS: dict[ModelFamily, dict[EffortLevel, ModelSpec]] = {
 _FAMILY_NAME_PATTERNS: tuple[tuple[ModelFamily, re.Pattern[str]], ...] = (
     (ModelFamily.ANTHROPIC, re.compile("claude")),
     (ModelFamily.GOOGLE, re.compile("gemini|gemma")),
-    (ModelFamily.OPENAI, re.compile(r"gpt|codex|(?<![a-z0-9])o\d")),
+    (ModelFamily.OPENAI, re.compile(r"gpt(?!q)|codex|(?:^|:)o\d")),
     (ModelFamily.META, re.compile("llama")),
     (ModelFamily.DEEPSEEK, re.compile("deepseek")),
     (ModelFamily.QWEN, re.compile("qwen|qwq")),
@@ -248,6 +248,11 @@ def _base_name(model_id: str) -> str:
     return model_id.strip().lower().rsplit("/", 1)[-1].split(":", 1)[0]
 
 
+def same_model(a: str, b: str) -> bool:
+    """True if both strings name one model, whatever its provider or tag."""
+    return _base_name(a) == _base_name(b)
+
+
 # gpt-5 and later, and the o-series; also behind a prefix such as openrouter/openai/.
 _OPENAI_REASONING_MODEL = re.compile(r"(?:^|[/:])(?:gpt-(?:[5-9]|1\d)|o\d)")
 
@@ -264,8 +269,9 @@ def assert_disjoint_family(drafter_model: str, critic_model: str) -> None:
     d_fam = detect_model_family(drafter_model)
     c_fam = detect_model_family(critic_model)
     # Two models of unknown family can only be told apart by name.
-    same_model = _base_name(drafter_model) == _base_name(critic_model)
-    if same_model or (d_fam == c_fam and d_fam != ModelFamily.OTHER):
+    if same_model(drafter_model, critic_model) or (
+        d_fam == c_fam and d_fam != ModelFamily.OTHER
+    ):
         raise SameFamilyBiasError(
             f"Self-preference bias violation (Panickssery et al., NeurIPS 2024): "
             f"Drafter ('{drafter_model}', family={d_fam}) and Critic ('{critic_model}', "
