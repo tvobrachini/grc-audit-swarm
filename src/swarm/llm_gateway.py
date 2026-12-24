@@ -23,12 +23,13 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, TypeVar
+from typing import Any, NoReturn, TypeVar
 
 import httpx
 from pydantic import BaseModel
@@ -255,6 +256,36 @@ def _extract_json_text(content: Any) -> str:
     return text
 
 
+class LLMResponseError(RuntimeError):
+    """The provider answered HTTP 200 without a usable reply (error body or cut-off reply)."""
+
+
+_MAX_PROVIDER_MESSAGE_LEN = 500
+
+
+def _raise_if_error(model_id: str, error: Any, api_key: str | None) -> None:
+    """Raise the provider's message from an ``error`` value, without the API key or any URL."""
+    if not error:
+        return
+    text = str(error.get("message") or error) if isinstance(error, dict) else str(error)
+    # Redact before truncating, so a cut can never leave part of a key or URL.
+    if api_key:
+        text = text.replace(api_key, "[redacted]")
+    text = re.sub(r"\b\w+://\S+", "[url]", text)
+    if len(text) > _MAX_PROVIDER_MESSAGE_LEN:
+        text = text[: _MAX_PROVIDER_MESSAGE_LEN - 3] + "..."
+    raise LLMResponseError(f"Provider returned an error for {model_id}: {text}")
+
+
+def _raise_cut_off(model_id: str, max_tokens: int | None) -> NoReturn:
+    limit = (
+        f"the max_tokens limit of {max_tokens}"
+        if max_tokens is not None
+        else "the provider's token limit (no max_tokens was sent)"
+    )
+    raise LLMResponseError(f"Reply from {model_id} was cut off at {limit}.")
+
+
 class ZeroFrameworkLLMGateway:
     """Lightweight typed JSON-Schema LLM gateway with direct httpx transport and receipt logging."""
 
@@ -384,10 +415,19 @@ class ZeroFrameworkLLMGateway:
                 "system": schema_system,
                 "messages": [{"role": "user", "content": user_prompt}],
             }
-            resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
-            resp.raise_for_status()
+            resp = _post_with_retry(
+                url, headers=headers, payload=payload, timeout=timeout
+            )
             data = resp.json()
+            _raise_if_error(spec.model_id, data.get("error"), resolved_key)
             blocks = data.get("content") or []
+            stop_reason = data.get("stop_reason")
+            if stop_reason == "max_tokens":
+                _raise_cut_off(spec.model_id, payload["max_tokens"])
+            if stop_reason == "model_context_window_exceeded":
+                raise LLMResponseError(
+                    f"Reply from {spec.model_id} was cut off at the model's context window."
+                )
             text_parts = [
                 b.get("text", "")
                 for b in blocks
@@ -418,16 +458,95 @@ class ZeroFrameworkLLMGateway:
             "temperature": spec.temperature,
             "response_format": {"type": "json_object"},
         }
-        resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
-        resp.raise_for_status()
+        if provider == "openrouter":
+            # Prevent OpenRouter from reserving the full context window (HTTP 402 on low balances).
+            payload["max_tokens"] = 8192
+        resp = _post_with_retry(url, headers=headers, payload=payload, timeout=timeout)
         data = resp.json()
+        _raise_if_error(spec.model_id, data.get("error"), resolved_key)
         choices = data.get("choices") or []
+        if choices:
+            finish_reason = choices[0].get("finish_reason")
+            error = choices[0].get("error")
+            if finish_reason == "error":
+                error = error or "no details given"
+            _raise_if_error(spec.model_id, error, resolved_key)
+            if finish_reason == "length":
+                _raise_cut_off(spec.model_id, payload.get("max_tokens"))
         message = choices[0].get("message", {}) if choices else {}
         raw_json_str = _extract_json_text(message.get("content", ""))
         usage = data.get("usage") or {}
         in_tok = int(usage.get("prompt_tokens") or default_in_tok)
         out_tok = int(usage.get("completion_tokens") or 0)
         return raw_json_str, in_tok, out_tok
+
+
+# 529 is Anthropic's "overloaded" status.
+_RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504, 529}
+_MAX_RETRY_AFTER_SECONDS = 30.0
+
+
+def _retry_delay_seconds(attempt: int, response: httpx.Response | None = None) -> float:
+    """Return exponential backoff delay, honoring a numeric Retry-After header capped at 30s."""
+    if response is not None:
+        raw = response.headers.get("Retry-After")
+        if raw:
+            try:
+                parsed = float(raw.strip())
+                if parsed >= 0:
+                    return min(parsed, _MAX_RETRY_AFTER_SECONDS)
+            except ValueError:
+                pass
+    return float(2 ** (attempt - 1))
+
+
+def _post_with_retry(
+    url: str,
+    *,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout: float,
+    max_attempts: int = 3,
+) -> httpx.Response:
+    """POST JSON with bounded retries on transient HTTP statuses and failed connections.
+
+    Read timeouts and errors while reading the response are not retried: the provider may
+    already have run, and billed, the call.
+    """
+    host = httpx.URL(url).host
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+            resp.raise_for_status()
+            return resp
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status not in _RETRYABLE_STATUS_CODES or attempt == max_attempts:
+                raise
+            delay = _retry_delay_seconds(attempt, exc.response)
+            logger.warning(
+                "HTTP %s from %s (attempt %d/%d); retrying in %.1fs",
+                status,
+                host,
+                attempt,
+                max_attempts,
+                delay,
+            )
+            time.sleep(delay)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            if attempt == max_attempts:
+                raise
+            delay = _retry_delay_seconds(attempt)
+            logger.warning(
+                "%s from %s (attempt %d/%d); retrying in %.1fs",
+                type(exc).__name__,
+                host,
+                attempt,
+                max_attempts,
+                delay,
+            )
+            time.sleep(delay)
+    raise RuntimeError("Unreachable retry loop exit")
 
 
 def merge_surgical_finding_retries(
