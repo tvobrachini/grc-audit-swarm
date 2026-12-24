@@ -1,8 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { api, type EffectiveView, type SessionDetail } from "@/api/client";
-import { renderWithClient, makeSession } from "@/test/testUtils";
+import { newTestQueryClient, renderWithClient, makeSession } from "@/test/testUtils";
 import { ReviewerIdentityProvider } from "@/hooks/ReviewerIdentityProvider";
 import { FindingDecisions } from "./FindingDecisions";
 
@@ -245,6 +246,32 @@ describe("FindingDecisions actions follow the gate", () => {
     expect(screen.getByRole("button", { name: /Record scope limitation/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Sign off/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Challenge/ })).not.toBeInTheDocument();
+  });
+
+  it("closes an open scope limitation form once Gate 3 is approved", async () => {
+    const user = userEvent.setup();
+    const client = newTestQueryClient();
+    const at = (status: string) => (
+      <ReviewerIdentityProvider>
+        <FindingDecisions
+          session={makeSession({
+            status,
+            phase: 3,
+            effective: effectiveWith({ draft: notTested, effective: notTested }),
+          })}
+          controlId="CTRL-001"
+        />
+      </ReviewerIdentityProvider>
+    );
+    const { rerender } = renderWithClient(at("WAITING_HUMAN_GATE_3"), client);
+    await user.type(screen.getByPlaceholderText("Your name / ID"), "S. Chen");
+    await user.click(screen.getByRole("button", { name: /Record scope limitation/ }));
+    expect(screen.getByPlaceholderText(/Scope limitation as it will be/)).toBeInTheDocument();
+
+    rerender(<QueryClientProvider client={client}>{at("COMPLETED")}</QueryClientProvider>);
+
+    expect(screen.queryByPlaceholderText(/Scope limitation as it will be/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("is read-only once the audit is completed", () => {

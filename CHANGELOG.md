@@ -15,6 +15,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Review findings**
 - The audit trail pane says "Different model family" where it said "Cross-Family PoLL": no jury runs.
 - Half of a surrogate pair in a new audit's text is replaced with U+FFFD. One already stored no longer makes the audit list or that audit fail with a 500.
+- A scope limitation form left open closes when the audit leaves Gate 3.
 
 ## v0.2.0 — 2026-11-21
 
