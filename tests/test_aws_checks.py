@@ -1038,8 +1038,9 @@ class TestCloudTrailTrails:
         assert result["Verdict"] == "FAIL"
         trail = result["Trails"][0]
         assert trail["ExcludedManagementEventSources"] == ["kms.amazonaws.com"]
-        assert any(
-            "org-trail" in r and "kms.amazonaws.com" in r for r in result["Reasons"]
+        assert (
+            "Trail org-trail does not log all management events from "
+            "kms.amazonaws.com." in result["Reasons"]
         )
 
     def test_partly_excluded_source_is_not_said_to_be_unlogged(self):
