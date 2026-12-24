@@ -18,6 +18,9 @@ advance. Each finding is mapped to an area deterministically:
    other area the control's text names (keyword score of ``REVIEW_SCORE`` or
    more, or a tie for the top score) and the key scores is listed in
    ``other_areas``, and the report asks for a check by hand.
+6. ``evidence_only`` marks a match that the control's text alone does not
+   make: only the evidence it cites decided the area. A control on another
+   subject can cite that evidence, so the report lists these too.
 
 Unmatched findings are reported in the results, never silently dropped. The
 full mapping record (text used, per-area score and hits) is saved with every
@@ -100,6 +103,7 @@ def map_finding(
         "scores": scores,
         "area": None,
         "ambiguous": False,
+        "evidence_only": False,
         "other_areas": [],
         "unmatched_reason": None,
     }
@@ -127,4 +131,7 @@ def map_finding(
         record["candidate_area"] = area
         return record
     record["area"] = area
+    match = scores[area]
+    from_text = match["score"] - EVIDENCE_BONUS * match["evidence_match"]
+    record["evidence_only"] = from_text < MIN_SCORE
     return record

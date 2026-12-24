@@ -99,6 +99,7 @@ def score_finding(
         "area": area,
         "actual": actual,
         "citation": citation,
+        "evidence_only": bool(mapping.get("evidence_only")),
         "other_areas": [
             {
                 "area": other,
@@ -145,6 +146,10 @@ def score_finding(
         score["citation_relevant"] = (
             citation.get("source") in key.areas[area].evidence_sources
         )
+    # A pass needs a verified quote from evidence that covers the control.
+    score["unsupported_pass"] = actual["result"] == NO_EXCEPTION and not (
+        expected != NOT_TESTED and score.get("citation_relevant")
+    )
     return score
 
 
@@ -269,6 +274,7 @@ def run_counts(
     c = failing_area_counts(scores, scenario)
     for s in scores:
         c["hand_review"] += int(bool(s["other_areas"]))
+        c["evidence_only"] += int(s["evidence_only"])
         c["possible_false_pass"] += int(
             any(o["outcome"] == "false_pass" for o in s["other_areas"])
         )
@@ -278,11 +284,14 @@ def run_counts(
             c["citation_verified"] += int(bool(cit.get("verified")))
         if s["outcome"] == "unmatched":
             c["unmatched"] += 1
+            c["unmatched_passes"] += int(s["actual"]["result"] == NO_EXCEPTION)
             continue
         c["mapped"] += 1
         c[s["outcome"]] += 1
         expected = s["expected"]["result"]
         actual = s["actual"]["result"]
+        c["passes"] += int(actual == NO_EXCEPTION)
+        c["passes_without_evidence"] += int(s["unsupported_pass"])
         c["expected_exception"] += int(expected == EXCEPTION)
         c["expected_no_exception"] += int(expected == NO_EXCEPTION)
         c["expected_not_tested"] += int(expected == NOT_TESTED)

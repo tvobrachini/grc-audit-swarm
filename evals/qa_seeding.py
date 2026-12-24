@@ -21,12 +21,20 @@ from __future__ import annotations
 import copy
 import json
 from collections.abc import Callable
+from itertools import product
 from pathlib import Path
 from typing import Any
 
 import evals  # noqa: F401  (puts src/ on sys.path)
 from evals.aws_sim import simulated_account
-from evals.pipeline import _env, collect_evidence, expand_racm, model_calls
+from evals.files import write_json
+from evals.pipeline import (
+    _env,
+    collect_evidence,
+    error_entry,
+    expand_racm,
+    model_calls,
+)
 from swarm.audit_flow import racm_test_plan
 
 THEME = "IAM and S3 baseline (QA seeding engagement)"
@@ -343,21 +351,27 @@ def real_reviewer() -> Reviewer:  # pragma: no cover - needs an LLM provider
         crew = Crew(agents=[agent], tasks=[task], process=Process.sequential)
         result = crew.kickoff()
         qa = result.tasks_output[0].pydantic if result.tasks_output else None
-        usage = getattr(result, "token_usage", None)
         return {
             "approved": getattr(qa, "approved", None),
             "rejection_reason": getattr(qa, "rejection_reason", None),
             "unparseable": qa is None,
-            "token_usage": usage.model_dump() if usage is not None else None,
             "calls": model_calls(crew),
         }
 
     return review
 
 
-def run_qa_seeding(reviewer: Reviewer, runs: int, out_dir: Path) -> dict[str, Any]:
+def run_qa_seeding(
+    reviewer: Reviewer,
+    runs: int,
+    out_dir: Path,
+    decisions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Collect the engagement's evidence once, then review every seed ``runs``
-    times. Returns the raw decisions and the scores."""
+    times, or until the provider refuses a request. Returns the raw
+    decisions and the scores, and writes them to ``qa_seeding.json``. Decisions are added to ``decisions`` as they are made,
+    so the caller and the file have them if this is interrupted."""
+    decisions = [] if decisions is None else decisions
     racm = expand_racm(RACM, THEME)
     test_plan = racm_test_plan(racm)
     vault_dir = out_dir / "qa-seeding-vault"
@@ -368,16 +382,14 @@ def run_qa_seeding(reviewer: Reviewer, runs: int, out_dir: Path) -> dict[str, An
     evidence = "\n\n".join(
         f"Tool: {name}\n{c['output']}" for name, c in collected.items()
     )
-    decisions: list[dict[str, Any]] = []
-    for run in range(1, runs + 1):
-        for seed_id, (description, control, _) in SEEDS.items():
+    try:
+        for run, seed_id in product(range(1, runs + 1), SEEDS):
+            description, control, _ = SEEDS[seed_id]
             papers = seed_papers(seed_id, vault_ids)
             try:
                 d = reviewer(seed_id, test_plan, evidence, json.dumps(papers, indent=2))
-            except KeyError:
-                raise
             except Exception as exc:  # recorded; not a decision, so not scored
-                d = {"approved": None, "error": f"{type(exc).__name__}: {exc}"}
+                d = {"approved": None, **error_entry(exc)}
             decisions.append(
                 {
                     "seed": seed_id,
@@ -388,11 +400,16 @@ def run_qa_seeding(reviewer: Reviewer, runs: int, out_dir: Path) -> dict[str, An
                     **d,
                 }
             )
-    return {
-        "decisions": decisions,
-        "scores": score_qa(decisions),
-        "test_plan": test_plan,
-    }
+            if d.get("refused"):
+                break
+    finally:
+        result = {
+            "decisions": decisions,
+            "scores": score_qa(decisions),
+            "test_plan": test_plan,
+        }
+        write_json(out_dir / "qa_seeding.json", result)
+    return result
 
 
 def score_qa(decisions: list[dict[str, Any]]) -> dict[str, Any]:

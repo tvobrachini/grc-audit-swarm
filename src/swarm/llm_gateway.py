@@ -211,6 +211,8 @@ _PROVIDER_CONFIG: dict[str, tuple[str, tuple[str, ...]]] = {
     "groq": ("https://api.groq.com/openai/v1/chat/completions", ("GROQ_API_KEY",)),
 }
 
+KNOWN_PROVIDERS = tuple(_PROVIDER_CONFIG)
+
 
 def _resolve_provider_and_model(model_id: str) -> tuple[str, str]:
     """Split a prefixed model string into ``(provider, stripped_model_name)``."""
@@ -266,7 +268,9 @@ def _extract_json_text(content: Any) -> str:
 
 class LLMResponseError(RuntimeError):
     """No usable reply: an error body, cut-off reply or refusal with HTTP 200, a read timeout,
-    or an API key or base URL that cannot be used."""
+    or an API key or base URL that cannot be used. ``code`` is the provider's error code."""
+
+    code: Any = None
 
 
 _MAX_PROVIDER_MESSAGE_LEN = 500
@@ -338,9 +342,11 @@ def _error_text(error: Any, api_key: str | None, url: str) -> str:
 def _raise_if_error(model_id: str, error: Any, api_key: str | None, url: str) -> None:
     if not error:
         return
-    raise LLMResponseError(
+    exc = LLMResponseError(
         f"Provider returned an error for {model_id}: {_error_text(error, api_key, url)}"
     )
+    exc.code = error.get("code") if isinstance(error, dict) else None
+    raise exc
 
 
 def _http_error_text(response: httpx.Response, api_key: str | None, url: str) -> str:
@@ -580,6 +586,8 @@ class ZeroFrameworkLLMGateway:
         usage = data.get("usage") or {}
         in_tok = int(usage.get("prompt_tokens") or 0)
         out_tok = int(usage.get("completion_tokens") or 0)
+        if in_tok:  # some providers count thinking in the total only
+            out_tok = max(out_tok, int(usage.get("total_tokens") or 0) - in_tok)
         return raw_json_str, in_tok, out_tok, str(data.get("model") or "")
 
 
