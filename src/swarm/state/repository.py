@@ -115,9 +115,13 @@ class FlowRepository:
                     )
                     skipped.append(field_name)
 
-        # Set remaining scalar fields
+        # Set remaining scalar fields (a field dropped since is not a mismatch)
         scalar_fields = [
-            k for k in snapshot if k not in _ARTIFACT_FIELDS and k != "status"
+            k
+            for k in snapshot
+            if k in type(flow.state).model_fields
+            and k not in _ARTIFACT_FIELDS
+            and k != "status"
         ]
         for k in scalar_fields:
             try:

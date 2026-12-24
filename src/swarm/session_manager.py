@@ -167,10 +167,15 @@ def update_session(thread_id: str, **fields) -> bool:
 
 
 def list_sessions() -> dict:
-    """Return all saved sessions, newest first."""
-    data = _load()
+    """Return all saved sessions, newest first, without malformed entries."""
+    entries = []
+    for thread_id, entry in _load().items():
+        if isinstance(entry, dict):
+            entries.append((thread_id, entry))
+        else:
+            logger.error("Stored session %s is malformed; not listed", thread_id)
     return dict(
-        sorted(data.items(), key=lambda kv: kv[1].get("created_at", ""), reverse=True)
+        sorted(entries, key=lambda kv: str(kv[1].get("created_at", "")), reverse=True)
     )
 
 

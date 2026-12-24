@@ -230,6 +230,11 @@ class AuditFlow:
     def _commit_status(self) -> None:
         self.state.status = self.machine.status.value
 
+    def restore(self, state: AuditState) -> None:
+        """Go back to ``state``, because a later change could not be saved."""
+        self.state = state
+        self.machine = AuditStateMachine(AuditStatus(state.status))
+
     # ── Skill context ────────────────────────────────────────────────────────
 
     def _detect_skills(self) -> None:
@@ -918,43 +923,44 @@ class AuditFlow:
     def _carried_feedback(self, phase: int) -> str | None:
         """Feedback text a human-initiated re-run of ``phase`` starts with.
 
-        * a retry out of QA_REJECTED_PHASE_n carries the QA rejection reason
-          (a retry after a crew error carries an error message, not feedback);
-        * a return for rework carries the reviewer's notes.
+        * the reviewer's notes, if this round began with a return for rework;
+        * the latest QA rejection reason retried since (a retry after an error
+          carries an error message, not feedback).
 
-        Only the most recent trail entry counts, so an old retry or return
-        never leaks into a later run. The trail is persisted, so this also
-        survives an API restart between the action and the run.
+        Reads the trail back through this phase's retries to the return they
+        repeat; any other entry ends the round, so older notes never leak into
+        a later run. The trail is persisted, so this also survives an API
+        restart.
         """
-        if not self.state.approval_trail:
-            return None
-        last = self.state.approval_trail[-1]
         label = _PHASE_LABELS[phase]
-        if (
-            last.get("action") == "return_for_rework"
-            and last.get("gate") == f"Return for rework ({label})"
-        ):
-            notes = (last.get("notes") or "").strip()
-            return _REWORK_FEEDBACK.format(notes=notes) if notes else None
-        if (
-            last.get("action") != "retry"
-            or last.get("gate") != f"Retry ({label})"
-            or last.get("previous_status") != f"QA_REJECTED_PHASE_{phase}"
-        ):
-            return None
-        reason = (last.get("previous_reason") or "").strip()
-        if not reason:
-            return None
-        return _QA_FEEDBACK[phase][1].format(reason=reason)
+        notes = reason = ""
+        for e in reversed(self.state.approval_trail):
+            step = (e.get("action"), e.get("gate"))
+            if step == ("return_for_rework", f"Return for rework ({label})"):
+                notes = (e.get("notes") or "").strip()
+                break
+            if step != ("retry", f"Retry ({label})"):
+                break
+            if not reason and e.get("previous_status") == f"QA_REJECTED_PHASE_{phase}":
+                reason = (e.get("previous_reason") or "").strip()
+        feedback = _REWORK_FEEDBACK.format(notes=notes) if notes else ""
+        if reason:
+            feedback += _QA_FEEDBACK[phase][1].format(reason=reason)
+        return feedback or None
 
     def _seed_feedback(self, phase: int, inputs: dict[str, Any]) -> None:
         feedback = self._carried_feedback(phase)
         if feedback:
             inputs[_QA_FEEDBACK[phase][0]] = feedback
 
-    def _fail_phase(self, phase: int, reason: str) -> None:
+    def fail_phase(self, phase: int, reason: str) -> None:
+        """RUNNING_PHASE_n → ERROR_PHASE_n, from where the phase can be retried."""
         self.machine.error_phase(phase)
         self._commit_status()
+        run = self._latest_run_for_phase(phase)
+        if run is not None and run.outcome == "running":
+            run.ended_at = _now()
+            run.outcome = "error"
         self.state.qa_rejection_reason = reason
         self.state.current_human_dossier = (
             f"{_PHASE_LABELS[phase]} stopped with an error: {reason} "
@@ -1086,9 +1092,7 @@ class AuditFlow:
                 artifact = artifact_from(adapter)
             except Exception as exc:
                 logger.exception("%s %s failed", label, run)
-                gen_run.ended_at = _now()
-                gen_run.outcome = "error"
-                self._fail_phase(phase, f"{label} {run} error: {exc}")
+                self.fail_phase(phase, f"{label} {run} error: {exc}")
                 return False
 
             qa_reason = _qa_rejection(qa_output)
@@ -1180,9 +1184,7 @@ class AuditFlow:
             return False
 
         if artifact is None:
-            gen_run.ended_at = _now()
-            gen_run.outcome = "error"
-            self._fail_phase(
+            self.fail_phase(
                 phase,
                 f"{label} crew produced no {field}: the output could not be "
                 "parsed into the required schema.",
@@ -1192,9 +1194,7 @@ class AuditFlow:
             setattr(self.state, field, artifact)
         except Exception as exc:
             logger.exception("%s artifact failed validation", label)
-            gen_run.ended_at = _now()
-            gen_run.outcome = "error"
-            self._fail_phase(phase, f"{label} crew produced an invalid {field}: {exc}")
+            self.fail_phase(phase, f"{label} crew produced an invalid {field}: {exc}")
             return False
         gen_run.ended_at = _now()
         gen_run.outcome = "qa_approved"
@@ -1323,7 +1323,7 @@ class AuditFlow:
         self.state.qa_rejection_reason = None
 
         if self.state.racm_plan is None:
-            self._fail_phase(2, "Cannot run Fieldwork: no Phase 1 RACM in state.")
+            self.fail_phase(2, "Cannot run Fieldwork: no Phase 1 RACM in state.")
             return
         inputs = self._fieldwork_inputs()
         # A human retry of a QA-rejected run starts with that rejection as
@@ -1376,7 +1376,7 @@ class AuditFlow:
         self.state.qa_rejection_reason = None
 
         if self.state.working_papers is None:
-            self._fail_phase(
+            self.fail_phase(
                 3, "Cannot run Reporting: no Phase 2 working papers in state."
             )
             return

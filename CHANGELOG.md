@@ -12,6 +12,13 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Spaces and newlines around an API key are ignored. A key with other characters that a header cannot hold is refused without showing it, and any run of 8 or more key characters in a provider's message is redacted, also when encoded.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
 
+**Recovery**
+- An audit whose phase was running when the API stopped moves to `ERROR_PHASE_n` at the next start, with the reason, and can be retried. So does one whose phase job fails outside the crew, or whose result cannot be saved.
+- Review notes from a return for rework stay in the prompt through every retry of that round, together with the latest QA rejection reason. Before, a crew error or a second QA rejection dropped them.
+- A human action that cannot be saved returns 503 and changes nothing, so the same request works later.
+- An action on an audit with a stored part that cannot be read returns 409, and the stored data is kept. Before, the action overwrote it.
+- One malformed stored session no longer breaks the audit list. It is left out of the list and logged.
+
 ## v0.2.0 — 2026-11-21
 
 **Zero-Framework Runtime, Direct `httpx` Gateway & IIA GIAS 15.2 Remediation Follow-Up (ADR-013)**

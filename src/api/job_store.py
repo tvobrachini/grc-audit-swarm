@@ -1,6 +1,7 @@
 """
 In-memory store for active AuditFlow instances and per-session SSE event queues.
-Intentionally simple: no persistence, restarts lose in-flight jobs (acceptable limitation).
+Intentionally simple: no persistence. A restart loses in-flight jobs; their audits are
+moved to ERROR_PHASE_n at startup (sessions.recover_interrupted_sessions).
 """
 
 import asyncio

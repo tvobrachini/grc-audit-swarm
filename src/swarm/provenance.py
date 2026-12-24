@@ -129,7 +129,7 @@ def start_generation_run(phase: int, skill_context: list[Any]) -> GenerationRun:
             crew_info = describe_crew_llm()
         except Exception:
             # No provider configured: the crew build that follows raises
-            # the same error and is handled there (_fail_phase). This
+            # the same error and is handled there (fail_phase). This
             # run record still gets stamped so the failed attempt has one.
             crew_info = {"provider": "unknown", "model": "unknown"}
         try:

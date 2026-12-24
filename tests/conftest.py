@@ -5,6 +5,8 @@ import sys
 
 import pytest
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
 
 @pytest.fixture(autouse=True)
 def _isolated_evidence_vault(tmp_path, monkeypatch):
@@ -18,13 +20,20 @@ def _isolated_evidence_vault(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_sessions_file(tmp_path, monkeypatch):
+    """API startup reads and may update the sessions file: never the repo's."""
+    from swarm import session_manager
+
+    monkeypatch.setattr(
+        session_manager, "SESSIONS_PATH", str(tmp_path / "sessions.json")
+    )
+
+
+@pytest.fixture(autouse=True)
 def _reviewer_tokens_off(monkeypatch):
     """Per-reviewer tokens (ADR-012) are off unless a test turns them on, and
     no test inherits another's failed-attempt count or cached tokens file."""
     monkeypatch.delenv("REVIEWER_TOKENS_FILE", raising=False)
-    src = os.path.join(os.path.dirname(__file__), "..", "src")
-    if src not in sys.path:
-        sys.path.insert(0, src)
     from api import reviewer_tokens
 
     reviewer_tokens.limiter.reset()
