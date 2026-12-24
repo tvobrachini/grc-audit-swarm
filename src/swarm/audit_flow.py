@@ -110,6 +110,19 @@ _GATE_LABELS = {
 }
 _ARTIFACT_FIELDS = {1: "racm_plan", 2: "working_papers", 3: "final_report"}
 
+# Per phase: how a task must use the feedback it gets, added once after all of
+# it. Only Reporting sends it to several tasks. In the other phases one task
+# gets it, so it must not leave any item out.
+_NO_MENTION = (
+    "Never mention this feedback, the rework or earlier drafts in your output."
+)
+_FEEDBACK_RULES = {
+    1: f"\n{_NO_MENTION}",
+    2: f"\n{_NO_MENTION}",
+    3: "\nApply the items that concern the document you are writing and ignore "
+    f"items about other documents. {_NO_MENTION}",
+}
+
 # Per phase: the crew input that carries QA feedback into the drafting prompt,
 # and the text used to fill it (auto-retry and human-initiated retry alike).
 _QA_FEEDBACK = {
@@ -1073,6 +1086,8 @@ class AuditFlow:
         # Feedback the run started with (reviewer notes / earlier QA reason)
         # is kept when an auto-retry adds the new QA reason.
         seeded_feedback = str(inputs.get(feedback_key, "") or "")
+        if seeded_feedback:
+            inputs[feedback_key] = seeded_feedback + _FEEDBACK_RULES[phase]
         rejection: str | None = None
         qa_rejected = False
         evidence_rejected = False
@@ -1140,8 +1155,10 @@ class AuditFlow:
                     attempt,
                     rejection,
                 )
-                inputs[feedback_key] = seeded_feedback + feedback_template.format(
-                    reason=rejection
+                inputs[feedback_key] = (
+                    seeded_feedback
+                    + feedback_template.format(reason=rejection)
+                    + _FEEDBACK_RULES[phase]
                 )
         else:
             logger.error(
