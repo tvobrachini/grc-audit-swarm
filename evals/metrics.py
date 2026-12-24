@@ -284,6 +284,7 @@ def run_counts(
             c["citation_verified"] += int(bool(cit.get("verified")))
         if s["outcome"] == "unmatched":
             c["unmatched"] += 1
+            c["unmatched_passes"] += int(s["actual"]["result"] == NO_EXCEPTION)
             continue
         c["mapped"] += 1
         c[s["outcome"]] += 1

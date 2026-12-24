@@ -268,6 +268,22 @@ def test_a_pass_that_quotes_another_controls_evidence_is_unsupported(tmp_path):
     assert "| AC-02 | iam_mfa |" in listed and "AC-01" not in listed
 
 
+def test_a_pass_that_matches_no_area_is_in_the_headline(tmp_path, capsys):
+    # s09's key has no password policy, so the evidence it cites gives no area either.
+    _, md, _ = _all_passed(
+        tmp_path,
+        "s09-sox-change-and-logging",
+        {"AC-09": "Every person signs in with a hardware token as a second step."},
+    )
+    out = capsys.readouterr().out
+    assert "0 of 0 passes in a scored area" in out
+    line = "Findings that match no scored area, to check by hand: 1 (passed: 1)."
+    assert line in out
+    assert line in md.split("## Aggregate")[0]
+    listed = md.split("## Unmatched findings")[1].split("##")[0]
+    assert "| AC-09 |" in listed and "result No exception" in listed
+
+
 def test_a_match_made_only_by_the_cited_evidence_is_flagged(tmp_path, capsys):
     _, md, data = _all_passed(
         tmp_path,

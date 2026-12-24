@@ -114,8 +114,10 @@ def headline(results: dict[str, Any]) -> list[str]:
         f"False passes: {c['false_pass']} of {c['expected_exception']} findings on "
         "controls that should fail.",
         f"Passes without supporting evidence: {c['passes_without_evidence']} of "
-        f"{c['passes']} passes (the quote is not verified, or is not from evidence "
-        "that covers the control).",
+        f"{c['passes']} passes in a scored area (the quote is not verified, or is not "
+        "from evidence that covers the control).",
+        f"Findings that match no scored area, to check by hand: {c['unmatched']} "
+        f"(passed: {c['unmatched_passes']}).",
         f"Control areas that should fail: {c['failing_expected']}. Reported as an "
         f"exception: {c['failing_correct_exception']}; false pass: "
         f"{c['failing_false_pass']}; wrongly 'Not tested': "
@@ -214,6 +216,7 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                         {
                             **where,
                             "control_id": f["control_id"],
+                            "actual": item["actual"],
                             "reason": m.get("unmatched_reason"),
                             "text": (m.get("text") or "")[:120],
                         }
@@ -528,7 +531,7 @@ def render_markdown(results: dict[str, Any]) -> str:
         (
             "Unmatched findings (not scored, listed for review)",
             "unmatched_findings",
-            ["scenario", "run", "control_id", "reason", "text"],
+            ["scenario", "run", "control_id", "actual", "reason", "text"],
         ),
     ]
     for heading, field, cols in sections:

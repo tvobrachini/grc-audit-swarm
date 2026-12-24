@@ -19,7 +19,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - The evaluation stops when the provider refuses the key or the payment (HTTP 401, 402 or 403), and names the scenarios it did not run.
 - A crash is no longer counted as a QA rejection, also in the QA catch rate, and a rejection by a code check is told apart from one by the QA model.
 - A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass. So is a control matched to an area only by the evidence it cites.
-- The headline counts passes without supporting evidence, such as change management passed on a quote from the password policy.
+- The headline counts passes without supporting evidence, such as change management passed on a quote from the password policy, and the findings that match no scored area with how many of them were passed.
 - A phase that stops with an error ends its run, which is reported as incomplete with the reason. What the crew had finished before the error is kept in `run.json`.
 - Each evaluation run writes `racm.xlsx`, `working-papers.xlsx`, `report.md` and a one-page `scoring-sheet.xlsx` for scoring by hand. Files and the summary are written as soon as a run ends, so Ctrl-C keeps the finished runs. A failed write leaves the last good file and is reported in the headline.
 - `run.json` keeps the git commit, generation records, every crew attempt's outputs (rejected drafts included), linter results and call receipts. Receipts hold the model name the provider returned and say when token counts are estimates.
