@@ -16,7 +16,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Recovery**
 - An audit whose phase was running when the API stopped moves to `ERROR_PHASE_n` at the next start, with the reason, and can be retried. So does one whose phase job fails outside the crew, or whose result cannot be saved.
 - Review notes from a return for rework stay in the prompt through every retry of that round, together with the latest QA rejection reason. Before, a crew error or a second QA rejection dropped them.
-- A human action that cannot be saved returns 503 and changes nothing, so the same request works later.
+- A human action that cannot be saved returns 503 and changes nothing, so the same request works later. One that fails before that, for example while the approval is being recorded, changes nothing either.
 - An action on an audit with a stored part that cannot be read returns 409, and the stored data is kept. Before, the action overwrote it.
 - An API process that was stopped but is still finishing a phase can no longer overwrite approvals recorded by the process that replaced it: a save whose approval trail lacks stored entries is refused.
 - An approval that is saved but whose trail anchor is not stands, and an export waits for an action that is being saved.

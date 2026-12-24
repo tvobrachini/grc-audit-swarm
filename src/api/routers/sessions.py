@@ -1,7 +1,8 @@
 import logging
 import re
 import uuid
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from typing import Any
 
@@ -70,7 +71,6 @@ from swarm.session_manager import (
     save_session,
 )
 from swarm.state.repository import FlowRepository
-from swarm.state.schema import AuditState
 from swarm.trail import verify_trail
 
 logger = logging.getLogger(__name__)
@@ -454,14 +454,36 @@ def _not_saved() -> HTTPException:
     )
 
 
-def _save_action(session_id: str, flow: AuditFlow, before: AuditState) -> None:
-    """Save a human action, or undo it (back to ``before``) and return 503."""
+@contextmanager
+def _action(session_id: str) -> Iterator[AuditFlow]:
+    """The flow, locked for one human action, which is undone if anything raises.
+
+    Submit a phase only after this block: by then the action is saved, so an
+    error must not undo it, and the job takes the lock itself.
+    """
+    with session_lock(session_id):
+        flow = _require_flow(session_id)
+        status = flow.state.status
+        if status.startswith("RUNNING_PHASE"):  # the crew is writing to the state
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot change the audit while a phase runs (status={status})",
+            )
+        before = flow.state.model_copy(deep=True)
+        try:
+            yield flow
+        except Exception:
+            flow.restore(before)
+            raise
+
+
+def _save_action(session_id: str, flow: AuditFlow) -> None:
+    """Save a human action, or fail with 503."""
     try:
         if not _repo.save(session_id, flow):
             raise LookupError("the session is no longer stored")
     except Exception as exc:
         logger.exception("Session %s could not be saved", session_id)
-        flow.restore(before)
         raise _not_saved() from exc
 
 
@@ -742,11 +764,9 @@ def approve_gate(
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)
 
-    # check-transition-submit is atomic per session: a concurrent duplicate
+    # check-transition-save is atomic per session: a concurrent duplicate
     # request blocks here, then sees the new status and gets a 409.
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
-        before = flow.state.model_copy(deep=True)
+    with _action(session_id) as flow:
         approve = {
             1: flow.begin_phase_2,
             2: flow.begin_phase_3,
@@ -794,13 +814,13 @@ def approve_gate(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         # Persist the sign-off before any crew runs.
-        _save_action(session_id, flow, before)
-        if req.gate_number == 3:
-            next_status = flow.state.status
-        else:
-            _submit_phase(session_id, req.gate_number + 1)
-            next_status = f"RUNNING_PHASE_{req.gate_number + 1}"
+        _save_action(session_id, flow)
 
+    if req.gate_number == 3:
+        next_status = flow.state.status
+    else:
+        _submit_phase(session_id, req.gate_number + 1)
+        next_status = f"RUNNING_PHASE_{req.gate_number + 1}"
     return _summary(session_id, data, next_status)
 
 
@@ -817,19 +837,17 @@ def retry_phase(
     """
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
-        before = flow.state.model_copy(deep=True)
+    with _action(session_id) as flow:
         try:
             flow.retry_phase(req.phase, human_id, identity_source=source)
         except InvalidTransitionError as exc:
             raise _conflict(f"retry phase {req.phase}", flow, exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _save_action(session_id, flow, before)
-        _submit_phase(session_id, req.phase)
-        next_status = flow.state.status
+        _save_action(session_id, flow)
 
+    _submit_phase(session_id, req.phase)
+    next_status = flow.state.status
     return _summary(session_id, data, next_status)
 
 
@@ -847,9 +865,7 @@ def override_qa_rejection(
     """
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
-        before = flow.state.model_copy(deep=True)
+    with _action(session_id) as flow:
         try:
             flow.override_qa_rejection(
                 req.phase, human_id, req.reason, identity_source=source
@@ -862,7 +878,7 @@ def override_qa_rejection(
             raise _blocked(f"override QA rejection for phase {req.phase}", exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _save_action(session_id, flow, before)
+        _save_action(session_id, flow)
         next_status = flow.state.status
 
     return _summary(session_id, data, next_status, needs_input=True)
@@ -883,9 +899,7 @@ def return_for_rework(
     """
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
-        before = flow.state.model_copy(deep=True)
+    with _action(session_id) as flow:
         try:
             flow.return_for_rework(
                 req.phase, human_id, req.notes, identity_source=source
@@ -896,10 +910,10 @@ def return_for_rework(
             raise _blocked(f"return phase {req.phase}", exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        _save_action(session_id, flow, before)
-        _submit_phase(session_id, req.phase)
-        next_status = flow.state.status
+        _save_action(session_id, flow)
 
+    _submit_phase(session_id, req.phase)
+    next_status = flow.state.status
     return _summary(session_id, data, next_status)
 
 
@@ -926,9 +940,7 @@ def record_decision(
     """
     decided_by, source = who.resolve(req.decided_by, "decided_by")
     _require_session(session_id)
-    with session_lock(session_id):
-        flow = _require_flow(session_id)
-        before = flow.state.model_copy(deep=True)
+    with _action(session_id) as flow:
         try:
             decision = flow.record_decision(
                 decision_type=req.decision_type,
@@ -944,7 +956,7 @@ def record_decision(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ReviewBlockedError as exc:
             raise _blocked(f"record a {req.decision_type} decision", exc) from exc
-        _save_action(session_id, flow, before)
+        _save_action(session_id, flow)
     return ReviewDecisionRecord(**decision.model_dump(mode="json"), state="active")
 
 

@@ -28,6 +28,7 @@ from swarm import session_manager
 from swarm.audit_flow import AuditFlow
 from swarm.schema import QA_PushbackSchema
 from swarm.state import repository
+from swarm.state.schema import AuditState
 
 AUTH = {"Authorization": "Bearer test-token"}
 REJECTED = QA_PushbackSchema(approved=False, rejection_reason="Weak ToE")
@@ -236,6 +237,52 @@ def test_failed_save_leaves_the_action_repeatable(client, executor, disk, action
     assert _act(client, sid, path, **body).status_code in (200, 201)
     assert _stored(sid)["approval_trail"] == get_flow(sid).state.approval_trail
     assert _detail(client, sid)["trail_verification"]["status"] == "ok"
+
+
+def test_approval_that_cannot_be_stamped_is_undone(client, executor):
+    sid = _audit(1)
+    state = get_flow(sid).state
+    state.racm_plan.theme = "S3 \ud800"  # has no UTF-8 form, so no digest
+    for _ in range(2):
+        assert _act(client, sid, "approve", gate_number=1).status_code == 422
+        flow = get_flow(sid)
+        assert flow.state.status == flow.machine.status == "WAITING_HUMAN_GATE_1"
+        assert len(flow.state.approval_trail) == 1
+    flow.state.racm_plan.theme = "S3"
+    assert _act(client, sid, "approve", gate_number=1).status_code == 200
+    executor.submit.assert_called_once()
+
+
+def test_action_during_a_phase_leaves_the_crew_its_state(
+    client, executor, disk, monkeypatch
+):
+    sid = _audit(1, running=True)
+    flow = get_flow(sid)
+    state, copy = flow.state, AuditState.model_copy
+
+    def _phase_ends_after_the_copy(self, **kwargs):
+        before = copy(self, **kwargs)
+        monkeypatch.setattr(AuditState, "model_copy", copy)
+        run_phase(flow, 1, [_result(1)])
+        return before
+
+    monkeypatch.setattr(AuditState, "model_copy", _phase_ends_after_the_copy)
+    disk.full = True
+    assert _act(client, sid, "approve", gate_number=1).status_code == 409
+    assert flow.state is state
+    assert len(state.approval_trail) == 1
+
+
+def test_error_after_an_approval_is_saved_does_not_undo_it(client, executor):
+    sid = _audit(1)
+    executor.submit.side_effect = RuntimeError("cannot schedule new futures")
+    assert _act(client, sid, "approve", gate_number=1).status_code == 500
+    assert get_flow(sid).state.approval_trail == _stored(sid)["approval_trail"]
+    assert get_flow(sid).state.status == _stored(sid)["status"] == "RUNNING_PHASE_2"
+    remove_flow(sid)
+    sessions.recover_interrupted_sessions()
+    assert _stored(sid)["status"] == "ERROR_PHASE_2"
+    assert get_flow(sid).state.approval_trail == _stored(sid)["approval_trail"]
 
 
 def test_failed_save_on_create_and_delete(client, executor, disk):
