@@ -10,6 +10,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Anthropic requests allow 20000 tokens, thinking included, and the Gemini drafter and a separate QA model have 600 seconds to answer. A refusal stops the phase with a clear error.
 - A read timeout names the model and the limit, and an HTTP error shows the provider's own message without the API key or any URL.
 - Spaces and newlines around an API key are ignored. A key with other characters that a header cannot hold is refused without showing it, and any run of 8 or more key characters in a provider's message is redacted, also when encoded.
+- The path, query and login of a base URL can hold a secret, so they are redacted in a provider's message, and a base URL that cannot be read is not quoted. `httpx` no longer logs the full URL of each request.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
 
 ## v0.2.0 — 2026-11-21
