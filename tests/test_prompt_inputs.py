@@ -390,10 +390,23 @@ class TestReportingContextWiring:
         evaluation = tasks["deficiency_evaluation_task"]
         assert evaluation.kwargs["output_pydantic"] is DeficiencyEvaluationSetSchema
         assert list(tasks)[0] == "deficiency_evaluation_task"
+        # An uncovered Exception is this task's to fix, so it gets the reason.
+        assert "{tone_qa_feedback}" in evaluation.kwargs["description"]
 
     def test_downstream_tasks_see_the_evaluation(self):
         tasks = _build_crew("reporting_crew", "ReportingCrew")
         evaluation = tasks["deficiency_evaluation_task"]
         assert tasks["drafting_task"].kwargs["context"] == [evaluation]
         assert evaluation in tasks["tone_qa_task"].kwargs["context"]
-        assert evaluation in tasks["final_report_assembly_task"].kwargs["context"]
+        # No task writes the final report; QA comes last and sees all its parts.
+        assert list(tasks)[-1] == "tone_qa_task"
+        assert set(tasks) == {
+            "deficiency_evaluation_task",
+            "drafting_task",
+            "executive_summary_task",
+            "generate_oscal_sar_task",
+            "tone_qa_task",
+        }
+        assert (
+            tasks["generate_oscal_sar_task"] in tasks["tone_qa_task"].kwargs["context"]
+        )

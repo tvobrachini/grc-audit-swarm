@@ -51,7 +51,8 @@ class GenerationRun(BaseModel):
     drafter_family: str = ""
     qa_family: str = ""
     cross_family_verified: bool = False
-    linter_passed: bool = True
+    # None: the linter did not run (it crashed, or the crew failed before it).
+    linter_passed: bool | None = None
     linter_violations: list[str] = Field(default_factory=list)
     cascade_tier: str = "tier_0_deterministic"
 

@@ -168,7 +168,7 @@ def run_phase2(flow, skip_aws: bool) -> bool:
             theme=flow.state.theme,
             findings=[
                 AuditFindingSchema(
-                    control_id="CTRL-01",
+                    control_id=control.control_id,
                     vault_id_reference=mock_vault_id,
                     exact_quote_from_evidence="MinimumPasswordLength: 14",
                     tod_conclusion="Effective",
@@ -176,6 +176,9 @@ def run_phase2(flow, skip_aws: bool) -> bool:
                     toe_basis="Point-in-time configuration read (design only).",
                     test_conclusion="IAM password policy meets CIS baseline.",
                 )
+                # Gate 2 needs one finding per RACM control.
+                for risk in flow.state.racm_plan.risks
+                for control in risk.controls
             ],
         )
         # Drive the real state machine (begin_phase_2 stamps the trail too) so

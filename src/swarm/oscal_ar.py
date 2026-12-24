@@ -59,7 +59,12 @@ from swarm.evidence import (
 from swarm.evidence import (
     vault_metadata as vault_metadata,
 )
-from swarm.review_decisions import DecisionRef, EffectiveView, FindingView
+from swarm.review_decisions import (
+    DecisionRef,
+    EffectiveView,
+    FindingView,
+    with_missing_findings,
+)
 from swarm.schema import (
     AuditFindingSchema,
     DesignConclusion,
@@ -992,6 +997,7 @@ def _build_assessment_log(
                 ("qa_rejection_reason", "QA rejection overridden"),
                 ("previous_status", "Previous status"),
                 ("unverified_controls", "Unverified controls accepted"),
+                ("missing_findings", "Controls without a working paper accepted"),
             )
             if _line(e.get(k))
         ]
@@ -1118,6 +1124,7 @@ def build_assessment_results(
     ``trail-verification-status`` prop directly to ``results[0]`` without
     requiring callers to re-parse the serialized JSON.
     """
+    papers = with_missing_findings(papers, racm)
     trail_times = [oscal_datetime(e.get("timestamp")) for e in trail]
     known_times = [t for t in trail_times if t]
     sar = report.oscal_sar
