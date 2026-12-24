@@ -11,11 +11,19 @@ The factory (`src/swarm/llm_factory.py`) uses the first provider that is configu
 | 1 | `OLLAMA_MODEL` (plus optional `OLLAMA_BASE_URL`, default `http://localhost:11434`) | the local Ollama model you name |
 | 2 | `NVIDIA_API_KEY` (plus optional `NVIDIA_BASE_URL`) | `meta/llama-3.3-70b-instruct` |
 | 3 | `OPENROUTER_API_KEY` | `meta-llama/llama-3.1-8b-instruct`, or `OPENROUTER_MODEL` if set |
-| 4 | `GEMINI_API_KEY` | `gemini-2.5-flash`, or `GEMINI_MODEL` if set |
+| 4 | `GEMINI_API_KEY` | `gemini-3.8-flash`, or `GEMINI_MODEL` if set |
 | 5 | `OPENAI_API_KEY` | `gpt-4o-mini` |
 | 6 | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
 
 Gemini model names are retired regularly; set `GEMINI_MODEL` if the default stops working.
+
+Requests to OpenRouter are sent with `max_tokens` set to 8192. Without a cap, OpenRouter reserves credit for the model's full context window and refuses the call with HTTP 402 when the balance is low. Anthropic requests carry a cap of 20000, because its API requires one and counts the model's thinking toward it; other providers get no `max_tokens`. If a model reaches its token limit or context window, the phase stops with an error that says the reply was cut off; the partial reply is not used. It also stops with an error if a Claude model refuses to answer.
+
+Claude models and OpenAI reasoning models (`gpt-5` and later, the o-series) are called without a `temperature`, also through OpenRouter, because they reject or advise against it. The call receipt and the generation record then hold no temperature.
+
+The Gemini model and a model set with `QA_LLM_MODEL` have 600 seconds to answer, because replies are not streamed and a reasoning model thinks first. Other calls have 120 seconds. When the time runs out, the phase stops with an error that names the model and the limit.
+
+A call is tried up to three times when the connection fails or the provider answers HTTP 408, 429, 500, 502, 503, 504 or 529. The waits are 1 and 2 seconds, or the number of seconds in the provider's `Retry-After` header, up to 30. Other HTTP errors are not retried. Neither are read timeouts and connections lost mid-response, because the provider may already have billed the call. The retry values are fixed in `src/swarm/llm_gateway.py`, the 600 seconds in `src/swarm/llm_factory.py`. The error shown for an HTTP error holds the provider's own message, without the API key or any URL.
 
 ## QA reviewer model (optional)
 

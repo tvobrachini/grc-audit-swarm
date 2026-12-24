@@ -15,11 +15,15 @@ sycophancy:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
 from swarm.schema import QA_PushbackSchema
+
+# Gemini models are retired regularly; override with GEMINI_MODEL.
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 
 
 class ModelFamily(StrEnum):
@@ -206,6 +210,17 @@ def detect_model_family(model_id: str) -> ModelFamily:
     if any(k in m for k in ("mistral", "mixtral")):
         return ModelFamily.MISTRAL
     return ModelFamily.OTHER
+
+
+# gpt-5 and later, and the o-series; also behind a prefix such as openrouter/openai/.
+_OPENAI_REASONING_MODEL = re.compile(r"(?:^|[/:])(?:gpt-(?:[5-9]|1\d)|o\d)")
+
+
+def accepts_temperature(model_id: str) -> bool:
+    """False for Claude and OpenAI reasoning models, which must be called without one."""
+    if detect_model_family(model_id) == ModelFamily.ANTHROPIC:
+        return False
+    return not _OPENAI_REASONING_MODEL.search((model_id or "").strip().lower())
 
 
 def assert_disjoint_family(drafter_model: str, critic_model: str) -> None:

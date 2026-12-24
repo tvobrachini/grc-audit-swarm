@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import { clsx } from "clsx";
 import { useAuditList } from "@/hooks/useAuditList";
 import { useAppConfig } from "@/hooks/useAppConfig";
+import { LoadError } from "@/components/ui/LoadError";
 import { StatusChip } from "@/components/ui/StatusChip";
 import { NotificationBadge } from "@/components/ui/NotificationBadge";
 import { NewAuditModal } from "@/components/audit/NewAuditModal";
@@ -13,7 +14,10 @@ interface Props {
 }
 
 export function AuditSidebar({ selectedId, onSelect }: Props) {
-  const { data: sessions = [] } = useAuditList();
+  const { data: sessions = [], isSuccess, isFetched, isError, error, refetch } = useAuditList();
+  // A load that never succeeded goes back to "pending" on every automatic
+  // retry; it is still a failure to show.
+  const failed = isError || (isFetched && !isSuccess);
   const { data: config } = useAppConfig();
   const [showModal, setShowModal] = useState(false);
 
@@ -37,7 +41,7 @@ export function AuditSidebar({ selectedId, onSelect }: Props) {
             {config?.demo_mode && (
               <span
                 title="DEMO_MODE is on: crews are replaced with fixed demo artifacts — no LLM or AWS calls are made."
-                className="rounded border border-amber-600/60 bg-amber-900/30 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-amber-300"
+                className="rounded border border-amber-600/60 bg-amber-900/30 px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-amber-300"
               >
                 DEMO MODE
               </span>
@@ -53,9 +57,18 @@ export function AuditSidebar({ selectedId, onSelect }: Props) {
         </div>
 
         <div className="flex-1 overflow-y-auto py-1">
-          {sorted.length === 0 && (
+          {failed && (
+            <div className="p-2">
+              <LoadError
+                title="Could not load the audit list"
+                error={error}
+                onRetry={() => refetch()}
+              />
+            </div>
+          )}
+          {!failed && sorted.length === 0 && (
             <p className="px-4 py-6 text-center text-xs text-[var(--color-text-muted)]">
-              No audits yet. Click + New to start.
+              {isSuccess ? "No audits yet. Click + New to start." : "Loading audits…"}
             </p>
           )}
           {sorted.map((s) => {

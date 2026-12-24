@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from swarm.llm_gateway import ZeroFrameworkLLMGateway
 from swarm.model_routing import (
+    DEFAULT_GEMINI_MODEL,
     EffortLevel,
     ModelSpec,
     detect_model_family,
@@ -217,7 +218,7 @@ class Crew:
     ) -> T:
         llm_obj = getattr(agent, "llm", None)
         llm_kwargs = getattr(llm_obj, "kwargs", None) or {}
-        model_id = getattr(llm_obj, "model", "gemini/gemini-2.5-flash")
+        model_id = getattr(llm_obj, "model", f"gemini/{DEFAULT_GEMINI_MODEL}")
         temp = float(getattr(llm_obj, "temperature", default_temperature))
         api_key = llm_kwargs.get("api_key", getattr(llm_obj, "api_key", None))
         base_url = llm_kwargs.get("base_url", getattr(llm_obj, "base_url", None))

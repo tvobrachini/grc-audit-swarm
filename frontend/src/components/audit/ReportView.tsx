@@ -6,6 +6,7 @@ import { AuditTrailPane } from "@/components/inspector/AuditTrailPane";
 import { DeficiencyDecisions } from "./decisions/DeficiencyDecisions";
 import { FindingDecisions } from "./decisions/FindingDecisions";
 import { EngagementConclusion } from "./decisions/EngagementConclusion";
+import { NoWorkingPaper } from "./decisions/NoWorkingPaper";
 
 interface Props {
   session: SessionDetail;
@@ -44,8 +45,13 @@ function DeficiencyCard({
   evaluation: DeficiencyEvaluation;
   session: SessionDetail;
 }) {
+  const view = session.effective?.deficiencies.find(
+    (d) => d.deficiency_id === evaluation.deficiency_id
+  );
+  const ofRecord = view?.effective ?? evaluation;
+  const classified = view?.classification_source === "reviewer";
   const cls =
-    CLASSIFICATION_COLOR[evaluation.classification] ??
+    CLASSIFICATION_COLOR[ofRecord.classification] ??
     "text-[var(--color-text-muted)] bg-[var(--color-bg-elevated)] border-[var(--color-border)]";
   return (
     <div
@@ -59,23 +65,23 @@ function DeficiencyCard({
         <span className="text-xs font-medium text-[var(--color-text-primary)]">
           {evaluation.title}
         </span>
-        <span
-          className={clsx(
-            "ml-auto rounded border px-2 py-0.5 text-[10px] font-semibold",
-            cls
+        <span className="ml-auto flex items-center gap-2">
+          {!classified && (
+            <span className="text-[11px] italic text-[var(--color-text-muted)]">AI draft</span>
           )}
-        >
-          {evaluation.classification}
+          <span className={clsx("rounded border px-2 py-0.5 text-[11px] font-semibold", cls)}>
+            {ofRecord.classification}
+          </span>
         </span>
       </div>
       <div className="flex flex-wrap gap-3 text-[11px] text-[var(--color-text-secondary)]">
         <span>
           <span className="text-[var(--color-text-muted)]">Likelihood: </span>
-          {evaluation.likelihood}
+          {ofRecord.likelihood}
         </span>
         <span>
           <span className="text-[var(--color-text-muted)]">Magnitude: </span>
-          {evaluation.magnitude}
+          {ofRecord.magnitude}
         </span>
         {evaluation.related_findings.length > 0 && (
           <span>
@@ -89,6 +95,7 @@ function DeficiencyCard({
         {evaluation.compensating_controls}
       </p>
       <p className="text-[11px] italic text-[var(--color-text-secondary)]">
+        <span className="text-[var(--color-text-muted)]">AI draft rationale: </span>
         {evaluation.rationale}
       </p>
       <DeficiencyDecisions session={session} deficiencyId={evaluation.deficiency_id} />
@@ -150,13 +157,14 @@ export function ReportView({ session }: Props) {
             {evaluations.length > 0 && (
               <section className="space-y-2">
                 <p className="mb-1 text-[11px] font-semibold text-[var(--color-text-muted)]">
-                  Deficiency evaluation (draft for Gate 3)
+                  Deficiency evaluation{completed ? "" : " (draft for Gate 3)"}
                 </p>
                 <p className="mb-2 text-[11px] italic text-[var(--color-text-muted)]">
                   {deficiencyScale ? `Scale: ${deficiencyScale}. ` : ""}
-                  This aggregation, likelihood/magnitude and classification are
-                  the reporting crew's draft. The reviewer's classification
-                  below is the conclusion of record.
+                  The aggregation and rationale are the reporting crew's draft.
+                  Classification, likelihood and magnitude are the conclusion
+                  of record: the reviewer's classification once recorded, the
+                  AI draft until then.
                 </p>
                 <div className="space-y-2">
                   {evaluations.map((e) => (
@@ -209,7 +217,10 @@ function ScopeLimitations({ session }: { session: SessionDetail }) {
       </p>
       {untested.map((f) => (
         <div key={f.control_id} id={`decision-finding-${f.control_id}`} className="space-y-1">
-          <p className="font-mono text-[11px] text-violet-400">{f.control_id}</p>
+          <div className="flex items-center gap-2">
+            <p className="font-mono text-[11px] text-violet-400">{f.control_id}</p>
+            {f.has_working_paper === false && <NoWorkingPaper />}
+          </div>
           <FindingDecisions session={session} controlId={f.control_id} />
         </div>
       ))}

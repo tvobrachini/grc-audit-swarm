@@ -71,6 +71,24 @@ class TestLlmFactoryPriority:
         result = _call_factory({})
         assert "gemini-2.0-flash" not in result["model"]
 
+    def test_gemini_default_is_current_and_matches_the_record(self, monkeypatch):
+        import swarm.llm_factory as factory
+
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+        monkeypatch.delenv("GEMINI_MODEL", raising=False)
+        assert _call_factory({})["model"] == "gemini/gemini-3.8-flash"
+        assert factory.describe_crew_llm()["model"] == "gemini-3.8-flash"
+
+    def test_gemini_drafter_gets_the_long_timeout(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+        assert _call_factory({})["timeout"] == 600
+
+    def test_other_drafters_keep_their_timeout(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+        assert "timeout" not in _call_factory({})
+        monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+        assert _call_factory({})["timeout"] == 120
+
     def test_openai_preferred_over_groq_when_no_gemini(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
         monkeypatch.setenv("GROQ_API_KEY", "groq-key")

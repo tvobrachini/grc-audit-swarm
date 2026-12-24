@@ -2,10 +2,12 @@ import { clsx } from "clsx";
 import { ShieldCheck, ShieldAlert, ShieldQuestion, ShieldX } from "lucide-react";
 import type {
   GenerationRunSummary,
+  ReviewDecisionRecord,
   SessionDetail,
   TrailEntry,
   TrailVerification,
 } from "@/api/client";
+import { DECISION_LABELS } from "@/api/status";
 
 interface Props {
   session: SessionDetail;
@@ -17,6 +19,7 @@ const ACTIONS: Record<string, { verb: string; dot: string }> = {
   retry: { verb: "Retry requested by", dot: "bg-violet-500" },
   qa_override: { verb: "QA rejection overridden by", dot: "bg-amber-500" },
   return_for_rework: { verb: "Returned for rework by", dot: "bg-red-500" },
+  review_decision: { verb: "Recorded by", dot: "bg-sky-500" },
 };
 
 function Detail({ label, value }: { label: string; value?: string }) {
@@ -29,7 +32,34 @@ function Detail({ label, value }: { label: string; value?: string }) {
   );
 }
 
-function Entry({ entry }: { entry: TrailEntry }) {
+/** "Challenge", or "Challenge (superseded)" once it no longer counts. */
+function decisionLabel(entry: TrailEntry, decision?: ReviewDecisionRecord) {
+  if (!entry.decision_type) return undefined;
+  const label = DECISION_LABELS[entry.decision_type] ?? entry.decision_type;
+  return decision && decision.state !== "active" ? `${label} (${decision.state})` : label;
+}
+
+/** "finding:CTRL-001" → "finding CTRL-001"; the engagement is its own subject. */
+function subjectLabel(subject?: string) {
+  return subject === "engagement:engagement" ? "engagement" : subject?.replace(":", " ");
+}
+
+/** Control IDs are comma-joined, or a JSON list when an ID is blank or holds a
+ * comma; those are quoted so it stays clear where each ID starts and ends. */
+function idList(raw?: string) {
+  if (!raw) return undefined;
+  try {
+    const ids: unknown = JSON.parse(raw);
+    if (Array.isArray(ids)) {
+      return ids.map((id) => (String(id).trim() ? `"${id}"` : "(blank ID)")).join(", ");
+    }
+  } catch {
+    // not JSON: the usual comma-joined form
+  }
+  return raw.split(",").join(", ");
+}
+
+function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisionRecord }) {
   const action = ACTIONS[entry.action ?? "gate_approval"] ?? {
     verb: "Recorded by",
     dot: "bg-[var(--color-text-muted)]",
@@ -46,13 +76,20 @@ function Entry({ entry }: { entry: TrailEntry }) {
         {action.verb}{" "}
         <span className="text-[var(--color-text-primary)]">{entry.human}</span>
       </p>
+      <Detail label="Decision" value={decisionLabel(entry, decision)} />
+      <Detail label="Subject" value={subjectLabel(entry.subject)} />
+      <Detail label="Rationale" value={decision?.rationale} />
       <Detail label="Reviewer notes" value={entry.notes} />
       <Detail label="Justification" value={entry.reason} />
       <Detail label="QA rejection overridden" value={entry.qa_rejection_reason} />
       <Detail label="Retried from" value={entry.previous_status} />
       <Detail label="Previous reason" value={entry.previous_reason} />
-      <Detail label="Unverified controls accepted" value={entry.unverified_controls} />
-      <p className="mt-0.5 text-[10px] text-[var(--color-text-muted)]">
+      <Detail label="Unverified controls accepted" value={idList(entry.unverified_controls)} />
+      <Detail
+        label="Controls without a working paper accepted"
+        value={idList(entry.missing_findings)}
+      />
+      <p className="mt-0.5 text-[11px] text-[var(--color-text-muted)]">
         {new Date(entry.timestamp).toLocaleString()}
       </p>
     </div>
@@ -160,14 +197,14 @@ function VerificationBadge({ verification }: { verification: TrailVerification }
       <Icon size={14} className="mt-0.5 shrink-0" />
       <div>
         <p className="font-semibold">{cfg.label}</p>
-        <p className="mt-0.5 text-[10px] opacity-80">{cfg.tooltip}</p>
+        <p className="mt-0.5 text-[11px] opacity-80">{cfg.tooltip}</p>
         {verification.first_broken_index != null && (
-          <p className="mt-0.5 text-[10px] opacity-80">
+          <p className="mt-0.5 text-[11px] opacity-80">
             First problem at entry {verification.first_broken_index}.
           </p>
         )}
         {verification.changed_since_approval.length > 0 && (
-          <p className="mt-0.5 text-[10px] opacity-80">
+          <p className="mt-0.5 text-[11px] opacity-80">
             Affected: {verification.changed_since_approval.join(", ")}
           </p>
         )}
@@ -198,7 +235,7 @@ function GenerationRunsCard({ runs }: { runs: GenerationRunSummary[] }) {
             <span className="font-medium text-[var(--color-text-primary)]">
               {PHASE_NAMES[r.phase] ?? `Phase ${r.phase}`}
             </span>
-            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+            <div className="flex flex-wrap items-center gap-1 text-[11px]">
               {r.cross_family_verified ? (
                 <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-green-400">
                   Cross-Family PoLL
@@ -222,9 +259,14 @@ function GenerationRunsCard({ runs }: { runs: GenerationRunSummary[] }) {
                   {r.linter_violations?.length ?? 1} Linter Advisory
                 </span>
               )}
+              {r.linter_passed === null && r.ended_at && (
+                <span className="rounded bg-amber-900/30 px-1.5 py-0.5 text-amber-400">
+                  Linters did not run
+                </span>
+              )}
             </div>
           </div>
-          <p className="mt-1 text-[10px] text-[var(--color-text-secondary)]">
+          <p className="mt-1 text-[11px] text-[var(--color-text-secondary)]">
             Drafter: <span className="font-mono">{r.model}</span>
             {r.drafter_family ? ` (${r.drafter_family})` : ""} &middot; Critic:{" "}
             <span className="font-mono">{r.qa_model}</span>
@@ -253,7 +295,11 @@ export function AuditTrailPane({ session }: Props) {
         </p>
       )}
       {session.approval_trail.map((entry, i) => (
-        <Entry key={i} entry={entry} />
+        <Entry
+          key={i}
+          entry={entry}
+          decision={session.review_decisions.find((d) => d.decision_id === entry.decision_id)}
+        />
       ))}
     </div>
   );

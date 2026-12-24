@@ -14,6 +14,10 @@
   --color-green: #22c55e;
   --color-red: #ef4444;
   --color-amber: #f59e0b;
+  /* px, because the 14px root would shrink Tailwind's rem sizes (xs to 10.5px) */
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-base: 16px;
 }
 
 * {

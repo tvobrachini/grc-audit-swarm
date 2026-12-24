@@ -3,8 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Quote } from "lucide-react";
 import { clsx } from "clsx";
 import { api, type FindingView, type SessionDetail } from "@/api/client";
+import { draftScope, useDraft } from "@/hooks/unsavedWork";
 import { ApprovalGate } from "./ApprovalGate";
 import { FindingDecisions } from "./decisions/FindingDecisions";
+import { NoWorkingPaper } from "./decisions/NoWorkingPaper";
 
 interface AuditFinding {
   control_id: string;
@@ -76,18 +78,18 @@ function VaultBadge({ finding, sessionId }: { finding: AuditFinding; sessionId: 
   if (!vaultId || !quote) return null;
   if (isError) {
     return (
-      <span className="text-[10px] text-[var(--color-text-muted)]">
+      <span className="text-[11px] text-[var(--color-text-muted)]">
         verification unavailable
       </span>
     );
   }
   if (!data) return null;
   return data.verified ? (
-    <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-[10px] text-green-400">
+    <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-[11px] text-green-400">
       Quote verified in vault
     </span>
   ) : (
-    <span className="rounded bg-red-900/30 px-1.5 py-0.5 text-[10px] text-red-400">
+    <span className="rounded bg-red-900/30 px-1.5 py-0.5 text-[11px] text-red-400">
       Quote not verified
     </span>
   );
@@ -123,7 +125,15 @@ function FindingCard({
     : !!finding.preliminary_deficiency;
   const differs = effectiveView?.differs_from_draft ?? false;
   const notTested = result === "Not tested";
-  const [open, setOpen] = useState(result !== "No exception");
+  // Fixed at mount: a poll that changes the result must not collapse the card.
+  const [openAtFirst] = useState(result !== "No exception");
+  const [open, setOpen] = useDraft(
+    `${draftScope(session, 2)}card/${finding.control_id}`,
+    openAtFirst
+  );
+  // Once opened, the body is hidden rather than unmounted when the card is
+  // collapsed, so a half-written challenge survives.
+  const [opened, setOpened] = useState(open);
   const cfg = resultConfig(result);
 
   return (
@@ -134,35 +144,39 @@ function FindingCard({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          setOpen(!open);
+          setOpened(true);
+        }}
         className="flex w-full items-center gap-3 px-4 py-3 text-left"
       >
         <span className={clsx("h-2 w-2 rounded-full shrink-0", cfg.dot)} />
         <span className="font-mono text-[11px] text-violet-400 shrink-0">
           {finding.control_id}
         </span>
+        {effectiveView?.has_working_paper === false && <NoWorkingPaper />}
         <span className="flex-1" />
         {preliminaryDeficiency && (
-          <span className="shrink-0 rounded bg-red-900/30 px-2 py-0.5 text-[10px] font-semibold text-red-400">
+          <span className="shrink-0 rounded bg-red-900/30 px-2 py-0.5 text-[11px] font-semibold text-red-400">
             preliminary deficiency
           </span>
         )}
         {finding.legacy_severity && (
           <span
             title="This finding predates the ToD/ToE split; the original free-text label is kept for traceability."
-            className="shrink-0 rounded bg-[var(--color-bg-base)] px-2 py-0.5 text-[10px] text-[var(--color-text-muted)]"
+            className="shrink-0 rounded bg-[var(--color-bg-base)] px-2 py-0.5 text-[11px] text-[var(--color-text-muted)]"
           >
             legacy rating: {finding.legacy_severity}
           </span>
         )}
         {differs && draftResult !== result && (
-          <span className="shrink-0 rounded bg-[var(--color-bg-base)] px-2 py-0.5 text-[10px] italic text-[var(--color-text-muted)]">
+          <span className="shrink-0 rounded bg-[var(--color-bg-base)] px-2 py-0.5 text-[11px] italic text-[var(--color-text-muted)]">
             AI draft: {draftResult}
           </span>
         )}
         <span
           className={clsx(
-            "shrink-0 rounded px-2 py-0.5 text-[10px] font-semibold",
+            "shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold",
             cfg.color,
             "bg-black/20"
           )}
@@ -176,8 +190,11 @@ function FindingCard({
         )}
       </button>
 
-      {open && (
-        <div className="border-t border-[var(--color-border)]/50 px-4 py-3 space-y-3">
+      {(open || opened) && (
+        <div
+          hidden={!open}
+          className="border-t border-[var(--color-border)]/50 px-4 py-3 space-y-3"
+        >
           <div className="grid grid-cols-2 gap-3">
             <Field
               label="Test of Design (ToD)"
@@ -233,19 +250,23 @@ function FindingCard({
             </div>
           )}
 
-          <FindingDecisions session={session} controlId={finding.control_id} />
+          <FindingDecisions
+            session={session}
+            controlId={finding.control_id}
+            onSaveError={() => setOpen(true)}
+          />
 
           {finding.vault_id_reference ? (
             <div className="flex items-center gap-2">
-              <span className="text-[10px] text-[var(--color-text-muted)]">Vault ID:</span>
-              <span className="font-mono text-[10px] text-violet-400">
+              <span className="text-[11px] text-[var(--color-text-muted)]">Vault ID:</span>
+              <span className="font-mono text-[11px] text-violet-400">
                 {finding.vault_id_reference}
               </span>
               <VaultBadge finding={finding} sessionId={session.session_id} />
             </div>
           ) : (
             notTested && (
-              <p className="text-[10px] text-[var(--color-text-muted)]">
+              <p className="text-[11px] text-[var(--color-text-muted)]">
                 No vault reference — control was not tested.
               </p>
             )
@@ -264,7 +285,20 @@ const RESULT_ORDER = ["Exception", "Not tested", "No exception"];
 
 export function FindingsBoard({ session }: Props) {
   const papers = session.working_papers as WorkingPapers | null;
-  const findings: AuditFinding[] = papers?.findings ?? [];
+  // A RACM control nobody wrote a working paper for is only in the effective
+  // view, but still needs decisions, so it gets a card like any other.
+  const findings: AuditFinding[] = [
+    ...(papers?.findings ?? []),
+    ...(session.effective?.findings ?? [])
+      .filter((fv) => fv.has_working_paper === false)
+      .map((fv) => ({
+        control_id: fv.control_id,
+        vault_id_reference: "",
+        exact_quote_from_evidence: "",
+        test_conclusion: "No working paper was prepared for this RACM control.",
+        ...fv.draft,
+      })),
+  ];
   const effectiveByControl = new Map(
     (session.effective?.findings ?? []).map((fv) => [fv.control_id, fv])
   );
@@ -292,8 +326,10 @@ export function FindingsBoard({ session }: Props) {
   const toeNotTested = findings.filter((f) => effectiveToe(f) === "Not tested").length;
 
   return (
-    <div className="flex h-full flex-col gap-4">
-      <div className="flex items-start justify-between gap-4">
+    // The column scrolls as a whole, as in ReportView, so the gate panel
+    // cannot squeeze the findings list on a short screen.
+    <div className="flex h-full flex-col gap-4 overflow-y-auto">
+      <div className="flex shrink-0 items-start justify-between gap-4">
         <div>
           <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
             Working Papers — Findings
@@ -314,7 +350,7 @@ export function FindingsBoard({ session }: Props) {
               <p className="text-lg font-bold text-green-400">
                 {counts["No exception"] ?? 0}
               </p>
-              <p className="text-[10px] text-[var(--color-text-muted)]">no exception</p>
+              <p className="text-[11px] text-[var(--color-text-muted)]">no exception</p>
             </div>
             <div title="Controls whose operating effectiveness was not tested: the evidence covers design and implementation only, even where the result is No exception.">
               <p
@@ -325,7 +361,7 @@ export function FindingsBoard({ session }: Props) {
               >
                 {toeNotTested}
               </p>
-              <p className="text-[10px] text-[var(--color-text-muted)]">ToE not tested</p>
+              <p className="text-[11px] text-[var(--color-text-muted)]">ToE not tested</p>
             </div>
             <div>
               <p
@@ -336,14 +372,14 @@ export function FindingsBoard({ session }: Props) {
               >
                 {deficiencyCount}
               </p>
-              <p className="text-[10px] text-[var(--color-text-muted)]">prelim. defic.</p>
+              <p className="text-[11px] text-[var(--color-text-muted)]">prelim. defic.</p>
             </div>
           </div>
         )}
       </div>
 
       {findings.length > 0 && (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex shrink-0 flex-wrap gap-2">
           {Object.entries(counts)
             .filter(([, n]) => n > 0)
             .map(([result, n]) => {
@@ -352,7 +388,7 @@ export function FindingsBoard({ session }: Props) {
                 <span
                   key={result}
                   className={clsx(
-                    "rounded-full px-2.5 py-1 text-[10px] font-medium",
+                    "rounded-full px-2.5 py-1 text-[11px] font-medium",
                     cfg.color,
                     cfg.bg,
                     "border",
@@ -366,7 +402,7 @@ export function FindingsBoard({ session }: Props) {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto space-y-2">
+      <div className="shrink-0 space-y-2">
         {findings.length === 0 ? (
           <div className="flex h-40 items-center justify-center rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-muted)]">
             No findings yet

@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import {
@@ -15,12 +16,12 @@ import { FindingsBoard } from "@/components/audit/FindingsBoard";
 import { ReportView } from "@/components/audit/ReportView";
 import { PhaseRecovery } from "@/components/audit/PhaseRecovery";
 import { ExportBar } from "@/components/audit/ExportBar";
-import { ReviewerIdentityProvider } from "@/hooks/ReviewerIdentityProvider";
+import { draftScope, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
 
 interface Props {
   session: SessionDetail;
   events: AuditEvent[];
-  onDeleted: () => void;
+  onDeleted: (sessionId: string) => void;
 }
 
 const DRAFT_FIELD = { 1: "racm_plan", 2: "working_papers", 3: "final_report" } as const;
@@ -31,17 +32,37 @@ function ArtifactView({ session, phase }: { session: SessionDetail; phase: numbe
   return <ReportView session={session} />;
 }
 
-export function MiddlePanel({ session, events, onDeleted }: Props) {
+/** Keyed by audit and artifact versions: text typed about one (a challenge, a
+ * justification) must never be on screen, or submittable, on another. Drafts
+ * are kept in UnsavedWorkProvider; those about a replaced artifact are dropped. */
+export function MiddlePanel(props: Props) {
+  const { session } = props;
+  const { keepDrafts } = useUnsavedWork();
+  const scopes = [1, 2, 3].map((phase) => draftScope(session, phase));
+  useEffect(() => {
+    keepDrafts(
+      session.session_id,
+      [1, 2, 3].map((phase) => draftScope(session, phase))
+    );
+  }, [session, keepDrafts]);
+  return <AuditPanel key={scopes.join()} {...props} />;
+}
+
+function AuditPanel({ session, events, onDeleted }: Props) {
   const { status, phase } = session;
   const problem = phaseProblem(status);
   const qc = useQueryClient();
+  const { clearDrafts } = useUnsavedWork();
+  const reportFailure = useReportFailure(session);
 
   const del = useMutation({
     mutationFn: (deletedBy: string) => api.sessions.delete(session.session_id, deletedBy),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      onDeleted();
+      clearDrafts(`${session.session_id}/`);
+      onDeleted(session.session_id);
     },
+    onError: (error) => reportFailure("Deleting the audit", error),
   });
 
   const hasRejectedDraft =
@@ -68,7 +89,7 @@ export function MiddlePanel({ session, events, onDeleted }: Props) {
             {session.name}
           </h2>
           {session.prepared_by && (
-            <p className="truncate text-[10px] text-[var(--color-text-muted)]">
+            <p className="truncate text-[11px] text-[var(--color-text-muted)]">
               Prepared by {session.prepared_by}
             </p>
           )}
@@ -108,15 +129,13 @@ export function MiddlePanel({ session, events, onDeleted }: Props) {
           <AgentFeed events={events} phase={phase} />
         )}
 
-        <ReviewerIdentityProvider>
-          {status === "WAITING_HUMAN_GATE_1" && <RACMTree session={session} />}
+        {status === "WAITING_HUMAN_GATE_1" && <RACMTree session={session} />}
 
-          {status === "WAITING_HUMAN_GATE_2" && <FindingsBoard session={session} />}
+        {status === "WAITING_HUMAN_GATE_2" && <FindingsBoard session={session} />}
 
-          {(status === "WAITING_HUMAN_GATE_3" || status === "COMPLETED") && (
-            <ReportView session={session} />
-          )}
-        </ReviewerIdentityProvider>
+        {(status === "WAITING_HUMAN_GATE_3" || status === "COMPLETED") && (
+          <ReportView session={session} />
+        )}
 
         {problem && (
           <div className="flex flex-col gap-4">
