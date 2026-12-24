@@ -27,7 +27,7 @@ from api.exports import (
     report_markdown,
     working_papers_xlsx,
 )
-from api.job_store import get_flow
+from api.job_store import get_flow, session_lock
 from api.routers.sessions import _repo, _require_session
 from swarm.audit_flow import AuditFlow
 from swarm.session_manager import get_trail_anchor
@@ -54,18 +54,26 @@ def _load(session_id: str) -> tuple[AuditFlow, ExportContext, dict[str, Any]]:
     data = _require_session(session_id)
     # Read-only: use the live flow if cached, else load from disk *without*
     # caching it (a download must not re-cache a session being deleted).
-    flow = get_flow(session_id)
-    if flow is None:
-        loaded = _repo.load(session_id)
-        flow = loaded.flow if loaded else None
-    if flow is None:
-        raise HTTPException(status_code=404, detail="No artifacts for this session")
+    # Under the lock no action is half saved; the copy keeps it that way.
+    with session_lock(session_id):
+        live = get_flow(session_id)
+        if live is not None:
+            flow = AuditFlow()
+            flow.restore(live.state.model_copy(deep=True))
+        else:
+            loaded = _repo.load(session_id)
+            if loaded is None:
+                raise HTTPException(
+                    status_code=404, detail="No artifacts for this session"
+                )
+            flow = loaded.flow
+        verification = _verified_trail(session_id, flow)
     ctx = ExportContext(
         session_id=session_id,
         session_name=str(data.get("name", session_id)),
         status=flow.state.status,
     )
-    return flow, ctx, _verified_trail(session_id, flow)
+    return flow, ctx, verification
 
 
 def _missing(what: str) -> HTTPException:

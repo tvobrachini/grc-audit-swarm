@@ -26,17 +26,18 @@ _queues_lock = threading.Lock()
 
 # session_id → Lock serialising state-changing actions (approve / retry /
 # override): check-transition-submit must be atomic per session so a double
-# request cannot start two crews on one flow.
-_session_locks: dict[str, threading.Lock] = {}
+# request cannot start two crews on one flow. A phase job takes it too, but only
+# to save, never while a crew runs. Re-entrant: an executor may run jobs inline.
+_session_locks: dict[str, threading.RLock] = {}
 _session_locks_guard = threading.Lock()
 
 
-def session_lock(session_id: str) -> threading.Lock:
+def session_lock(session_id: str) -> threading.RLock:
     """Return the per-session action lock (created on first use)."""
     with _session_locks_guard:
         lock = _session_locks.get(session_id)
         if lock is None:
-            lock = _session_locks[session_id] = threading.Lock()
+            lock = _session_locks[session_id] = threading.RLock()
         return lock
 
 

@@ -164,6 +164,19 @@ def head(trail: list[Mapping[str, Any]]) -> tuple[int, str | None]:
     return len(trail), (str(last) if last else None)
 
 
+def extends(trail: list[Mapping[str, Any]], stored: list[Mapping[str, Any]]) -> bool:
+    """Whether ``trail`` begins with every entry of ``stored``.
+
+    Entries are compared by ``entry_hash``; those from before chaining have
+    none and are compared field by field.
+    """
+
+    def identity(entries: list[Mapping[str, Any]]) -> list[Any]:
+        return [e.get("entry_hash") or dict(e) for e in entries]
+
+    return identity(trail[: len(stored)]) == identity(stored)
+
+
 def artifact_digest(artifact: Any) -> str:
     """SHA-256 over the canonical JSON of an artifact (model or plain dict)."""
     if hasattr(artifact, "model_dump"):

@@ -376,20 +376,27 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
         set_job(job_id, "failed", "flow not found")
         return
     running_status, method_name, artifact = _PHASE_SPEC[phase]
+    started = flow.state.status == running_status
     entries = len(flow.state.approval_trail)
     try:
         push_event(session_id, {"type": "status", "status": running_status})
         getattr(flow, method_name)(event_callback=_make_event_callback(session_id))
-        _repo.save(session_id, flow)
+        with session_lock(session_id):
+            saved = _repo.save(session_id, flow)
     except Exception as exc:
         logger.exception("Phase %d failed for session %s", phase, session_id)
         reason = _safe_error_reason(exc)
         try:
-            _stop_phase(session_id, flow, phase, reason, entries)
+            if started:
+                _stop_phase(session_id, flow, phase, reason, entries)
         except Exception:
             logger.exception("Error status of session %s not saved", session_id)
         set_job(job_id, "failed", reason)
         push_event(session_id, {"type": "error", "reason": reason})
+        return
+    if not saved:  # deleted while the phase ran: forget it again
+        set_job(job_id, "failed", "the audit was deleted")
+        remove_flow(session_id)
         return
     set_job(job_id, "completed")
     push_event(session_id, {"type": "status", "status": flow.state.status})
@@ -407,21 +414,27 @@ def _stop_phase(
     ``entries`` is the trail length when the job started. A longer trail means
     a reviewer already acted on the result, which saved it: nothing to stop.
     """
-    if len(flow.state.approval_trail) != entries:
-        return
-    if flow.state.status != f"ERROR_PHASE_{phase}":
-        # The run may have finished; unsaved, it counts as still running.
-        running = {"status": _PHASE_SPEC[phase][0]}
-        flow.restore(flow.state.model_copy(update=running))
-        flow.fail_phase(phase, reason)
-    _repo.save(session_id, flow)
+    with session_lock(session_id):
+        if len(flow.state.approval_trail) != entries:
+            return
+        if flow.state.status != f"ERROR_PHASE_{phase}":
+            # The run may have finished; unsaved, it counts as still running.
+            running = {"status": _PHASE_SPEC[phase][0]}
+            flow.restore(flow.state.model_copy(update=running))
+            flow.fail_phase(phase, reason)
+        _repo.save(session_id, flow)
 
 
 def recover_interrupted_sessions() -> None:
     """At startup no phase job exists, so an audit stored as running was
     interrupted: move it to ERROR_PHASE_n, from where it can be retried."""
     phases = {spec[0]: phase for phase, spec in _PHASE_SPEC.items()}
-    for session_id, data in list_sessions().items():
+    try:
+        stored = list_sessions()
+    except Exception:
+        logger.exception("Stored sessions could not be read; none recovered")
+        return
+    for session_id, data in stored.items():
         try:
             phase = phases.get((data.get("state_snapshot") or {}).get("status"))
             if phase is None or get_flow(session_id) is not None:
@@ -444,7 +457,8 @@ def _not_saved() -> HTTPException:
 def _save_action(session_id: str, flow: AuditFlow, before: AuditState) -> None:
     """Save a human action, or undo it (back to ``before``) and return 503."""
     try:
-        _repo.save(session_id, flow)
+        if not _repo.save(session_id, flow):
+            raise LookupError("the session is no longer stored")
     except Exception as exc:
         logger.exception("Session %s could not be saved", session_id)
         flow.restore(before)
@@ -546,9 +560,11 @@ def _create_and_launch(
             status=flow.state.status,
             created_at=created_at,
             prepared_by=flow.state.prepared_by,
+            state_snapshot=flow.state.model_dump(mode="json"),
         )
-        # Persist the snapshot (and the trail's first, chained entry) right away.
-        _repo.save(session_id, flow)
+        # Anchor the trail's first entry right away.
+        if not _repo.save(session_id, flow):
+            raise LookupError("the session is no longer stored")
     except Exception as exc:
         logger.exception("New session %s could not be saved", session_id)
         remove_flow(session_id)

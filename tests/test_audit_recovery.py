@@ -1,6 +1,7 @@
 """An audit stays usable after a restart, a failed job, a failed save or bad stored data."""
 
 import json
+import threading
 import uuid
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -14,7 +15,15 @@ from flow_builders import (  # type: ignore[import-not-found]
     run_phase,
 )
 
-from api.job_store import get_flow, get_job, remove_flow, set_flow
+from api.job_store import (
+    _session_locks,
+    get_flow,
+    get_job,
+    peek_queue,
+    remove_flow,
+    set_flow,
+)
+from api.routers import sessions
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow
 from swarm.schema import QA_PushbackSchema
@@ -257,25 +266,210 @@ def test_unreadable_artifact_is_never_overwritten(client, executor, action):
     assert _detail(client, sid)["racm_plan"] == {"risks": "newer format"}
 
 
-def test_field_dropped_since_does_not_block_an_old_audit(client, executor):
+def test_field_dropped_since_does_not_block_an_old_audit(client, executor, caplog):
     sid = _audit(1)
     data = json.loads(Path(session_manager.SESSIONS_PATH).read_text())
     data[sid]["state_snapshot"]["evidence_log"] = {}  # stored before b0f9305
     session_manager._save(data)
     remove_flow(sid)
     assert _act(client, sid, "approve", gate_number=1).status_code == 200
+    assert "does not know" in caplog.text and "evidence_log" in caplog.text
 
 
-def test_export_during_a_save_returns_200(client, executor, monkeypatch):
-    sid, real, codes = _audit(1), repository.save_trail_anchor, []
+# ── Saves that overlap ───────────────────────────────────────────────────────
 
-    def save_anchor(*args):
-        for _ in range(2):  # before and after the anchor moves
-            r = client.get(f"/api/sessions/{sid}/export/racm.xlsx", headers=AUTH)
-            codes.append(r.status_code)
-            saved = real(*args)
-        return saved
+WAIT = 0.5  # how long a thread waits for one that the session lock holds back
 
-    monkeypatch.setattr(repository, "save_trail_anchor", save_anchor)
+
+def test_failed_job_does_not_undo_an_approval_being_stamped(
+    client, executor, disk, monkeypatch
+):
+    sid = _audit(3, qa=REJECTED)
+    assert _act(client, sid, "retry", phase=3).status_code == 200
+    unsaved, stamping, stopped = (threading.Event() for _ in range(3))
+    real_reason, real_stamp = sessions._safe_error_reason, AuditFlow._stamp_trail
+
+    def reason(exc):  # the job's save failed; its error status is not set yet
+        disk.full = False
+        unsaved.set()
+        assert stamping.wait(5)
+        return real_reason(exc)
+
+    def stamp(*args, **kwargs):  # the gate is approved but not in the trail yet
+        stamping.set()
+        stopped.wait(WAIT)
+        real_stamp(*args, **kwargs)
+
+    monkeypatch.setattr(sessions, "_safe_error_reason", reason)
+    monkeypatch.setattr(AuditFlow, "_stamp_trail", stamp)
+    disk.full = True
+    job = threading.Thread(target=_run_job, args=(executor, 3, [_result(3)]))
+    job.start()
+    assert unsaved.wait(5)
+    waiter = threading.Thread(target=lambda: (job.join(), stopped.set()))
+    waiter.start()
+    assert _act(client, sid, "approve", gate_number=3).status_code == 200
+    job.join()
+    waiter.join()
+    _run_job(executor, 3, [])  # nor does a job that finds nothing to run
+    assert _detail(client, sid)["status"] == _stored(sid)["status"] == "COMPLETED"
+    assert _detail(client, sid)["trail_verification"]["status"] == "ok"
+
+
+def test_job_does_not_save_an_approval_that_is_then_undone(
+    client, executor, monkeypatch
+):
+    sid = _audit(1, qa=REJECTED)
+    assert _act(client, sid, "retry", phase=1).status_code == 200
+    job_saves, approving = threading.Event(), threading.Event()
+    real = repository.FlowRepository.save
+
+    def save(repo, session_id, flow):
+        if threading.current_thread() is job:
+            job_saves.set()
+            approving.wait(WAIT)
+        elif not approving.is_set():
+            approving.set()
+            job.join(5)
+            raise OSError(28, "No space left on device")
+        return real(repo, session_id, flow)
+
+    monkeypatch.setattr(repository.FlowRepository, "save", save)
+    job = threading.Thread(target=_run_job, args=(executor, 1, [_result(1)]))
+    job.start()
+    assert job_saves.wait(5)
+    assert _act(client, sid, "approve", gate_number=1).status_code == 503
+    assert "gate_approval" not in [e["action"] for e in _stored(sid)["approval_trail"]]
     assert _act(client, sid, "approve", gate_number=1).status_code == 200
-    assert codes == [200, 200]
+    assert _detail(client, sid)["trail_verification"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_export_waits_for_an_approval_being_saved(client, disk, monkeypatch, fails):
+    sid, real, got = _audit(3), repository.FlowRepository.save, []
+    url = f"/api/sessions/{sid}/export/report.md"
+    export = threading.Thread(target=lambda: got.append(client.get(url, headers=AUTH)))
+
+    def save(*args):
+        disk.full = fails
+        export.start()
+        export.join(WAIT)
+        try:
+            return real(*args)
+        finally:
+            disk.full = False
+
+    monkeypatch.setattr(repository.FlowRepository, "save", save)
+    r = _act(client, sid, "approve", gate_number=3)
+    export.join()
+    assert (r.status_code, got[0].status_code) == (503 if fails else 200, 200)
+    assert ("Approved at Gate 3" in got[0].text) is not fails
+
+
+@pytest.mark.parametrize("chained", [True, False])
+def test_stopped_process_does_not_overwrite_its_successor(client, executor, chained):
+    """The old process finishes its phase after the new one recorded approvals."""
+    sid = _audit(1, running=True)
+    if not chained:  # stored before the trail was hash-chained
+        data = session_manager._load()
+        entry = {"gate": "Audit created", "human": "Pat", "action": "audit_created"}
+        data[sid]["state_snapshot"]["approval_trail"] = [entry]
+        session_manager._save(data)
+        session_manager._save({}, session_manager._anchors_path())
+        remove_flow(sid)
+    old = repository.FlowRepository().load(sid).flow
+    remove_flow(sid)
+    sessions.recover_interrupted_sessions()  # the new process starts
+    assert _act(client, sid, "retry", phase=1).status_code == 200
+    job = executor.submit.call_args
+    _run_job(executor, 1, [_result(1)])
+    assert _act(client, sid, "approve", gate_number=1).status_code == 200
+    before = Path(session_manager.SESSIONS_PATH).read_text()
+    executor.submit.call_args = job
+    with patch("api.routers.sessions._get_or_load_flow", return_value=old):
+        result, _ = _run_job(executor, 1, [_result(1)])
+    assert result["status"] == "failed" and "newer" in result["error"]
+    assert Path(session_manager.SESSIONS_PATH).read_text() == before
+    assert _detail(client, sid)["trail_verification"]["status"] == "ok"
+
+
+def test_approval_stands_when_only_its_anchor_fails(client, executor):
+    sid = _audit(1)
+    session_manager._save({sid: "junk"}, session_manager._anchors_path())
+    assert _act(client, sid, "approve", gate_number=1).status_code == 200
+    assert _stored(sid)["status"] == _detail(client, sid)["status"] == "RUNNING_PHASE_2"
+
+
+def test_action_on_an_audit_no_longer_stored_fails(client, executor, monkeypatch):
+    sid, real = _audit(1), AuditFlow.begin_phase_2
+
+    def approve(*args, **kwargs):
+        session_manager._save({})
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(AuditFlow, "begin_phase_2", approve)
+    assert _act(client, sid, "approve", gate_number=1).status_code == 503
+    executor.submit.assert_not_called()
+
+
+@pytest.mark.parametrize("result", [_result(1), RuntimeError("429")])
+def test_phase_that_ends_after_its_audit_was_deleted(client, executor, caplog, result):
+    sid = _audit(1, qa=REJECTED)
+    assert _act(client, sid, "retry", phase=1).status_code == 200
+    url = f"/api/sessions/{sid}?deleted_by=Pat"
+    flow = get_flow(sid)
+    assert client.delete(url, headers=AUTH).status_code == 204
+    caplog.clear()
+    with patch("api.routers.sessions._get_or_load_flow", return_value=flow):
+        job, _ = _run_job(executor, 1, [result])
+    assert job == {"status": "failed", "error": "the audit was deleted"}
+    assert session_manager._load() == {} and get_flow(sid) is None
+    assert peek_queue(sid) is None and sid not in _session_locks
+    assert "api.routers.sessions" not in [r.name for r in caplog.records]
+
+
+# ── Reading and writing around failures ──────────────────────────────────────
+
+
+def test_delete_succeeds_when_only_the_anchor_stays(client, monkeypatch):
+    sid, real = _audit(1), session_manager._save
+
+    def save(data, path=None):
+        if path:
+            raise OSError(28, "No space left on device")
+        real(data, path)
+
+    monkeypatch.setattr(session_manager, "_save", save)
+    url = f"/api/sessions/{sid}?deleted_by=Pat"
+    assert client.delete(url, headers=AUTH).status_code == 204
+    assert get_flow(sid) is None
+
+
+def test_half_finished_create_is_recovered(app, executor, monkeypatch):
+    real, calls = session_manager._save, []
+
+    def save(data, path=None):
+        calls.append(path)
+        if len(calls) > 1:
+            raise OSError(28, "No space left on device")
+        real(data, path)
+
+    monkeypatch.setattr(session_manager, "_save", save)
+    body = {"theme": "S3", "business_context": "x", "prepared_by": "Pat"}
+    client = TestClient(app, raise_server_exceptions=False)
+    assert client.post("/api/sessions", headers=AUTH, json=body).status_code == 503
+    monkeypatch.setattr(session_manager, "_save", real)
+    with TestClient(app) as client:
+        [audit] = client.get("/api/sessions", headers=AUTH).json()
+        assert audit["status"] == "ERROR_PHASE_1"
+        r = _act(client, audit["session_id"], "retry", phase=1)
+        assert r.status_code == 200
+
+
+def test_unreadable_sessions_file_does_not_stop_startup(app, monkeypatch):
+    def read():
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(session_manager, "_read_file", read)
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200

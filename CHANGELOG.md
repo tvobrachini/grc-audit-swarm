@@ -17,6 +17,8 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Review notes from a return for rework stay in the prompt through every retry of that round, together with the latest QA rejection reason. Before, a crew error or a second QA rejection dropped them.
 - A human action that cannot be saved returns 503 and changes nothing, so the same request works later.
 - An action on an audit with a stored part that cannot be read returns 409, and the stored data is kept. Before, the action overwrote it.
+- An API process that was stopped but is still finishing a phase can no longer overwrite approvals recorded by the process that replaced it: a save whose approval trail lacks stored entries is refused.
+- An approval that is saved but whose trail anchor is not stands, and an export waits for an action that is being saved.
 - One malformed stored session no longer breaks the audit list. It is left out of the list and logged.
 
 ## v0.2.0 — 2026-11-21

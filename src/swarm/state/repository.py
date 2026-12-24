@@ -45,6 +45,7 @@ class FlowRepository:
         (name, created_at, ui_phase …). It never creates the entry, so a phase
         thread finishing after ``DELETE /sessions/{id}`` cannot resurrect the
         deleted session. Returns False when the session no longer exists.
+        Raises only if nothing was written (see ``update_session``).
         """
         with _SAVE_LOCK:
             snapshot = flow.state.model_dump(mode="json")
@@ -66,19 +67,16 @@ class FlowRepository:
             # verifies the chain and refuses (and logs) a trail that does not
             # extend the anchored one; the old anchor then stays in place and
             # verification reports the mismatch.
-            trail = snapshot.get("approval_trail") or []
-            if trail_head(trail)[1]:
-                try:
-                    if not save_trail_anchor(session_id, trail):
-                        logger.error(
-                            "Trail anchor for session %s not moved: the trail "
-                            "does not extend the anchored one",
-                            session_id,
-                        )
-                except (OSError, TypeError, ValueError):
-                    logger.exception(
-                        "Trail anchor for session %s not saved", session_id
+            try:
+                trail = snapshot.get("approval_trail") or []
+                if trail_head(trail)[1] and not save_trail_anchor(session_id, trail):
+                    logger.error(
+                        "Trail anchor for session %s not moved: the trail "
+                        "does not extend the anchored one",
+                        session_id,
                     )
+            except Exception:
+                logger.exception("Trail anchor for session %s not saved", session_id)
         return saved
 
     def load(self, session_id: str) -> LoadResult | None:
@@ -115,13 +113,18 @@ class FlowRepository:
                     )
                     skipped.append(field_name)
 
-        # Set remaining scalar fields (a field dropped since is not a mismatch)
+        known = type(flow.state).model_fields
+        if unknown := [k for k in snapshot if k not in known]:
+            logger.warning(
+                "Session %s has stored fields this version does not know, which "
+                "the next save drops: %s",
+                session_id,
+                unknown,
+            )
+
+        # Set remaining scalar fields
         scalar_fields = [
-            k
-            for k in snapshot
-            if k in type(flow.state).model_fields
-            and k not in _ARTIFACT_FIELDS
-            and k != "status"
+            k for k in known if k in snapshot and k not in (*_ARTIFACT_FIELDS, "status")
         ]
         for k in scalar_fields:
             try:

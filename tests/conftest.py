@@ -24,6 +24,8 @@ def _isolated_sessions_file(tmp_path, monkeypatch):
     """API startup reads and may update the sessions file: never the repo's."""
     from swarm import session_manager
 
+    # Unset, the anchors file is next to the sessions file.
+    monkeypatch.delenv("TRAIL_ANCHORS_PATH", raising=False)
     monkeypatch.setattr(
         session_manager, "SESSIONS_PATH", str(tmp_path / "sessions.json")
     )
