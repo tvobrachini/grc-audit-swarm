@@ -14,11 +14,14 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from api.models import GenerationRunSummary
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow, prompt_fingerprint
 from swarm.evidence import EvidenceAssuranceProtocol
 from swarm.llm_factory import LLMConfigurationError, describe_crew_llm, describe_qa_llm
+from swarm.provenance import start_generation_run
 from swarm.state.repository import FlowRepository
+from swarm.state.schema import GenerationRun
 
 # Env vars that could hold a secret; none of them may ever appear as a value
 # inside recorded provenance (only provider/model *names* are safe).
@@ -294,6 +297,63 @@ class TestTrailProvenanceLinkage:
         result = flow.verify_trail()
         assert result["ok"] is False
         assert result["status"] == "broken"
+
+
+# ── Recorded temperatures ───────────────────────────────────────────────
+
+
+class TestRecordedTemperatures:
+    @pytest.fixture(autouse=True)
+    def _clear_providers(self, monkeypatch):
+        for var in (
+            "DEMO_MODE",
+            "OLLAMA_MODEL",
+            "NVIDIA_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+            "GEMINI_MODEL",
+            "OPENAI_API_KEY",
+            "GROQ_API_KEY",
+            "QA_LLM_MODEL",
+        ):
+            monkeypatch.delenv(var, raising=False)
+
+    def test_no_temperature_is_recorded_for_a_claude_reviewer(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "AIzaDemoSuperSecretGeminiKey")
+        monkeypatch.setenv("QA_LLM_MODEL", "anthropic/claude-sonnet-5-6")
+        run = start_generation_run(1, [])
+        assert run.temperature == 0.1
+        assert run.qa_temperature is None
+        assert run.cross_family_verified is True
+        # The API returns the record as it is, and it survives a save.
+        assert GenerationRunSummary(**run.model_dump()).qa_temperature is None
+        assert GenerationRun.model_validate_json(run.model_dump_json()) == run
+
+    def test_temperatures_are_recorded_when_sent(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "AIzaDemoSuperSecretGeminiKey")
+        run = start_generation_run(1, [])
+        assert (run.temperature, run.qa_temperature) == (0.1, 0.0)
+
+    def test_openrouter_claude_drafter_has_no_temperature(self, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        monkeypatch.setenv("OPENROUTER_MODEL", "anthropic/claude-sonnet-5-6")
+        run = start_generation_run(1, [])
+        assert (run.temperature, run.qa_temperature) == (None, None)
+
+    @pytest.mark.parametrize("demo", [True, False])
+    def test_no_temperature_when_no_model_is_called(self, monkeypatch, demo):
+        if demo:
+            monkeypatch.setenv("DEMO_MODE", "1")
+        run = start_generation_run(1, [])
+        assert run.provider == ("demo" if demo else "unknown")
+        assert (run.temperature, run.qa_temperature) == (None, None)
+
+    def test_stored_record_with_temperatures_still_loads(self, demo_env):
+        old = start_generation_run(1, []).model_dump(mode="json")
+        old.update(temperature=0.1, qa_temperature=0.0)
+        for model in (GenerationRun, GenerationRunSummary):
+            loaded = model(**old)
+            assert (loaded.temperature, loaded.qa_temperature) == (0.1, 0.0)
 
 
 # ── Persistence round trip ──────────────────────────────────────────────

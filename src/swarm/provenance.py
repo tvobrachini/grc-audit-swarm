@@ -16,6 +16,7 @@ from typing import Any
 
 from swarm.demo import demo_mode_requested
 from swarm.evidence import app_version as evidence_app_version
+from swarm.model_routing import accepts_temperature
 from swarm.state.schema import GenerationRun
 
 __all__ = [
@@ -40,6 +41,15 @@ _PHASE_CONFIG_FILES: dict[int, tuple[str, str]] = {
 # re-derive it from the crew classes.
 _CREW_TEMPERATURE = 0.1
 _QA_TEMPERATURE = 0.0
+
+
+def _sent_temperature(info: dict[str, str], configured: float) -> float | None:
+    """``configured``, or None when no request with a temperature is made."""
+    if info["provider"] in ("demo", "unknown") or not accepts_temperature(
+        info["model"]
+    ):
+        return None
+    return configured
 
 
 def _now() -> str:
@@ -156,8 +166,8 @@ def start_generation_run(phase: int, skill_context: list[Any]) -> GenerationRun:
         model=crew_info["model"],
         qa_provider=qa_info["provider"],
         qa_model=qa_info["model"],
-        temperature=0.0 if demo else _CREW_TEMPERATURE,
-        qa_temperature=0.0 if demo else _QA_TEMPERATURE,
+        temperature=_sent_temperature(crew_info, _CREW_TEMPERATURE),
+        qa_temperature=_sent_temperature(qa_info, _QA_TEMPERATURE),
         crewai_version=_RUNTIME_VERSION,
         app_version=_APP_VERSION,
         prompt_fingerprint=prompt_fingerprint(phase, skill_context),

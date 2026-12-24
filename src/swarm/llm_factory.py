@@ -8,6 +8,13 @@ logger = logging.getLogger(__name__)
 
 _NVIDIA_DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
+# Gemini models are retired regularly; override with GEMINI_MODEL.
+_GEMINI_DEFAULT_MODEL = "gemini-3.8-flash"
+
+# The gateway does not stream, so this has to cover the whole reply, including the
+# thinking of a reasoning model.
+_QA_TIMEOUT_SECONDS = 600
+
 _PROVIDER_ENV_VARS = (
     "OLLAMA_MODEL",
     "NVIDIA_API_KEY",
@@ -78,8 +85,7 @@ def get_crew_llm(temperature: float = 0.1, prefer_fast: bool = False) -> LLM:
         )
 
     if os.environ.get("GEMINI_API_KEY"):
-        # gemini-2.0-flash was shut down on 2026-06-01; override with GEMINI_MODEL.
-        gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        gemini_model = os.environ.get("GEMINI_MODEL", _GEMINI_DEFAULT_MODEL)
         logger.info(f"[LLM Factory] Binding to Gemini: {gemini_model}.")
         return LLM(model=f"gemini/{gemini_model}", temperature=temperature)
 
@@ -126,7 +132,7 @@ def describe_crew_llm() -> dict[str, str]:
     if os.environ.get("GEMINI_API_KEY"):
         return {
             "provider": "gemini",
-            "model": os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
+            "model": os.environ.get("GEMINI_MODEL", _GEMINI_DEFAULT_MODEL),
         }
     if os.environ.get("OPENAI_API_KEY"):
         return {"provider": "openai", "model": "gpt-4o-mini"}
@@ -175,7 +181,11 @@ def get_qa_llm(temperature: float = 0.0) -> LLM:
     model = os.environ.get("QA_LLM_MODEL", "").strip()
     if not model:
         return get_crew_llm(temperature=temperature)
-    kwargs: dict = {"model": model, "temperature": temperature, "timeout": 120}
+    kwargs: dict = {
+        "model": model,
+        "temperature": temperature,
+        "timeout": _QA_TIMEOUT_SECONDS,
+    }
     api_key = os.environ.get("QA_LLM_API_KEY")
     if api_key:
         kwargs["api_key"] = api_key

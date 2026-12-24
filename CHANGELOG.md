@@ -2,6 +2,13 @@
 
 This file summarises what GRC Audit Swarm does at each tagged version. It is not a line-by-line commit log; the full history is in `git log`.
 
+## Unreleased
+
+**Current models**
+- The default Gemini model is `gemini-3.8-flash`; `gemini-2.5-flash` was shut down on 2026-12-01.
+- Claude and OpenAI reasoning models are called without a `temperature`. Call receipts and generation records hold no temperature when none was sent, including in demo runs.
+- Anthropic requests allow 20000 tokens, thinking included, and a separate QA model has 600 seconds to answer. A refusal stops the phase with a clear error.
+
 ## v0.2.0 — 2026-11-21
 
 **Zero-Framework Runtime, Direct `httpx` Gateway & IIA GIAS 15.2 Remediation Follow-Up (ADR-013)**

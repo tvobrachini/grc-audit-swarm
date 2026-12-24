@@ -36,6 +36,7 @@ from pydantic import BaseModel
 
 from swarm.model_routing import (
     ModelSpec,
+    accepts_temperature,
 )
 from swarm.schema import (
     AuditFindingSchema,
@@ -174,7 +175,7 @@ class LLMCallReceipt:
     model_id: str
     model_family: str
     effort: str
-    temperature: float
+    temperature: float | None  # None: the request carried no temperature
     prompt_sha256: str
     schema_sha256: str
     response_sha256: str
@@ -257,10 +258,14 @@ def _extract_json_text(content: Any) -> str:
 
 
 class LLMResponseError(RuntimeError):
-    """The provider answered HTTP 200 without a usable reply (error body or cut-off reply)."""
+    """The provider answered HTTP 200 without a usable reply (error body, cut-off reply or refusal)."""
 
 
 _MAX_PROVIDER_MESSAGE_LEN = 500
+
+# Counts thinking as well as the reply. The request is not streamed, so a full reply also
+# has to fit in the QA timeout (600 s in llm_factory, about 33 tokens per second).
+_ANTHROPIC_MAX_TOKENS = 20_000
 
 
 def _raise_if_error(model_id: str, error: Any, api_key: str | None) -> None:
@@ -368,7 +373,9 @@ class ZeroFrameworkLLMGateway:
             model_id=spec.model_id,
             model_family=spec.family.value,
             effort=spec.effort.value,
-            temperature=spec.temperature,
+            temperature=(
+                spec.temperature if accepts_temperature(spec.model_id) else None
+            ),
             prompt_sha256=prompt_hash,
             schema_sha256=schema_hash,
             response_sha256=_sha256_text(raw_json_str),
@@ -410,8 +417,7 @@ class ZeroFrameworkLLMGateway:
                 headers["x-api-key"] = resolved_key
             payload: dict[str, Any] = {
                 "model": model_name,
-                "max_tokens": 8192,
-                "temperature": spec.temperature,
+                "max_tokens": _ANTHROPIC_MAX_TOKENS,
                 "system": schema_system,
                 "messages": [{"role": "user", "content": user_prompt}],
             }
@@ -427,6 +433,10 @@ class ZeroFrameworkLLMGateway:
             if stop_reason == "model_context_window_exceeded":
                 raise LLMResponseError(
                     f"Reply from {spec.model_id} was cut off at the model's context window."
+                )
+            if stop_reason == "refusal":
+                raise LLMResponseError(
+                    f"{spec.model_id} refused to answer (stop_reason: refusal)."
                 )
             text_parts = [
                 b.get("text", "")
@@ -455,9 +465,10 @@ class ZeroFrameworkLLMGateway:
                 {"role": "system", "content": schema_system},
                 {"role": "user", "content": user_prompt},
             ],
-            "temperature": spec.temperature,
             "response_format": {"type": "json_object"},
         }
+        if accepts_temperature(spec.model_id):
+            payload["temperature"] = spec.temperature
         if provider == "openrouter":
             # Prevent OpenRouter from reserving the full context window (HTTP 402 on low balances).
             payload["max_tokens"] = 8192

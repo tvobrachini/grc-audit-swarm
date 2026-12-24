@@ -19,6 +19,7 @@ from flow_builders import make_racm  # type: ignore[import-not-found]
 from swarm.audit_flow import AuditFlow
 from swarm.crews._compat import LLM, Agent, Crew, Process, Task
 from swarm.crews.planning_crew import PlanningCrew
+from swarm.llm_factory import get_qa_llm
 from swarm.llm_gateway import LLMResponseError, ZeroFrameworkLLMGateway
 from swarm.model_routing import EffortLevel, ModelFamily, ModelSpec
 from swarm.schema import QA_PushbackSchema, RiskControlMatrixSchema
@@ -583,7 +584,7 @@ class TestDirectHttpxGateway:
                     "content": [{"type": "text", "text": '{"approved": true}'}],
                     "stop_reason": "max_tokens",
                 },
-                "max_tokens limit of 8192",
+                "max_tokens limit of 20000",
             ),
             (
                 "anthropic/claude-3-5-haiku-latest",
@@ -607,6 +608,83 @@ class TestDirectHttpxGateway:
         assert model_id in str(exc_info.value)
         assert expected_limit in str(exc_info.value)
         assert post.call_count == 1
+
+    def test_anthropic_cut_off_while_thinking_is_reported_as_cut_off(self, monkeypatch):
+        body = {
+            "content": [{"type": "thinking", "thinking": "", "signature": "s"}],
+            "stop_reason": "max_tokens",
+        }
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        with pytest.raises(LLMResponseError, match="max_tokens limit of 20000"):
+            _invoke("anthropic/claude-sonnet-5-6")
+
+    @pytest.mark.parametrize(
+        "content", [[], [{"type": "text", "text": '{"approved": true}'}]]
+    )
+    def test_anthropic_refusal_is_a_response_error(self, monkeypatch, content):
+        body = {"content": content, "stop_reason": "refusal"}
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        with pytest.raises(LLMResponseError, match="claude-sonnet-5-6 refused"):
+            _invoke("anthropic/claude-sonnet-5-6")
+
+    @pytest.mark.parametrize(
+        ("model_id", "sent"),
+        [
+            ("anthropic/claude-sonnet-5-6", False),
+            ("anthropic/claude-haiku-5-5", False),
+            ("openrouter/anthropic/claude-sonnet-5-6", False),
+            ("openai/gpt-6.1-sol", False),
+            ("openai/gpt-5-mini", False),
+            ("openai/o3-mini", False),
+            ("gpt-6.1-sol", False),
+            ("openrouter/openai/gpt-6.1-sol", False),
+            ("openrouter/openai/o4-mini", False),
+            ("gemini/gemini-3.8-flash", True),
+            ("openai/gpt-4o-mini", True),
+            ("openai/gpt-4.1", True),
+            ("openrouter/openai/gpt-4o", True),
+            ("openrouter/meta-llama/llama-3.1-8b-instruct", True),
+            ("groq/openai/gpt-oss-120b", True),
+            ("ollama/qwen2.5", True),
+        ],
+    )
+    def test_temperature_is_sent_only_to_models_that_take_one(
+        self, monkeypatch, model_id: str, sent: bool
+    ):
+        reply = '{"approved": true}'
+        post = MagicMock(
+            return_value=_mock_httpx_response(
+                {
+                    "choices": [{"message": {"content": reply}}],
+                    "content": [{"type": "text", "text": reply}],
+                }
+            )
+        )
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+        gateway = ZeroFrameworkLLMGateway()
+
+        gateway.invoke_structured(
+            phase=1,
+            role="qa",
+            spec=ModelSpec(model_id, ModelFamily.OTHER, temperature=0.3),
+            system_prompt="Sys",
+            user_prompt="Usr",
+            response_model=QA_PushbackSchema,
+        )
+
+        expected = 0.3 if sent else None
+        payload = post.call_args.kwargs["json"]
+        assert ("temperature" in payload) is sent
+        assert payload.get("temperature") == expected
+        assert gateway.receipts[0].temperature == expected
 
     def test_cut_off_reply_ends_the_phase_as_an_error(self, monkeypatch):
         for var in ("OLLAMA_MODEL", "NVIDIA_API_KEY", "OPENROUTER_MODEL", "DEMO_MODE"):
@@ -848,6 +926,51 @@ class TestCompatCredentialForwardingAndTokenUsage:
             "completion_tokens": 100,
             "total_tokens": 450,
         }
+
+
+class TestGeminiDraftingWithClaudeReview:
+    def test_qa_request_is_one_the_anthropic_api_accepts(self, monkeypatch):
+        for var in ("OLLAMA_MODEL", "NVIDIA_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(var, raising=False)
+        for var in ("ANTHROPIC_API_KEY", "QA_LLM_BASE_URL"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+        monkeypatch.setenv("GEMINI_MODEL", "gemini-3.8-flash")
+        monkeypatch.setenv("QA_LLM_MODEL", "anthropic/claude-sonnet-5-6")
+        monkeypatch.setenv("QA_LLM_API_KEY", "qa-test-key")
+        monkeypatch.setenv("ENFORCE_DISJOINT_QA_FAMILY", "1")
+        post = MagicMock(
+            return_value=_mock_httpx_response(
+                {
+                    "content": [
+                        {"type": "thinking", "thinking": "", "signature": "s"},
+                        {"type": "text", "text": '{"approved": true}'},
+                    ],
+                    "stop_reason": "end_turn",
+                }
+            )
+        )
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+        agent = Agent(role="QA", goal="Review", backstory="None", llm=get_qa_llm())
+        task = Task(
+            description="Review",
+            expected_output="Verdict",
+            name="review",
+            agent=agent,
+            output_pydantic=QA_PushbackSchema,
+        )
+
+        out = Crew(agents=[agent], tasks=[task]).kickoff()
+
+        assert isinstance(out.pydantic, QA_PushbackSchema)
+        assert out.pydantic.approved is True
+        assert post.call_args.args == ("https://api.anthropic.com/v1/messages",)
+        sent = post.call_args.kwargs
+        assert sent["headers"]["x-api-key"] == "qa-test-key"
+        assert sent["timeout"] == 600.0
+        assert set(sent["json"]) == {"model", "max_tokens", "system", "messages"}
+        assert sent["json"]["model"] == "claude-sonnet-5-6"
+        assert sent["json"]["max_tokens"] == 20000
 
 
 class TestTaskContextChainingAndPlanningCrew:
