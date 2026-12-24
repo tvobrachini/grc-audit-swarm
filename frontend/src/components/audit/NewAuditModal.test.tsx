@@ -185,6 +185,15 @@ describe("NewAuditModal", () => {
     expect(screen.getByPlaceholderText(/S3 Exposure Assessment/i)).toHaveValue("");
   });
 
+  it("starts the next audit empty, even if the form was edited during the launch", async () => {
+    const { user, succeed } = await launch();
+    await user.type(screen.getByPlaceholderText(/S3 Exposure/), " edited");
+    await succeed();
+    await user.click(await screen.findByRole("button", { name: "New" }));
+    expect(screen.getByPlaceholderText(/S3 Exposure/)).toHaveValue("");
+    expect(screen.queryByText(/Still attached/)).not.toBeInTheDocument();
+  });
+
   it("opens the new audit when the launch succeeds with the dialog open", async () => {
     const { succeed, onCreated } = await launch();
     await succeed();
