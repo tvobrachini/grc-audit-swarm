@@ -8,7 +8,7 @@ from swarm import linters
 from swarm import trail as audit_trail
 from swarm.crews.fieldwork_crew import FieldworkCrew
 from swarm.crews.planning_crew import PlanningCrew
-from swarm.crews.reporting_crew import ReportingCrew
+from swarm.crews.reporting_crew import ReportingCrew, assemble_final_report
 from swarm.crews.result_adapter import CrewResultAdapter
 from swarm.demo import (
     DemoCrew,
@@ -1022,7 +1022,7 @@ class AuditFlow:
         inputs: dict[str, Any],
         *,
         qa_task: str,
-        artifact_task: str,
+        artifact_from: Callable[[CrewResultAdapter], Any],
     ) -> bool:
         """Run a phase crew with one automatic QA-driven retry.
 
@@ -1061,7 +1061,7 @@ class AuditFlow:
                 result = build_crew().kickoff(inputs=inputs)
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic
-                artifact = adapter.get(artifact_task).pydantic
+                artifact = artifact_from(adapter)
             except Exception as exc:
                 logger.exception("%s %s failed", label, run)
                 gen_run.ended_at = _now()
@@ -1271,7 +1271,7 @@ class AuditFlow:
             lambda: self._build_crew(1, event_callback),
             inputs,
             qa_task="qa_gate_task",
-            artifact_task="racm_drafting_task",
+            artifact_from=lambda out: out.get("racm_drafting_task").pydantic,
         )
         if not ok:
             return
@@ -1313,7 +1313,7 @@ class AuditFlow:
             lambda: self._build_crew(2, event_callback),
             inputs,
             qa_task="eval_qa_gate_task",
-            artifact_task="execution_evaluation_task",
+            artifact_from=lambda out: out.get("execution_evaluation_task").pydantic,
         )
         if not ok:
             return
@@ -1368,7 +1368,7 @@ class AuditFlow:
             lambda: self._build_crew(3, event_callback),
             inputs,
             qa_task="tone_qa_task",
-            artifact_task="final_report_assembly_task",
+            artifact_from=assemble_final_report,
         )
         if not ok:
             return

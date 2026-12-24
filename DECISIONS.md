@@ -22,6 +22,8 @@ Standards such as IIA Standards 12.3 (formerly 2340) and 14.6 (formerly 2330) an
 - The QA reviewer is another LLM. It does not prove that an output is correct.
 - In Reporting the tone QA task runs before the OSCAL and assembly tasks within the same crew run, so a tone rejection re-runs the whole Reporting crew.
 
+**Note, 2026-12-23 (report assembled in code).** That order meant QA approved text the reviewer did not necessarily get: the assembly task was a model call after QA, and in a test it lowered a classification from High to Low, rewrote the summary and set `compliance_tone_approved` to false, and the report still reached Gate 3. The assembly task is removed. `assemble_final_report` copies the other tasks' outputs into the report field by field, and the tone QA now runs last with the OSCAL section in its context, so it reviews every part. `compliance_tone_approved` stays in the schema, because saved sessions hold it, and is now set from the QA verdict instead of by a model. Reporting is 5 tasks and one model call shorter; the QA prompt is longer by the OSCAL section.
+
 **History.** The first versions used LangGraph. The engine was moved to CrewAI in commit `7312aab` (2026-04-02). The commit message does not give a reason, so none is recorded here.
 
 ---

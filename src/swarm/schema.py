@@ -663,7 +663,11 @@ class FinalReportSchema(BaseModel):
         description="The comprehensive technical narrative mapping findings to risks and frameworks.",
     )
     compliance_tone_approved: bool = Field(
-        ..., description="Must be approved by QA Tone Gate before saving."
+        ...,
+        description=(
+            "The tone QA's verdict on this draft. Set in code; False on a "
+            "rejected draft, also after a supervisor overrides the rejection."
+        ),
     )
     deficiency_evaluations: list[DeficiencyEvaluationSchema] = Field(
         default_factory=list,

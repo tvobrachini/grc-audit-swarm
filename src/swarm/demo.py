@@ -44,6 +44,7 @@ from swarm.schema import (
     ControlType,
     DeficiencyClassification,
     DeficiencyEvaluationSchema,
+    DeficiencyEvaluationSetSchema,
     DeficiencyScale,
     DesignConclusion,
     FinalReportSchema,
@@ -623,17 +624,12 @@ _PHASE_TASKS: dict[int, list[tuple[str, str]]] = {
         ("deficiency_evaluation_task", "Audit Engagement Manager"),
         ("drafting_task", "Lead Report Writer"),
         ("executive_summary_task", "Chief Audit Executive (CAE)"),
-        ("tone_qa_task", "Reporting Tone & QA Reviewer"),
         ("generate_oscal_sar_task", "Compliance Documentation Engineer"),
-        ("final_report_assembly_task", "Lead Report Writer"),
+        ("tone_qa_task", "Reporting Tone & QA Reviewer"),
     ],
 }
 _QA_TASK = {1: "qa_gate_task", 2: "eval_qa_gate_task", 3: "tone_qa_task"}
-_ARTIFACT_TASK = {
-    1: "racm_drafting_task",
-    2: "execution_evaluation_task",
-    3: "final_report_assembly_task",
-}
+_ARTIFACT_TASK = {1: "racm_drafting_task", 2: "execution_evaluation_task"}
 
 
 class DemoCrew:
@@ -655,19 +651,29 @@ class DemoCrew:
         self._reject = reject
         self._session_id = session_id
 
-    def _artifact(self, inputs: dict[str, Any]) -> Any:
+    def _outputs(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """Task name -> its output: a schema object, or text."""
         theme = str(inputs.get("theme", ""))
         if self.phase == 1:
-            return demo_racm(theme)
+            return {_ARTIFACT_TASK[1]: demo_racm(theme)}
         if self.phase == 2:
-            return demo_working_papers(
-                theme, str(inputs.get("test_plan", "")), self._session_id
-            )
-        return demo_final_report(
-            theme,
-            str(inputs.get("working_papers_string", "")),
-            _scale_from_guidance(str(inputs.get("deficiency_scale_guidance", ""))),
+            return {
+                _ARTIFACT_TASK[2]: demo_working_papers(
+                    theme, str(inputs.get("test_plan", "")), self._session_id
+                )
+            }
+        scale = _scale_from_guidance(str(inputs.get("deficiency_scale_guidance", "")))
+        report = demo_final_report(
+            theme, str(inputs.get("working_papers_string", "")), scale
         )
+        return {
+            "deficiency_evaluation_task": DeficiencyEvaluationSetSchema(
+                deficiency_scale=scale, evaluations=report.deficiency_evaluations
+            ),
+            "drafting_task": report.detailed_report,
+            "executive_summary_task": report.executive_summary,
+            "generate_oscal_sar_task": report.oscal_sar,
+        }
 
     def _qa(self) -> QA_PushbackSchema:
         if self._reject:
@@ -682,17 +688,13 @@ class DemoCrew:
         return QA_PushbackSchema(approved=True, rejection_reason=None)
 
     def kickoff(self, inputs: dict[str, Any]) -> Any:
-        artifact = self._artifact(inputs)
-        qa = self._qa()
+        by_task = {**self._outputs(inputs), _QA_TASK[self.phase]: self._qa()}
         delay = _step_delay()
         outputs = []
         for task_name, role in _PHASE_TASKS[self.phase]:
-            if task_name == _QA_TASK[self.phase]:
-                pydantic: Any = qa
-            elif task_name == _ARTIFACT_TASK[self.phase]:
-                pydantic = artifact
-            else:
-                pydantic = None
+            output = by_task.get(task_name)
+            raw = output if isinstance(output, str) else ""
+            pydantic = None if isinstance(output, str) else output
             if delay:
                 time.sleep(delay)
             if self._event_callback is not None:
@@ -702,7 +704,7 @@ class DemoCrew:
                     else f"[{DEMO_LABEL}] {task_name} completed (no model call)."
                 )
                 self._event_callback(SimpleNamespace(agent=role, output=preview))
-            outputs.append(SimpleNamespace(name=task_name, pydantic=pydantic))
+            outputs.append(SimpleNamespace(name=task_name, raw=raw, pydantic=pydantic))
         logger.info("DEMO_MODE: phase %d crew replaced with demo output", self.phase)
         return SimpleNamespace(tasks_output=outputs)
 

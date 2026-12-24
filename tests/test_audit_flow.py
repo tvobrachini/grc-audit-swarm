@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from flow_builders import (  # type: ignore[import-not-found]
+    crew_result,
     make_racm,
     make_report,
     make_verified_papers,
@@ -32,23 +33,7 @@ def _make_report_output():
 
 
 def _make_crew_result(report_output, qa_output):
-    """Build a mock crew kickoff result with 5 tasks (drafting, summary, qa, oscal, assembly)."""
-    result = MagicMock()
-    result.pydantic = report_output
-    t_drafting = MagicMock()
-    t_drafting.name = "drafting_task"
-    t_summary = MagicMock()
-    t_summary.name = "executive_summary_task"
-    t_qa = MagicMock()
-    t_qa.name = "tone_qa_task"
-    t_qa.pydantic = qa_output
-    t_oscal = MagicMock()
-    t_oscal.name = "generate_oscal_sar_task"
-    t_assembly = MagicMock()
-    t_assembly.name = "final_report_assembly_task"
-    t_assembly.pydantic = report_output
-    result.tasks_output = [t_drafting, t_summary, t_qa, t_oscal, t_assembly]
-    return result
+    return crew_result(3, qa_output, report_output)
 
 
 class TestGenerateReportingPhase3Retry:
@@ -66,10 +51,10 @@ class TestGenerateReportingPhase3Retry:
 
         qa_ok = _make_qa_output(approved=True)
         report = _make_report_output()
-        crew_result = _make_crew_result(report, qa_ok)
+        result = _make_crew_result(report, qa_ok)
 
         mock_crew = MagicMock()
-        mock_crew.kickoff.return_value = crew_result
+        mock_crew.kickoff.return_value = result
 
         with patch("swarm.audit_flow.ReportingCrew") as MockCrew:
             MockCrew.return_value.crew.return_value = mock_crew
@@ -216,10 +201,10 @@ class TestApprovalTrail:
 
         qa_ok = _make_qa_output(approved=True)
         report = _make_report_output()
-        crew_result = _make_crew_result(report, qa_ok)
+        result = _make_crew_result(report, qa_ok)
 
         mock_crew = MagicMock()
-        mock_crew.kickoff.return_value = crew_result
+        mock_crew.kickoff.return_value = result
 
         with patch("swarm.audit_flow.ReportingCrew") as MockCrew:
             MockCrew.return_value.crew.return_value = mock_crew

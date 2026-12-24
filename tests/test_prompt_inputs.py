@@ -389,4 +389,15 @@ class TestReportingContextWiring:
         evaluation = tasks["deficiency_evaluation_task"]
         assert tasks["drafting_task"].kwargs["context"] == [evaluation]
         assert evaluation in tasks["tone_qa_task"].kwargs["context"]
-        assert evaluation in tasks["final_report_assembly_task"].kwargs["context"]
+        # No task writes the final report; QA comes last and sees all its parts.
+        assert list(tasks)[-1] == "tone_qa_task"
+        assert set(tasks) == {
+            "deficiency_evaluation_task",
+            "drafting_task",
+            "executive_summary_task",
+            "generate_oscal_sar_task",
+            "tone_qa_task",
+        }
+        assert (
+            tasks["generate_oscal_sar_task"] in tasks["tone_qa_task"].kwargs["context"]
+        )

@@ -13,6 +13,7 @@ from swarm.schema import (
     Control,
     ControlTesting,
     ControlTestStep,
+    DeficiencyEvaluationSetSchema,
     FinalReportSchema,
     Population,
     QA_PushbackSchema,
@@ -97,6 +98,7 @@ def make_report() -> FinalReportSchema:
         executive_summary="No exceptions.",
         detailed_report="CTRL-01 passed.",
         compliance_tone_approved=True,
+        deficiency_scale="Risk rating",
     )
 
 
@@ -134,14 +136,15 @@ PHASES = {
     3: {
         "crew": "ReportingCrew",
         "tasks": [
+            "deficiency_evaluation_task",
             "drafting_task",
             "executive_summary_task",
-            "tone_qa_task",
             "generate_oscal_sar_task",
-            "final_report_assembly_task",
+            "tone_qa_task",
         ],
         "qa": "tone_qa_task",
-        "artifact": "final_report_assembly_task",
+        # The report is assembled in code from the other four tasks' outputs.
+        "artifact": None,
         "field": "final_report",
         "make": make_report,
         "start": "RUNNING_PHASE_3",
@@ -150,17 +153,34 @@ PHASES = {
 }
 
 
+def _report_outputs(report: FinalReportSchema | None) -> dict:
+    """The reporting tasks' outputs that ``report`` is assembled from."""
+    if report is None:
+        return {}
+    return {
+        "deficiency_evaluation_task": DeficiencyEvaluationSetSchema(
+            deficiency_scale=report.deficiency_scale,
+            evaluations=report.deficiency_evaluations,
+        ),
+        "drafting_task": report.detailed_report,
+        "executive_summary_task": report.executive_summary,
+        "generate_oscal_sar_task": report.oscal_sar,
+    }
+
+
 def crew_result(phase: int, qa, artifact):
     spec = PHASES[phase]
+    outputs_by_task = (
+        _report_outputs(artifact) if phase == 3 else {spec["artifact"]: artifact}
+    )
+    outputs_by_task[spec["qa"]] = qa
     outputs = []
     for name in spec["tasks"]:
         t = MagicMock()
         t.name = name
-        t.pydantic = None
-        if name == spec["qa"]:
-            t.pydantic = qa
-        elif name == spec["artifact"]:
-            t.pydantic = artifact
+        output = outputs_by_task.get(name)
+        t.raw = output if isinstance(output, str) else ""
+        t.pydantic = None if isinstance(output, str) else output
         outputs.append(t)
     result = MagicMock()
     result.tasks_output = outputs

@@ -302,7 +302,7 @@ class TestFlow:
             "Gate 2 (Fieldwork)",
             "Gate 3 (Reporting)",
         ]
-        assert len(events) == 5 + 3 + 6
+        assert len(events) == 5 + 3 + 5
         assert flow.state.final_report is not None
         for crew in no_real_crews:
             crew.assert_not_called()
