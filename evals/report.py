@@ -598,7 +598,13 @@ def render_markdown(results: dict[str, Any]) -> str:
         "",
         "## Reading this report",
         "",
-        "- Scores are against a draft answer key until the owner signs it off (see the banner).",
+        *(
+            []
+            if key["status"] == "REVIEWED"
+            else [
+                "- Scores are against a draft answer key until the owner signs it off (see the banner)."
+            ]
+        ),
         "- Findings are mapped to answer-key areas by keywords and evidence source; each run's mapping is in its raw JSON (`mapping`) and unmatched findings are listed above.",
         "- AWS is simulated in moto; small n; LLM output varies between runs. See docs/EVALUATION.md, Limitations.",
         "",
