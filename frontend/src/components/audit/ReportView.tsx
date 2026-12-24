@@ -6,6 +6,7 @@ import { AuditTrailPane } from "@/components/inspector/AuditTrailPane";
 import { DeficiencyDecisions } from "./decisions/DeficiencyDecisions";
 import { FindingDecisions } from "./decisions/FindingDecisions";
 import { EngagementConclusion } from "./decisions/EngagementConclusion";
+import { NoWorkingPaper } from "./decisions/NoWorkingPaper";
 
 interface Props {
   session: SessionDetail;
@@ -216,7 +217,10 @@ function ScopeLimitations({ session }: { session: SessionDetail }) {
       </p>
       {untested.map((f) => (
         <div key={f.control_id} id={`decision-finding-${f.control_id}`} className="space-y-1">
-          <p className="font-mono text-[11px] text-violet-400">{f.control_id}</p>
+          <div className="flex items-center gap-2">
+            <p className="font-mono text-[11px] text-violet-400">{f.control_id}</p>
+            {f.has_working_paper === false && <NoWorkingPaper />}
+          </div>
           <FindingDecisions session={session} controlId={f.control_id} />
         </div>
       ))}

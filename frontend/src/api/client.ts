@@ -33,7 +33,10 @@ export interface TrailEntry {
   previous_reason?: string;
   artifact?: string;
   artifact_digest?: string;
+  /** Control IDs, comma-joined, or a JSON list when an ID is blank or holds a comma. */
   unverified_controls?: string;
+  /** RACM controls accepted without a working paper; same format. */
+  missing_findings?: string;
   decision_id?: string;
   decision_type?: string;
   /** "<subject_type>:<subject_id>", e.g. "finding:CTRL-001". */
@@ -96,6 +99,8 @@ export interface FindingConclusions {
 export interface FindingView {
   control_id: string;
   key_control: boolean | null;
+  /** False: a RACM control the working papers leave out. Absent on older servers. */
+  has_working_paper?: boolean;
   draft: FindingConclusions;
   effective: FindingConclusions;
   /** signed_off | challenged | not_reviewed */
@@ -139,6 +144,7 @@ export interface GenerationRunSummary {
   drafter_family?: string;
   qa_family?: string;
   cross_family_verified?: boolean;
+  /** null: the linter did not run. */
   linter_passed?: boolean | null;
   linter_violations?: string[];
   cascade_tier?: string;

@@ -5,6 +5,7 @@ import { clsx } from "clsx";
 import { api, type FindingView, type SessionDetail } from "@/api/client";
 import { ApprovalGate } from "./ApprovalGate";
 import { FindingDecisions } from "./decisions/FindingDecisions";
+import { NoWorkingPaper } from "./decisions/NoWorkingPaper";
 
 interface AuditFinding {
   control_id: string;
@@ -147,6 +148,7 @@ function FindingCard({
         <span className="font-mono text-[11px] text-violet-400 shrink-0">
           {finding.control_id}
         </span>
+        {effectiveView?.has_working_paper === false && <NoWorkingPaper />}
         <span className="flex-1" />
         {preliminaryDeficiency && (
           <span className="shrink-0 rounded bg-red-900/30 px-2 py-0.5 text-[11px] font-semibold text-red-400">
@@ -273,7 +275,20 @@ const RESULT_ORDER = ["Exception", "Not tested", "No exception"];
 
 export function FindingsBoard({ session }: Props) {
   const papers = session.working_papers as WorkingPapers | null;
-  const findings: AuditFinding[] = papers?.findings ?? [];
+  // A RACM control nobody wrote a working paper for is only in the effective
+  // view, but still needs decisions, so it gets a card like any other.
+  const findings: AuditFinding[] = [
+    ...(papers?.findings ?? []),
+    ...(session.effective?.findings ?? [])
+      .filter((fv) => fv.has_working_paper === false)
+      .map((fv) => ({
+        control_id: fv.control_id,
+        vault_id_reference: "",
+        exact_quote_from_evidence: "",
+        test_conclusion: "No working paper was prepared for this RACM control.",
+        ...fv.draft,
+      })),
+  ];
   const effectiveByControl = new Map(
     (session.effective?.findings ?? []).map((fv) => [fv.control_id, fv])
   );

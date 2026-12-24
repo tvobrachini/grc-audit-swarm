@@ -142,4 +142,51 @@ describe("AuditTrailPane", () => {
     expect(screen.getByText("Engagement conclusion")).toBeInTheDocument();
     expect(screen.getByText("engagement")).toBeInTheDocument();
   });
+
+  it.each([
+    ["CTRL-02,CTRL-03", "CTRL-02, CTRL-03"],
+    ['["AC-2, AC-3", ""]', '"AC-2, AC-3", (blank ID)'],
+  ])("lists the controls a QA override accepted (%s)", (raw, shown) => {
+    const session = makeSession({
+      approval_trail: [
+        {
+          gate: "QA Override (Fieldwork)",
+          human: "Ivan In-Charge",
+          timestamp: "2026-01-01T00:00:00",
+          action: "qa_override",
+          missing_findings: raw,
+          unverified_controls: raw,
+        },
+      ],
+    });
+    render(<AuditTrailPane session={session} />);
+    for (const label of ["Controls without a working paper accepted:", "Unverified controls accepted:"]) {
+      expect(screen.getByText(label).parentElement).toHaveTextContent(`${label} ${shown}`);
+    }
+  });
+
+  it("says when the linters did not run, but not while the phase is running", () => {
+    const run = {
+      run_id: "r1",
+      phase: 1,
+      started_at: "2026-01-01T00:00:00",
+      ended_at: "2026-01-01T00:01:00",
+      provider: "p",
+      model: "m",
+      qa_provider: "p",
+      qa_model: "m",
+      linter_passed: null,
+      demo_mode: false,
+      attempts: 1,
+      outcome: "error",
+    };
+    const { rerender } = render(
+      <AuditTrailPane session={makeSession({ generation_runs: [run] })} />
+    );
+    expect(screen.getByText("Linters did not run")).toBeInTheDocument();
+    rerender(
+      <AuditTrailPane session={makeSession({ generation_runs: [{ ...run, ended_at: null }] })} />
+    );
+    expect(screen.queryByText("Linters did not run")).not.toBeInTheDocument();
+  });
 });

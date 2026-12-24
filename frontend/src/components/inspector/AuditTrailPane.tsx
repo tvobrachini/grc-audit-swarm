@@ -44,6 +44,21 @@ function subjectLabel(subject?: string) {
   return subject === "engagement:engagement" ? "engagement" : subject?.replace(":", " ");
 }
 
+/** Control IDs are comma-joined, or a JSON list when an ID is blank or holds a
+ * comma; those are quoted so it stays clear where each ID starts and ends. */
+function idList(raw?: string) {
+  if (!raw) return undefined;
+  try {
+    const ids: unknown = JSON.parse(raw);
+    if (Array.isArray(ids)) {
+      return ids.map((id) => (String(id).trim() ? `"${id}"` : "(blank ID)")).join(", ");
+    }
+  } catch {
+    // not JSON: the usual comma-joined form
+  }
+  return raw.split(",").join(", ");
+}
+
 function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisionRecord }) {
   const action = ACTIONS[entry.action ?? "gate_approval"] ?? {
     verb: "Recorded by",
@@ -69,7 +84,11 @@ function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisi
       <Detail label="QA rejection overridden" value={entry.qa_rejection_reason} />
       <Detail label="Retried from" value={entry.previous_status} />
       <Detail label="Previous reason" value={entry.previous_reason} />
-      <Detail label="Unverified controls accepted" value={entry.unverified_controls} />
+      <Detail label="Unverified controls accepted" value={idList(entry.unverified_controls)} />
+      <Detail
+        label="Controls without a working paper accepted"
+        value={idList(entry.missing_findings)}
+      />
       <p className="mt-0.5 text-[11px] text-[var(--color-text-muted)]">
         {new Date(entry.timestamp).toLocaleString()}
       </p>
@@ -238,6 +257,11 @@ function GenerationRunsCard({ runs }: { runs: GenerationRunSummary[] }) {
               {r.linter_passed === false && (
                 <span className="rounded bg-red-900/30 px-1.5 py-0.5 text-red-400">
                   {r.linter_violations?.length ?? 1} Linter Advisory
+                </span>
+              )}
+              {r.linter_passed === null && r.ended_at && (
+                <span className="rounded bg-amber-900/30 px-1.5 py-0.5 text-amber-400">
+                  Linters did not run
                 </span>
               )}
             </div>
