@@ -96,6 +96,19 @@ def _error_code(exc: ClientError) -> str:
     return str(exc.response.get("Error", {}).get("Code", ""))
 
 
+def region_of(client) -> str | None:
+    """Region the client reads from, or None if it has none."""
+    try:
+        region = client.meta.region_name
+    except AttributeError:
+        return None
+    return region if isinstance(region, str) else None
+
+
+def _region_scope(region: str | None) -> str:
+    return f"Only region {region} was read; other regions were not read."
+
+
 # ─── IAM ──────────────────────────────────────────────────────────────────────
 
 
@@ -550,20 +563,75 @@ def collect_s3_public_access(s3, s3control, sts) -> dict:
 # ─── CloudTrail, KMS, GuardDuty & IAM Access Analyzer ────────────────────────
 
 
+_MANAGEMENT_HALVES = {
+    "All": {"read", "write"},
+    "ReadOnly": {"read"},
+    "WriteOnly": {"write"},
+}
+
+
+def _management_events(selectors: dict) -> str:
+    """How much of the management events a GetEventSelectors response logs.
+
+    "ALL" needs read and write events logged with no exclusion. A selector
+    narrowed any other way (an excluded event source, an event name filter)
+    makes it "PARTIAL"; "UNKNOWN" means AWS returned no selectors at all.
+    """
+    basic = selectors.get("EventSelectors") or []
+    advanced = selectors.get("AdvancedEventSelectors") or []
+    if not basic and not advanced:
+        return "UNKNOWN"
+
+    logs_some = False
+    covered: set[str] = set()
+    for selector in basic:
+        if not selector.get("IncludeManagementEvents"):
+            continue
+        logs_some = True
+        if not selector.get("ExcludeManagementEventSources"):
+            covered |= _MANAGEMENT_HALVES.get(selector.get("ReadWriteType"), set())
+    for selector in advanced:
+        fields = selector.get("FieldSelectors", [])
+        if not any(
+            f.get("Field") == "eventCategory" and "Management" in f.get("Equals", [])
+            for f in fields
+        ):
+            continue
+        logs_some = True
+        filters = [f for f in fields if f.get("Field") != "eventCategory"]
+        if not filters:
+            covered |= {"read", "write"}
+        elif len(filters) == 1 and filters[0].get("Field") == "readOnly":
+            for value in filters[0].get("Equals", []):
+                covered.add("read" if value == "true" else "write")
+
+    if covered == {"read", "write"}:
+        return "ALL"
+    return "PARTIAL" if logs_some else "NONE"
+
+
 def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
-    """Inspect CloudTrail trails for multi-region logging and log file validation.
+    """Inspect CloudTrail trails for multi-region logging of management events
+    with log file validation.
+
+    Shadow trails are included, so a multi-region trail homed in another
+    region is seen from any region. A trail passes only if its event selectors
+    were read and log all management events.
 
     Addresses CIS AWS Foundations Benchmark v3.0/v4.0 controls 3.1 / 3.2 and
     NIST SP 800-53 AU-2 / AU-9 / AU-12. Fails closed with ``Verdict: "UNKNOWN"``
     when the AWS API cannot be read.
     """
+    region: str | None = None
     try:
         client = ct_client if ct_client is not None else boto3.client("cloudtrail")
-        resp = client.describe_trails(includeShadowTrails=False)
+        region = region_of(client)
+        resp = client.describe_trails(includeShadowTrails=True)
     except (ClientError, BotoCoreError) as exc:
         err = describe_error(exc)
         logger.warning("DescribeTrails failed: %s", err)
         return {
+            "Region": region,
             "Trails": [],
             "Summary": {
                 "total_trails": 0,
@@ -574,7 +642,7 @@ def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
                 "unknown_status_trails": 0,
             },
             "Verdict": "UNKNOWN",
-            "Reasons": [f"Unable to describe CloudTrail trails: {err}"],
+            "Reasons": [f"Unable to describe CloudTrail trails from {region}: {err}"],
             "Error": err,
         }
 
@@ -594,6 +662,18 @@ def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
             status_error = describe_error(exc)
             logger.warning("GetTrailStatus failed for trail %s: %s", name, status_error)
 
+        management_events = "UNKNOWN"
+        selectors_error: str | None = None
+        try:
+            management_events = _management_events(
+                client.get_event_selectors(TrailName=raw_arn or name)
+            )
+        except (ClientError, BotoCoreError) as exc:
+            selectors_error = describe_error(exc)
+            logger.warning(
+                "GetEventSelectors failed for trail %s: %s", name, selectors_error
+            )
+
         entry: dict[str, Any] = {
             "Name": name,
             "TrailARN": _redact_account_ids(raw_arn),
@@ -601,48 +681,58 @@ def collect_cloudtrail_trails(ct_client: Any = None) -> dict[str, Any]:
             "IsMultiRegionTrail": is_multi_region,
             "IsLogging": is_logging,
             "LogFileValidationEnabled": log_file_validation,
+            "ManagementEvents": management_events,
         }
         if status_error is not None:
             entry["StatusError"] = status_error
+        if selectors_error is not None:
+            entry["EventSelectorsError"] = selectors_error
         trails_report.append(entry)
 
     multi_region = [t for t in trails_report if t["IsMultiRegionTrail"]]
     logging_trails = [t for t in trails_report if t["IsLogging"] is True]
     validated_trails = [t for t in trails_report if t["LogFileValidationEnabled"]]
-    unknown_status = [t for t in trails_report if t["IsLogging"] is None]
-    compliant = [
+    unknown_status = [
         t
         for t in trails_report
-        if t["IsMultiRegionTrail"]
-        and t["IsLogging"] is True
-        and t["LogFileValidationEnabled"]
+        if t["IsLogging"] is None or t["ManagementEvents"] == "UNKNOWN"
     ]
-    unknown_candidates = [
+    # Trails that nothing read so far rules out.
+    candidates = [
         t
         for t in trails_report
         if t["IsMultiRegionTrail"]
         and t["LogFileValidationEnabled"]
-        and t["IsLogging"] is None
+        and t["IsLogging"] is not False
+        and t["ManagementEvents"] in ("ALL", "UNKNOWN")
     ]
+    compliant = [t for t in candidates if t not in unknown_status]
 
     reasons: list[str] = []
     if compliant:
         verdict = "PASS"
-    elif unknown_candidates:
+    elif candidates:
         verdict = "UNKNOWN"
-        reasons.append(
-            "Unable to verify IsLogging status for multi-region validated trail(s)."
+        reasons.extend(
+            f"Unable to verify that multi-region validated trail {t['Name']} "
+            f"(home region {t['HomeRegion']}) is logging all management events."
+            for t in candidates
         )
     else:
         verdict = "FAIL"
         if not trails_report:
-            reasons.append("No CloudTrail trails are configured.")
+            reasons.append(f"No CloudTrail trails are visible from {region}.")
         else:
             reasons.append(
-                "No multi-region CloudTrail trail is actively logging with log file validation enabled."
+                "No multi-region CloudTrail trail is actively logging all management events with log file validation enabled."
             )
+    reasons.append(
+        f"Trails were read from {region}: multi-region trails homed in any region "
+        "are included, single-region trails homed in other regions are not."
+    )
 
     return {
+        "Region": region,
         "Trails": trails_report,
         "Summary": {
             "total_trails": len(trails_report),
@@ -661,11 +751,14 @@ def collect_kms_key_rotation(kms_client: Any = None) -> dict[str, Any]:
     """Inspect enabled customer-managed symmetric KMS keys for annual rotation.
 
     Addresses CIS AWS Foundations Benchmark v3.0/v4.0 control 3.6 and
-    NIST SP 800-53 SC-12. Fails closed with ``Verdict: "UNKNOWN"`` when key
-    listing, description, or rotation status cannot be read.
+    NIST SP 800-53 SC-12. Reads one region only. Fails closed with
+    ``Verdict: "UNKNOWN"`` when key listing, description, or rotation status
+    cannot be read, and when the region has no key to test.
     """
+    region: str | None = None
     try:
         client = kms_client if kms_client is not None else boto3.client("kms")
+        region = region_of(client)
         key_ids: list[str] = []
         for page in client.get_paginator("list_keys").paginate():
             key_ids.extend(k["KeyId"] for k in page.get("Keys", []) if "KeyId" in k)
@@ -673,6 +766,7 @@ def collect_kms_key_rotation(kms_client: Any = None) -> dict[str, Any]:
         err = describe_error(exc)
         logger.warning("KMS ListKeys failed: %s", err)
         return {
+            "Region": region,
             "Keys": [],
             "Summary": {
                 "evaluated_keys": 0,
@@ -681,7 +775,7 @@ def collect_kms_key_rotation(kms_client: Any = None) -> dict[str, Any]:
                 "unknown": 0,
             },
             "Verdict": "UNKNOWN",
-            "Reasons": [f"Unable to list KMS keys: {err}"],
+            "Reasons": [f"Unable to list KMS keys in {region}: {err}"],
             "Error": err,
         }
 
@@ -748,10 +842,19 @@ def collect_kms_key_rotation(kms_client: Any = None) -> dict[str, Any]:
         reasons.append(
             f"Unable to determine rotation status for {len(unknown)} KMS key(s)."
         )
+    elif not enabled:
+        # Nothing to test here says nothing about keys in other regions.
+        verdict = "UNKNOWN"
+        reasons.append(
+            f"No enabled customer-managed symmetric KMS keys found in {region}, so rotation was not tested."
+        )
     else:
         verdict = "PASS"
 
+    reasons.append(_region_scope(region))
+
     return {
+        "Region": region,
         "Keys": keys_report,
         "Summary": {
             "evaluated_keys": len(keys_report),
@@ -767,11 +870,13 @@ def collect_kms_key_rotation(kms_client: Any = None) -> dict[str, Any]:
 def collect_guardduty_detectors(gd_client: Any = None) -> dict[str, Any]:
     """Inspect GuardDuty detectors and verify at least one detector is ``ENABLED``.
 
-    Addresses NIST SP 800-53 SI-4 (System Monitoring). Fails closed with
-    ``Verdict: "UNKNOWN"`` on AWS API errors.
+    Addresses NIST SP 800-53 SI-4 (System Monitoring). Reads one region only.
+    Fails closed with ``Verdict: "UNKNOWN"`` on AWS API errors.
     """
+    region: str | None = None
     try:
         client = gd_client if gd_client is not None else boto3.client("guardduty")
+        region = region_of(client)
         detector_ids: list[str] = []
         for page in client.get_paginator("list_detectors").paginate():
             detector_ids.extend(page.get("DetectorIds", []))
@@ -779,6 +884,7 @@ def collect_guardduty_detectors(gd_client: Any = None) -> dict[str, Any]:
         err = describe_error(exc)
         logger.warning("GuardDuty ListDetectors failed: %s", err)
         return {
+            "Region": region,
             "Detectors": [],
             "Summary": {
                 "total_detectors": 0,
@@ -787,7 +893,7 @@ def collect_guardduty_detectors(gd_client: Any = None) -> dict[str, Any]:
                 "unknown_detectors": 0,
             },
             "Verdict": "UNKNOWN",
-            "Reasons": [f"Unable to list GuardDuty detectors: {err}"],
+            "Reasons": [f"Unable to list GuardDuty detectors in {region}: {err}"],
             "Error": err,
         }
 
@@ -831,9 +937,12 @@ def collect_guardduty_detectors(gd_client: Any = None) -> dict[str, Any]:
         )
     else:
         verdict = "FAIL"
-        reasons.append("No enabled GuardDuty detector found in this region.")
+        reasons.append(f"No enabled GuardDuty detector found in {region}.")
+
+    reasons.append(_region_scope(region))
 
     return {
+        "Region": region,
         "Detectors": detectors_report,
         "Summary": {
             "total_detectors": len(detectors_report),
@@ -850,11 +959,13 @@ def collect_iam_access_analyzer(aa_client: Any = None) -> dict[str, Any]:
     """Inspect IAM Access Analyzers and count active external-access findings.
 
     Addresses CIS AWS Foundations Benchmark v3.0/v4.0 control 1.20 and
-    NIST SP 800-53 AC-2 / AC-6. Fails closed with ``Verdict: "UNKNOWN"`` on
-    AWS API errors.
+    NIST SP 800-53 AC-2 / AC-6. Reads one region only. Fails closed with
+    ``Verdict: "UNKNOWN"`` on AWS API errors.
     """
+    region: str | None = None
     try:
         client = aa_client if aa_client is not None else boto3.client("accessanalyzer")
+        region = region_of(client)
         analyzers: list[dict[str, Any]] = []
         for page in client.get_paginator("list_analyzers").paginate():
             analyzers.extend(page.get("analyzers", []))
@@ -862,6 +973,7 @@ def collect_iam_access_analyzer(aa_client: Any = None) -> dict[str, Any]:
         err = describe_error(exc)
         logger.warning("AccessAnalyzer ListAnalyzers failed: %s", err)
         return {
+            "Region": region,
             "Analyzers": [],
             "Summary": {
                 "total_analyzers": 0,
@@ -870,7 +982,7 @@ def collect_iam_access_analyzer(aa_client: Any = None) -> dict[str, Any]:
                 "unknown_analyzers": 0,
             },
             "Verdict": "UNKNOWN",
-            "Reasons": [f"Unable to list IAM Access Analyzers: {err}"],
+            "Reasons": [f"Unable to list IAM Access Analyzers in {region}: {err}"],
             "Error": err,
         }
 
@@ -914,7 +1026,7 @@ def collect_iam_access_analyzer(aa_client: Any = None) -> dict[str, Any]:
     reasons: list[str] = []
     if not active_analyzers:
         verdict = "FAIL"
-        reasons.append("No active IAM Access Analyzer is configured in this region.")
+        reasons.append(f"No active IAM Access Analyzer is configured in {region}.")
     elif total_active_findings > 0:
         verdict = "FAIL"
         reasons.append(
@@ -928,7 +1040,10 @@ def collect_iam_access_analyzer(aa_client: Any = None) -> dict[str, Any]:
     else:
         verdict = "PASS"
 
+    reasons.append(_region_scope(region))
+
     return {
+        "Region": region,
         "Analyzers": analyzers_report,
         "Summary": {
             "total_analyzers": len(analyzers_report),

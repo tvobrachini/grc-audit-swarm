@@ -108,7 +108,7 @@ def get_access_key_age() -> str:
 
 @mcp.tool()
 def get_cloudtrail_trails() -> str:
-    """Inspects CloudTrail trails for multi-region logging and log file validation."""
+    """Inspects CloudTrail trails for multi-region logging of all management events and log file validation."""
     logger.info("[MCP Server] Tool called: get_cloudtrail_trails")
     try:
         client = boto3.client("cloudtrail")
@@ -121,7 +121,7 @@ def get_cloudtrail_trails() -> str:
 
 @mcp.tool()
 def get_kms_key_rotation() -> str:
-    """Inspects enabled customer-managed symmetric KMS keys for annual rotation."""
+    """Inspects enabled customer-managed symmetric KMS keys in the configured region for annual rotation."""
     logger.info("[MCP Server] Tool called: get_kms_key_rotation")
     try:
         client = boto3.client("kms")
@@ -134,7 +134,7 @@ def get_kms_key_rotation() -> str:
 
 @mcp.tool()
 def get_guardduty_detectors() -> str:
-    """Inspects AWS GuardDuty detectors and verifies active threat detection."""
+    """Inspects AWS GuardDuty detectors and verifies active threat detection in the configured region."""
     logger.info("[MCP Server] Tool called: get_guardduty_detectors")
     try:
         client = boto3.client("guardduty")
@@ -147,7 +147,7 @@ def get_guardduty_detectors() -> str:
 
 @mcp.tool()
 def get_iam_access_analyzer() -> str:
-    """Inspects IAM Access Analyzers and counts active external-access findings."""
+    """Inspects IAM Access Analyzers in the configured region and counts active external-access findings."""
     logger.info("[MCP Server] Tool called: get_iam_access_analyzer")
     try:
         client = boto3.client("accessanalyzer")

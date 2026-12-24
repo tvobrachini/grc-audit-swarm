@@ -57,6 +57,8 @@ The S3 check follows AWS's own semantics rather than a heuristic:
 - `BlockPublicAcls` and `BlockPublicPolicy` only reject new public ACLs and policies, so they do not change the verdict for what is already in place.
 - A read that fails (for example AccessDenied) makes that input unknown. The verdict is PUBLIC, NOT_PUBLIC or UNKNOWN; it is UNKNOWN whenever the known inputs do not decide it, and the output says which read failed.
 
+The CloudTrail check (`cloudtrail:DescribeTrails`, `GetTrailStatus`, `GetEventSelectors`) includes shadow trails, so a multi-region trail homed in another region is seen, and passes a trail only if its event selectors (basic or advanced) log all management events. The KMS, GuardDuty and IAM Access Analyzer checks read the client's region only and say so in the payload (`Region`, `Reasons`); a region with nothing to test is UNKNOWN, not a pass. Scanning every region was not built: it multiplies API calls and needs a decision on which regions are in scope for the engagement.
+
 The IAM tools paginate `ListUsers` and `ListMFADevices`. A missing password policy (`NoSuchEntity`) is reported as a finding, not as a collection error.
 
 **Consequences.**

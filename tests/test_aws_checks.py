@@ -41,10 +41,10 @@ LOG_DELIVERY = "http://acs.amazonaws.com/groups/s3/LogDelivery"
 OWNER = {"ID": "a" * 64, "DisplayName": "owner"}
 
 
-def _client(service):
+def _client(service, region="us-east-1"):
     return boto3.client(
         service,
-        region_name="us-east-1",
+        region_name=region,
         aws_access_key_id="testing",
         aws_secret_access_key="testing",  # pragma: allowlist secret
     )
@@ -751,10 +751,43 @@ class TestAccessKeyAge:
 # ─── CloudTrail ──────────────────────────────────────────────────────────────
 
 
+ALL_MANAGEMENT = {
+    "EventSelectors": [
+        {
+            "ReadWriteType": "All",
+            "IncludeManagementEvents": True,
+            "DataResources": [],
+            "ExcludeManagementEventSources": [],
+        }
+    ]
+}
+
+
+def _advanced(*field_selectors):
+    return {
+        "AdvancedEventSelectors": [
+            {"FieldSelectors": list(fields)} for fields in field_selectors
+        ]
+    }
+
+
+MANAGEMENT = {"Field": "eventCategory", "Equals": ["Management"]}
+
+
 class TestCloudTrailTrails:
-    def test_compliant_multi_region_trail_passes_and_redacts_arn(self):
-        ct = _client("cloudtrail")
-        trail_arn = f"arn:aws:cloudtrail:us-east-1:{ACCOUNT_ID}:trail/org-trail"
+    ARN = f"arn:aws:cloudtrail:us-east-1:{ACCOUNT_ID}:trail/org-trail"
+
+    def _collect(
+        self,
+        *,
+        region="us-east-1",
+        logging=True,
+        selectors=ALL_MANAGEMENT,
+        multi_region=True,
+    ):
+        """One validated trail homed in us-east-1, read from ``region``.
+        ``logging=None`` / ``selectors=None`` deny that read."""
+        ct = _client("cloudtrail", region)
         with Stubber(ct) as stub:
             stub.add_response(
                 "describe_trails",
@@ -762,35 +795,150 @@ class TestCloudTrailTrails:
                     "trailList": [
                         {
                             "Name": "org-trail",
-                            "TrailARN": trail_arn,
+                            "TrailARN": self.ARN,
                             "HomeRegion": "us-east-1",
-                            "IsMultiRegionTrail": True,
+                            "IsMultiRegionTrail": multi_region,
                             "LogFileValidationEnabled": True,
                         }
                     ]
                 },
-                {"includeShadowTrails": False},
+                {"includeShadowTrails": True},
             )
-            stub.add_response(
-                "get_trail_status",
-                {"IsLogging": True},
-                {"Name": trail_arn},
-            )
+            if logging is None:
+                stub.add_client_error(
+                    "get_trail_status",
+                    service_error_code="AccessDeniedException",
+                    expected_params={"Name": self.ARN},
+                )
+            else:
+                stub.add_response(
+                    "get_trail_status", {"IsLogging": logging}, {"Name": self.ARN}
+                )
+            if selectors is None:
+                stub.add_client_error(
+                    "get_event_selectors",
+                    service_error_code="AccessDeniedException",
+                    service_message=f"{self.ARN} denied",
+                    expected_params={"TrailName": self.ARN},
+                )
+            else:
+                stub.add_response(
+                    "get_event_selectors", selectors, {"TrailName": self.ARN}
+                )
             result = collect_cloudtrail_trails(ct)
             stub.assert_no_pending_responses()
+        assert ACCOUNT_ID not in repr(result)
+        return result
+
+    def test_compliant_multi_region_trail_passes_and_redacts_arn(self):
+        result = self._collect()
         assert result["Verdict"] == "PASS"
         assert result["Summary"]["compliant_trails"] == 1
-        assert ACCOUNT_ID not in repr(result)
+        assert result["Trails"][0]["ManagementEvents"] == "ALL"
+
+    def test_multi_region_trail_homed_elsewhere_is_seen(self):
+        result = self._collect(region="sa-east-1")
+        assert result["Verdict"] == "PASS"
+        assert result["Region"] == "sa-east-1"
+        assert result["Trails"][0]["HomeRegion"] == "us-east-1"
+        assert any("sa-east-1" in r for r in result["Reasons"])
+
+    @pytest.mark.parametrize(
+        ("selectors", "coverage"),
+        [
+            (
+                {
+                    "EventSelectors": [
+                        {"ReadWriteType": "All", "IncludeManagementEvents": False}
+                    ]
+                },
+                "NONE",
+            ),
+            (
+                {
+                    "EventSelectors": [
+                        {"ReadWriteType": "WriteOnly", "IncludeManagementEvents": True}
+                    ]
+                },
+                "PARTIAL",
+            ),
+            (
+                {
+                    "EventSelectors": [
+                        {
+                            "ReadWriteType": "All",
+                            "IncludeManagementEvents": True,
+                            "ExcludeManagementEventSources": ["kms.amazonaws.com"],
+                        }
+                    ]
+                },
+                "PARTIAL",
+            ),
+            (_advanced([{"Field": "eventCategory", "Equals": ["Data"]}]), "NONE"),
+            (
+                _advanced([MANAGEMENT, {"Field": "readOnly", "Equals": ["false"]}]),
+                "PARTIAL",
+            ),
+            (
+                _advanced(
+                    [
+                        MANAGEMENT,
+                        {"Field": "eventSource", "NotEquals": ["kms.amazonaws.com"]},
+                    ]
+                ),
+                "PARTIAL",
+            ),
+        ],
+    )
+    def test_trail_without_all_management_events_fails(self, selectors, coverage):
+        result = self._collect(selectors=selectors)
+        assert result["Verdict"] == "FAIL"
+        assert result["Trails"][0]["ManagementEvents"] == coverage
+        assert any("management events" in r for r in result["Reasons"])
+
+    @pytest.mark.parametrize(
+        "selectors",
+        [
+            {
+                "EventSelectors": [
+                    {"ReadWriteType": "ReadOnly", "IncludeManagementEvents": True},
+                    {"ReadWriteType": "WriteOnly", "IncludeManagementEvents": True},
+                ]
+            },
+            _advanced([MANAGEMENT], [{"Field": "eventCategory", "Equals": ["Data"]}]),
+            _advanced(
+                [MANAGEMENT, {"Field": "readOnly", "Equals": ["true"]}],
+                [MANAGEMENT, {"Field": "readOnly", "Equals": ["false"]}],
+            ),
+        ],
+    )
+    def test_selectors_that_cover_all_management_events_pass(self, selectors):
+        assert self._collect(selectors=selectors)["Verdict"] == "PASS"
+
+    @pytest.mark.parametrize("selectors", [None, {}])
+    def test_unreadable_event_selectors_are_unknown_not_pass(self, selectors):
+        result = self._collect(selectors=selectors)
+        assert result["Verdict"] == "UNKNOWN"
+        assert result["Trails"][0]["ManagementEvents"] == "UNKNOWN"
+        assert any("us-east-1" in r for r in result["Reasons"])
+
+    def test_single_region_trail_fails_even_if_selectors_are_unreadable(self):
+        result = self._collect(selectors=None, multi_region=False)
+        assert result["Verdict"] == "FAIL"
+
+    def test_stopped_trail_fails(self):
+        assert self._collect(logging=False)["Verdict"] == "FAIL"
 
     def test_no_trails_or_non_compliant_fails(self):
         ct = _client("cloudtrail")
         with Stubber(ct) as stub:
             stub.add_response(
-                "describe_trails", {"trailList": []}, {"includeShadowTrails": False}
+                "describe_trails", {"trailList": []}, {"includeShadowTrails": True}
             )
             result = collect_cloudtrail_trails(ct)
         assert result["Verdict"] == "FAIL"
         assert result["Summary"]["total_trails"] == 0
+        assert "us-east-1" in result["Reasons"][0]
 
     def test_describe_trails_access_denied_is_unknown(self):
         ct = _client("cloudtrail")
@@ -802,32 +950,11 @@ class TestCloudTrailTrails:
             )
             result = collect_cloudtrail_trails(ct)
         assert result["Verdict"] == "UNKNOWN"
+        assert result["Region"] == "us-east-1"
         assert ACCOUNT_ID not in repr(result)
 
     def test_get_trail_status_access_denied_is_unknown(self):
-        ct = _client("cloudtrail")
-        trail_arn = f"arn:aws:cloudtrail:us-east-1:{ACCOUNT_ID}:trail/org-trail"
-        with Stubber(ct) as stub:
-            stub.add_response(
-                "describe_trails",
-                {
-                    "trailList": [
-                        {
-                            "Name": "org-trail",
-                            "TrailARN": trail_arn,
-                            "IsMultiRegionTrail": True,
-                            "LogFileValidationEnabled": True,
-                        }
-                    ]
-                },
-                {"includeShadowTrails": False},
-            )
-            stub.add_client_error(
-                "get_trail_status",
-                service_error_code="AccessDeniedException",
-                expected_params={"Name": trail_arn},
-            )
-            result = collect_cloudtrail_trails(ct)
+        result = self._collect(logging=None)
         assert result["Verdict"] == "UNKNOWN"
         assert result["Summary"]["unknown_status_trails"] == 1
 
@@ -868,6 +995,8 @@ class TestKmsKeyRotation:
             stub.assert_no_pending_responses()
         assert result["Verdict"] == "PASS"
         assert result["Summary"]["rotation_enabled"] == 1
+        assert result["Region"] == "us-east-1"
+        assert any("us-east-1" in r for r in result["Reasons"])
         assert ACCOUNT_ID not in repr(result)
 
     def test_rotation_disabled_fails_and_skips_aws_managed_keys(self):
@@ -927,6 +1056,15 @@ class TestKmsKeyRotation:
         assert result["Verdict"] == "UNKNOWN"
         assert ACCOUNT_ID not in repr(result)
 
+    def test_no_keys_in_one_region_is_not_a_pass(self):
+        kms = _client("kms", "sa-east-1")
+        with Stubber(kms) as stub:
+            stub.add_response("list_keys", {"Keys": [], "Truncated": False}, {})
+            result = collect_kms_key_rotation(kms)
+        assert result["Verdict"] == "UNKNOWN"
+        assert result["Summary"]["evaluated_keys"] == 0
+        assert "Error" not in result
+
 
 # ─── GuardDuty ───────────────────────────────────────────────────────────────
 
@@ -949,6 +1087,8 @@ class TestGuardDutyDetectors:
             stub.assert_no_pending_responses()
         assert result["Verdict"] == "PASS"
         assert result["Summary"]["enabled_detectors"] == 1
+        assert result["Region"] == "us-east-1"
+        assert any("us-east-1" in r for r in result["Reasons"])
         assert ACCOUNT_ID not in repr(result)
 
     def test_no_detectors_fails(self):
@@ -1006,6 +1146,8 @@ class TestIamAccessAnalyzer:
             stub.assert_no_pending_responses()
         assert result["Verdict"] == "PASS"
         assert result["Summary"]["active_analyzers"] == 1
+        assert result["Region"] == "us-east-1"
+        assert any("us-east-1" in r for r in result["Reasons"])
         assert result["Summary"]["active_findings"] == 0
         assert ACCOUNT_ID not in repr(result)
 
@@ -1069,3 +1211,51 @@ class TestIamAccessAnalyzer:
             result = collect_iam_access_analyzer(aa)
         assert result["Verdict"] == "UNKNOWN"
         assert ACCOUNT_ID not in repr(result)
+
+
+# ─── Region scope of the regional checks ─────────────────────────────────────
+
+
+REGIONAL_CHECKS = [
+    (
+        "kms",
+        collect_kms_key_rotation,
+        "list_keys",
+        {"Keys": [], "Truncated": False},
+    ),
+    ("guardduty", collect_guardduty_detectors, "list_detectors", {"DetectorIds": []}),
+    (
+        "accessanalyzer",
+        collect_iam_access_analyzer,
+        "list_analyzers",
+        {"analyzers": []},
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("service", "collect", "operation", "empty"),
+    REGIONAL_CHECKS,
+    ids=[c[0] for c in REGIONAL_CHECKS],
+)
+class TestRegionScope:
+    def test_empty_region_is_named_and_not_a_pass(
+        self, service, collect, operation, empty
+    ):
+        client = _client(service, "sa-east-1")
+        with Stubber(client) as stub:
+            stub.add_response(operation, empty, {})
+            result = collect(client)
+        assert result["Verdict"] != "PASS"
+        assert result["Region"] == "sa-east-1"
+        assert any("other regions were not read" in r for r in result["Reasons"])
+        assert "sa-east-1" in result["Reasons"][0]
+
+    def test_failed_read_names_the_region(self, service, collect, operation, empty):
+        client = _client(service, "sa-east-1")
+        with Stubber(client) as stub:
+            stub.add_client_error(operation, service_error_code="AccessDenied")
+            result = collect(client)
+        assert result["Verdict"] == "UNKNOWN"
+        assert result["Region"] == "sa-east-1"
+        assert "sa-east-1" in result["Reasons"][0]

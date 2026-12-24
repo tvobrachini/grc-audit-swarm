@@ -29,6 +29,7 @@ from swarm.tools.aws_checks import (
     collect_root_account_summary,
     collect_s3_public_access,
     describe_error,
+    region_of,
 )
 
 
@@ -37,14 +38,6 @@ def _boto_client(service: str):
 
 
 _APP_VERSION = _app_version()
-
-
-def _region_of(client) -> str | None:
-    try:
-        region = client.meta.region_name
-    except AttributeError:
-        return None
-    return region if isinstance(region, str) else None
 
 
 def _collection_metadata(
@@ -91,7 +84,7 @@ def make_aws_tools(session_id: str | None):
         region = None
         try:
             client = _boto_client("iam")
-            region = _region_of(client)
+            region = region_of(client)
         except (ClientError, BotoCoreError) as e:
             return f"Error fetching password policy: {describe_error(e)}"
 
@@ -112,7 +105,7 @@ def make_aws_tools(session_id: str | None):
         region = None
         try:
             client = _boto_client("iam")
-            region = _region_of(client)
+            region = region_of(client)
             raw_output = json.dumps(
                 collect_iam_users_mfa(client), indent=2, default=str
             )
@@ -144,7 +137,7 @@ def make_aws_tools(session_id: str | None):
             s3 = _boto_client("s3")
             s3control = _boto_client("s3control")
             sts = _boto_client("sts")
-            region = _region_of(s3)
+            region = region_of(s3)
             result = collect_s3_public_access(s3, s3control, sts)
             caller_identity = result.get("CallerIdentityArn")
             raw_output = json.dumps(result, indent=2, default=str)
@@ -169,7 +162,7 @@ def make_aws_tools(session_id: str | None):
         region = None
         try:
             client = _boto_client("iam")
-            region = _region_of(client)
+            region = region_of(client)
             raw_output = json.dumps(
                 collect_root_account_summary(client), indent=2, default=str
             )
@@ -192,7 +185,7 @@ def make_aws_tools(session_id: str | None):
         region = None
         try:
             client = _boto_client("iam")
-            region = _region_of(client)
+            region = region_of(client)
             raw_output = json.dumps(
                 collect_access_key_age(client), indent=2, default=str
             )
@@ -211,11 +204,11 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get CloudTrail Trails")
     def get_cloudtrail_trails(context: str = "") -> str:
-        """Checks CloudTrail trails for multi-region logging and log file validation. Essential for CIS 3.1/3.2 and NIST SP 800-53 AU-2/AU-9/AU-12."""
+        """Checks CloudTrail trails for multi-region logging of all management events and log file validation. Essential for CIS 3.1/3.2 and NIST SP 800-53 AU-2/AU-9/AU-12."""
         region = None
         try:
             client = _boto_client("cloudtrail")
-            region = _region_of(client)
+            region = region_of(client)
             raw_output = json.dumps(
                 collect_cloudtrail_trails(client), indent=2, default=str
             )
@@ -225,7 +218,8 @@ def make_aws_tools(session_id: str | None):
         source = "aws.cloudtrail.describe_trails"
         metadata = _collection_metadata(
             "get_cloudtrail_trails",
-            "cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus",
+            "cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus, "
+            "cloudtrail:GetEventSelectors",
             region=region,
         )
         return _register_and_format(
@@ -234,11 +228,11 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get KMS Key Rotation")
     def get_kms_key_rotation(context: str = "") -> str:
-        """Checks enabled customer-managed symmetric KMS keys for automatic annual key rotation. Essential for CIS 3.6 and NIST SP 800-53 SC-12."""
+        """Checks enabled customer-managed symmetric KMS keys in the configured region for automatic annual key rotation. Essential for CIS 3.6 and NIST SP 800-53 SC-12."""
         region = None
         try:
             client = _boto_client("kms")
-            region = _region_of(client)
+            region = region_of(client)
             raw_output = json.dumps(
                 collect_kms_key_rotation(client), indent=2, default=str
             )
@@ -257,11 +251,11 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get GuardDuty Detectors")
     def get_guardduty_detectors(context: str = "") -> str:
-        """Checks AWS GuardDuty detectors to confirm active threat detection is enabled. Essential for NIST SP 800-53 SI-4."""
+        """Checks AWS GuardDuty detectors to confirm active threat detection is enabled in the configured region. Essential for NIST SP 800-53 SI-4."""
         region = None
         try:
             client = _boto_client("guardduty")
-            region = _region_of(client)
+            region = region_of(client)
             raw_output = json.dumps(
                 collect_guardduty_detectors(client), indent=2, default=str
             )
@@ -280,11 +274,11 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get IAM Access Analyzer")
     def get_iam_access_analyzer(context: str = "") -> str:
-        """Checks IAM Access Analyzer status and active external-access findings count. Essential for CIS 1.20 and NIST SP 800-53 AC-2/AC-6."""
+        """Checks IAM Access Analyzer status and active external-access findings count in the configured region. Essential for CIS 1.20 and NIST SP 800-53 AC-2/AC-6."""
         region = None
         try:
             client = _boto_client("accessanalyzer")
-            region = _region_of(client)
+            region = region_of(client)
             raw_output = json.dumps(
                 collect_iam_access_analyzer(client), indent=2, default=str
             )
