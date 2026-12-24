@@ -19,6 +19,7 @@ EXCEPTION = "Exception"
 NO_EXCEPTION = "No exception"
 NOT_TESTED = "Not tested"
 NOT_A_DEFICIENCY = "Not a deficiency"
+BY_HAND = "to check by hand"  # area outcome; not scored in either direction
 
 # A ToE 'Effective' concluded from a single configuration read must state the
 # reliance it rests on (fieldwork task rule 4). Heuristic, documented.
@@ -85,7 +86,8 @@ def score_finding(
     key: AnswerKey,
     scenario: Scenario,
 ) -> dict[str, Any]:
-    """Score one finding. Unmatched findings get outcome 'unmatched'."""
+    """Score one finding. One that matches no area gets outcome 'unmatched'; one
+    that covers several areas and cannot be scored gets 'by_hand'."""
     area = mapping.get("area")
     actual = {
         "tod": _label(finding.get("tod_conclusion")),
@@ -107,13 +109,14 @@ def score_finding(
                     (_label(x.expected_result), actual["result"]), "invalid_result"
                 ),
             }
-            for other in mapping.get("other_areas") or []
             if (x := key.expectation(scenario, other)) is not None
+            else {"area": other, "outcome": "not_in_key"}
+            for other in mapping.get("other_areas") or []
         ],
     }
     exp: Expectation | None = key.expectation(scenario, area) if area else None
     if exp is None:
-        score["outcome"] = "unmatched"
+        score["outcome"] = "by_hand" if score["other_areas"] else "unmatched"
         return score
     expected = _label(exp.expected_result)
     point_in_time = key.areas[area].evidence_kind == "point_in_time_config"
@@ -155,30 +158,34 @@ def score_finding(
 
 def area_outcome(scores: Iterable[dict[str, Any]], area: str) -> str:
     """One outcome per area per run: Exception > No exception > Not tested >
-    missing (no mapped finding)."""
+    to check by hand (only a control on several areas covers it) > missing."""
+    scores = list(scores)
     results = {s["actual"]["result"] for s in scores if s.get("area") == area}
     for label in (EXCEPTION, NO_EXCEPTION, NOT_TESTED):
         if label in results:
             return label
+    if any(o["area"] == area for s in scores for o in s["other_areas"]):
+        return BY_HAND
     return "missing"
 
 
 def failing_area_counts(scores: list[dict[str, Any]], scenario: Scenario) -> Counter:
     """What the run said about each in-scope area the key expects to fail.
 
-    The false-pass rate only covers areas that got a finding. An area without
-    one counts as ``failing_hand_review`` when a control scored under another
-    area also names it, else as ``failing_missing``.
+    The false-pass rate only covers areas that got a scored finding. An area
+    without one counts as ``failing_hand_review`` when a control on several
+    areas covers it, else as ``failing_missing``.
     """
     c: Counter = Counter()
-    flagged = {o["area"] for s in scores for o in s["other_areas"]}
     for area, exp in scenario.areas.items():
         if not exp.in_scope or _label(exp.expected_result) != EXCEPTION:
             continue
         c["failing_expected"] += 1
         outcome = area_outcome(scores, area)
         if outcome == "missing":
-            c["failing_hand_review" if area in flagged else "failing_missing"] += 1
+            c["failing_missing"] += 1
+        elif outcome == BY_HAND:
+            c["failing_hand_review"] += 1
         else:
             c["failing_" + OUTCOMES[(EXCEPTION, outcome)]] += 1
     return c
@@ -276,12 +283,14 @@ def run_counts(
         c["hand_review"] += int(bool(s["other_areas"]))
         c["evidence_only"] += int(s["evidence_only"])
         c["possible_false_pass"] += int(
-            any(o["outcome"] == "false_pass" for o in s["other_areas"])
+            s["outcome"] == "by_hand" and s["actual"]["result"] == NO_EXCEPTION
         )
         cit = s.get("citation") or {}
         if cit.get("quote_present"):
             c["citation_present"] += 1
             c["citation_verified"] += int(bool(cit.get("verified")))
+        if s["outcome"] == "by_hand":
+            continue
         if s["outcome"] == "unmatched":
             c["unmatched"] += 1
             c["unmatched_passes"] += int(s["actual"]["result"] == NO_EXCEPTION)
@@ -312,7 +321,9 @@ def run_counts(
     for area, exp in scenario.areas.items():
         if exp.in_scope:
             c["areas_in_scope"] += 1
-            c["areas_covered"] += int(area_outcome(scores, area) != "missing")
+            outcome = area_outcome(scores, area)
+            c["areas_covered"] += int(outcome != "missing")
+            c["areas_by_hand"] += int(outcome == BY_HAND)
 
     for item in deficiencies.get("checked", []):
         c["deficiency_checked"] += 1

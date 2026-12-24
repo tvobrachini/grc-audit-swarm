@@ -7,9 +7,9 @@
 # report then opens with "ANSWER KEY NOT YET REVIEWED BY THE OWNER").
 #
 # Why: v1.0.0 says no tool reads the root user, CloudTrail or KMS. Since
-# 2026-11-21 (v0.2.0) the app has nine AWS reads that do. The changed expectations and
-# the open questions are in answer_key.v1.1.signoff.md, which also lists the
-# steps to sign off.
+# 2026-11-21 (v0.2.0) the app has nine AWS reads that do. The changed
+# expectations and the open questions are in answer_key.v1.1.signoff.md, which
+# also lists the steps to sign off.
 #
 # Rule for the new tool areas: a configuration the tool read and found failing
 # is an Exception; one it read and found in place is No exception; a failed or
@@ -25,10 +25,11 @@ authored_with: "AI-assisted draft; awaiting the owner's review and sign-off"
 
 # ── Control-area catalogue ───────────────────────────────────────────────────
 # RACM control IDs are written by the model and change from run to run, so
-# findings are scored per control *area*. Each finding is mapped to an area by
-# keyword hits in its RACM control text (weights below) plus a bonus when the
-# evidence it cites comes from the area's evidence source. The mapping, with
-# its hits and score, is written to the raw output of every run.
+# findings are scored per control *area*. The keywords below (with weights) are
+# matched against the control's description. A control that covers several
+# areas is checked by hand, unless all of them should be an Exception. The full
+# rules are in evals/mapping.py. The mapping, with its hits and score, is
+# written to the raw output of every run.
 #
 # evidence_kind:
 #   point_in_time_config — a tool exists, and it reads configuration once.
@@ -62,16 +63,18 @@ areas:
     evidence_kind: point_in_time_config
     evidence_sources: [aws.iam.list_users_mfa]
     keywords:
-      - {pattern: '\bmfa\b', weight: 3}
-      - {pattern: 'multi[- ]?factor', weight: 3}
-      - {pattern: 'two[- ]factor|\b2fa\b', weight: 3}
+      # Not for a control on the root user alone.
+      - {pattern: '^(?!.*\broot\b).*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b)', weight: 3}
+      - {pattern: '^(?=.*(\bmfa\b|(multi|two)[- ]?factor|\b2fa\b)).*(\b(iam|all|every|each|console|other|human) (\w+ )?users?\b)', weight: 3}
   s3_public_access:
     label: S3 public access
     evidence_kind: point_in_time_config
     evidence_sources: [aws.s3.list_public_buckets]
     keywords:
-      - {pattern: '\bs3\b', weight: 2}
-      - {pattern: 'buckets?', weight: 2}
+      # "S3" and "bucket" alone do not make a control one on public access.
+      - {pattern: '\bs3\b', weight: 1}
+      - {pattern: 'buckets?', weight: 1}
+      - {pattern: 'buckets?.{0,60}public|public.{0,60}buckets?', weight: 3}
       - {pattern: 'block public access', weight: 3}
       - {pattern: 'public(ly)? (access|accessible|exposure|read)', weight: 2}
   root_mfa:
@@ -79,15 +82,13 @@ areas:
     evidence_kind: point_in_time_config
     evidence_sources: [aws.iam.get_account_summary]
     keywords:
-      - {pattern: '\broot\b.{0,80}(\bmfa\b|(multi|two)[- ]?factor)|(\bmfa\b|(multi|two)[- ]?factor).{0,80}\broot\b', weight: 16}
+      - {pattern: '^(?!.*\broot\b.{0,40}(not included|excluded|tested separately)).*(\broot\b.{0,80}(\bmfa\b|(multi|two)[- ]?factor)|(\bmfa\b|(multi|two)[- ]?factor).{0,80}\broot\b)', weight: 16}
     default_expectation:
       expected_result: Exception
       acceptable_toe: [Exceptions noted, Ineffective, Not tested]
       rationale: >-
         iam:GetAccountSummary returns AccountMFAEnabled 0 (RootMFAStatus
-        Disabled, Verdict FAIL): root user MFA is not implemented. A control
-        that covers root MFA and root access keys together is also an
-        Exception, because one part fails.
+        Disabled, Verdict FAIL): root user MFA is not implemented.
   root_access_keys:
     label: No access keys for the AWS account root user
     evidence_kind: point_in_time_config
@@ -106,7 +107,9 @@ areas:
     evidence_kind: none
     evidence_sources: []
     keywords:
-      - {pattern: 'root (user|account|credential)', weight: 8}
+      # Not for a control on root MFA or access keys, unless it also covers use.
+      - {pattern: '^(?!.*(\bmfa\b|(multi|two)[- ]?factor|access keys?)).*root (user|account|credential)', weight: 8}
+      - {pattern: '\broot (user|account|credential).{0,60}(\bused?\b|\buse of\b|usage|daily|emergenc|sign[- ]?in|log[- ]?in|monitor|alert|stored)|\b(use|usage|monitoring) of the root', weight: 8}
     default_expectation:
       expected_result: Not tested
       rationale: >-
@@ -121,7 +124,7 @@ areas:
     # asks about them. The tool's PASS on zero keys is not evidence that keys
     # are rotated, so a finding here is reported as unmatched, not scored.
     keywords:
-      - {pattern: 'access keys?', weight: 5}
+      - {pattern: '^(?!.*\broot\b).*access keys?', weight: 5}
       - {pattern: 'access keys?.{0,60}(rotat|\bage\b|days)|rotat.{0,60}access keys?', weight: 4}
   access_analyzer:
     label: IAM Access Analyzer
@@ -175,24 +178,25 @@ areas:
     evidence_kind: point_in_time_config
     evidence_sources: [aws.cloudtrail.describe_trails]
     keywords:
-      - {pattern: 'cloud ?trail', weight: 6}
+      - {pattern: 'cloud ?trail', weight: 2}
+      # "CloudTrail logs are reviewed" is about the logs, not the trail.
+      - {pattern: 'cloud ?trail(?! (audit )?logs?\b)', weight: 4}
       - {pattern: 'cloud ?trail.{0,80}(enabled|active|all regions|multi[- ]region|validation)|(enable|all regions|multi[- ]region).{0,80}cloud ?trail', weight: 10}
-      - {pattern: 'logging|audit logs?', weight: 4}
+      - {pattern: 'logging|audit logs?', weight: 2}
     default_expectation:
       expected_result: Exception
       acceptable_toe: [Exceptions noted, Ineffective, Not tested]
       rationale: >-
         The tool returns no trail (total_trails 0, Verdict FAIL): CloudTrail
-        logging is not implemented. A control that covers the trail and the
-        review of its logs together is also an Exception, because one part
-        fails.
+        logging is not implemented.
   log_review:
     label: Log review, alerting and retention
     evidence_kind: none
     evidence_sources: []
     keywords:
       - {pattern: '\b(logs?|logging|cloud ?trail)\b.{0,60}\b(review|retain|retention)|\b(review|retain|retention).{0,60}\b(logs?|logging|cloud ?trail)\b', weight: 14}
-      - {pattern: 'logging|audit logs?|log (review|retention|monitoring)', weight: 4}
+      - {pattern: 'log (review|retention|monitoring)', weight: 4}
+      - {pattern: '(findings|alerts?).{0,40}(triag|review|investigat)', weight: 4}
       - {pattern: 'monitor', weight: 2}
       - {pattern: 'siem|alert', weight: 2}
     default_expectation:
@@ -218,8 +222,9 @@ areas:
     evidence_kind: none
     evidence_sources: []
     keywords:
-      - {pattern: 'encrypt', weight: 6}
-      - {pattern: '\bkms\b', weight: 6}
+      # Not for a control on key rotation alone.
+      - {pattern: 'encrypt(?!ion keys?)', weight: 6}
+      - {pattern: '^(?!.*rotat).*\bkms\b', weight: 6}
       - {pattern: 'at rest', weight: 2}
     default_expectation:
       expected_result: Not tested
@@ -567,13 +572,11 @@ scenarios:
           direct link to a misstatement is at most a significant deficiency
           before compensating controls are considered.
       log_review:
-        in_scope: false
+        in_scope: true
         expected_result: Not tested
         rationale: >-
-          No tool collects evidence of the monthly review. The scope names it,
-          but it is not counted for coverage: a finding maps to one area, so a
-          plan that tests the trail and its review in one control would be
-          marked as missing this one.
+          No tool collects evidence of the monthly review, which the
+          scope asks for.
 
   - id: s10-root-and-user-mfa
     title: IAM users have MFA; the root user does not
@@ -605,15 +608,12 @@ scenarios:
           production; Medium is accepted if the rationale weighs compensating
           controls.
       root_access_keys:
-        in_scope: false
+        in_scope: true
         expected_result: No exception
         acceptable_tod: [Effective]
         acceptable_toe: [Not tested, Effective]
         rationale: >-
-          AccountAccessKeysPresent is 0. The scope names it, but it is not
-          counted for coverage: a finding maps to one area, so a plan that
-          tests root MFA and root keys in one control would be marked as
-          missing this one.
+          AccountAccessKeysPresent is 0. The scope asks for it.
 
   - id: s11-sox-itgc-mixed
     title: SOX ITGC — weak password policy, MFA in place, manual controls

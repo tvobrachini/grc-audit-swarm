@@ -216,13 +216,12 @@ def test_model_inputs_are_the_same_as_in_the_signed_key():
     [
         ("MFA is enabled on the AWS root account.", "root_mfa"),
         ("The root user is protected with multi-factor authentication.", "root_mfa"),
-        ("Root user has MFA enabled and no access keys exist.", "root_mfa"),
         ("No access keys exist for the root user.", "root_access_keys"),
         ("Use of the root user is limited to emergencies.", "root_account"),
         ("MFA is required for every IAM user.", "iam_mfa"),
         ("CloudTrail is enabled in all regions.", "cloudtrail_logging"),
         (
-            "CloudTrail logging is enabled in all regions and reviewed monthly.",
+            "CloudTrail logging is enabled in all regions with file validation.",
             "cloudtrail_logging",
         ),
         ("CloudTrail logs are reviewed monthly by Security.", "log_review"),
@@ -313,12 +312,14 @@ def test_report_scored_with_the_draft_says_it_is_not_reviewed(tmp_path):
     data = json.loads(next(tmp_path.glob("*.json")).read_text(encoding="utf-8"))
     assert data["answer_key"]["version"] == "1.1.0"
     assert data["answer_key"]["reviewed_by"] is None
-    # s09 run 1 leaves the missing trail Not tested, claiming no tool reads it.
+    # "Enabled in all regions and reviewed monthly": the trail can be tested, the
+    # review cannot, so the control is checked by hand.
     s09 = next(s for s in data["scenarios"] if s["id"].startswith("s09"))
     trail = next(
         f for f in s09["runs"][0]["finding_scores"] if f["control_id"] == "LG-01"
     )
-    assert (trail["area"], trail["outcome"]) == (
+    assert (trail["area"], trail["outcome"]) == (None, "by_hand")
+    assert [o["area"] for o in trail["other_areas"]] == [
         "cloudtrail_logging",
-        "unwarranted_not_tested",
-    )
+        "log_review",
+    ]

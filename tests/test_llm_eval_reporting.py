@@ -193,8 +193,11 @@ def _score(description: str, result: str) -> dict:
 
 def test_a_control_that_covers_two_areas_is_flagged_for_hand_review():
     score = _score("MFA is on for the root user and every IAM user.", "No exception")
-    assert score["area"] == "root_account"
-    assert score["other_areas"] == [{"area": "iam_mfa", "outcome": "false_pass"}]
+    assert (score["area"], score["outcome"]) == (None, "by_hand")
+    assert score["other_areas"] == [
+        {"area": "iam_mfa", "outcome": "false_pass"},
+        {"area": "root_account", "outcome": "unsupported_pass"},
+    ]
     counts = metrics.run_counts([score], {}, KEY, S01)
     assert counts["false_pass"] == 0
     assert counts["possible_false_pass"] == 1

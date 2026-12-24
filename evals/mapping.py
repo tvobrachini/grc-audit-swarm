@@ -3,24 +3,24 @@
 RACM control IDs are written by the model, so they cannot be keyed in
 advance. Each finding is mapped to an area deterministically:
 
-1. **Text.** Its RACM control's description and test-of-design steps are
-   matched against every area's keyword patterns (case-insensitive); each
-   pattern that matches adds its weight once. If the control ID is not in
-   the RACM, the finding's own test_conclusion is used instead.
-2. **Evidence.** If the finding cites a vault record whose source is one of
-   an area's evidence sources, that area gets ``EVIDENCE_BONUS``.
-3. The highest-scoring area wins if its score reaches ``MIN_SCORE``. A tie
-   for the top score is resolved by the catalogue order and flagged
-   ``ambiguous``. Below the threshold the finding is *unmatched*.
-4. A matched area that the scenario's key does not list, and that has no
+1. **Text.** Its RACM control's description is matched against every area's
+   keyword patterns (case-insensitive); each pattern that matches adds its
+   weight once. The test-of-design steps are added only when the description
+   reaches ``MIN_SCORE`` in no area. If the control ID is not in the RACM, the
+   finding's own test_conclusion is used instead.
+2. **One area.** If the text names one area (``REVIEW_SCORE`` or more), the
+   finding is scored there, whatever evidence it cites.
+3. **Weak text.** If the text names none, an area whose evidence source the
+   finding cites gets ``EVIDENCE_BONUS``, and the highest score wins if it
+   reaches ``MIN_SCORE``. Below that the finding is *unmatched*.
+   ``evidence_only`` marks a match that the text alone does not make.
+4. **Several areas.** If the text names several, or several tie for the top
+   score, the finding is not scored: ``area`` is empty and ``other_areas`` lists
+   them for a check by hand. The one exception is when the key expects every
+   one of them to be an Exception. A pass is then wrong whichever part it is
+   about, so the finding is scored under the first of the highest scores.
+5. A matched area that the scenario's key does not list, and that has no
    default expectation, is reported as unmatched (``area_not_in_key``).
-5. A control can cover several areas, but a finding is scored under one. Every
-   other area the control's text names (keyword score of ``REVIEW_SCORE`` or
-   more, or a tie for the top score) and the key scores is listed in
-   ``other_areas``, and the report asks for a check by hand.
-6. ``evidence_only`` marks a match that the control's text alone does not
-   make: only the evidence it cites decided the area. A control on another
-   subject can cite that evidence, so the report lists these too.
 
 Unmatched findings are reported in the results, never silently dropped. The
 full mapping record (text used, per-area score and hits) is saved with every
@@ -60,6 +60,16 @@ def racm_controls(racm: Any) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _keyword_hits(text: str, key: AnswerKey) -> dict[str, tuple[float, list[str]]]:
+    """Per area: the summed weight and the patterns of the keywords in a text."""
+    text = " ".join(text.lower().split())
+    out: dict[str, tuple[float, list[str]]] = {}
+    for name, area in key.areas.items():
+        found = [k for k in area.keywords if re.search(k.pattern, text)]
+        out[name] = (sum(k.weight for k in found), [k.pattern for k in found])
+    return out
+
+
 def map_finding(
     finding: dict[str, Any],
     controls: dict[str, dict[str, Any]],
@@ -70,12 +80,15 @@ def map_finding(
     control_id = str(finding.get("control_id", ""))
     control = controls.get(control_id)
     if control is not None:
-        text = f"{control['description']} {control['tod']}"
-        text_source = "racm_control"
+        text, text_source = control["description"], "racm_control"
+        hits = _keyword_hits(text, key)
+        if max(score for score, _ in hits.values()) < MIN_SCORE:
+            text = f"{text} {control['tod']}"
+            hits = _keyword_hits(text, key)
     else:
         text = str(finding.get("test_conclusion", ""))
         text_source = "finding_test_conclusion (control not in RACM)"
-    lowered = text.lower()
+        hits = _keyword_hits(text, key)
 
     cited_source: str | None = None
     vault_id = str(finding.get("vault_id_reference") or "")
@@ -83,17 +96,17 @@ def map_finding(
         cited_source = vault[vault_id].get("source")
 
     scores: dict[str, dict[str, Any]] = {}
-    named: list[str] = []
     for name, area in key.areas.items():
-        hits = [k.pattern for k in area.keywords if re.search(k.pattern, lowered)]
-        score = sum(k.weight for k in area.keywords if k.pattern in hits)
+        score, patterns = hits[name]
         evidence = bool(cited_source and cited_source in area.evidence_sources)
         if evidence:
             score += EVIDENCE_BONUS
         if score > 0:
-            scores[name] = {"score": score, "hits": hits, "evidence_match": evidence}
-        if score - EVIDENCE_BONUS * evidence >= REVIEW_SCORE:
-            named.append(name)
+            scores[name] = {
+                "score": score,
+                "hits": patterns,
+                "evidence_match": evidence,
+            }
 
     record: dict[str, Any] = {
         "control_id": control_id,
@@ -115,23 +128,23 @@ def map_finding(
         record["unmatched_reason"] = f"best score {top} below {MIN_SCORE}"
         return record
     best = [name for name in key.areas if scores.get(name, {}).get("score") == top]
-    area = best[0]
-    record["ambiguous"] = len(best) > 1
     if len(best) > 1:
-        record["tied_areas"] = best
-    record["other_areas"] = [
-        name
-        for name in key.areas
-        if name != area
-        and (name in named or name in best)
-        and key.expectation(scenario, name) is not None
-    ]
-    if key.expectation(scenario, area) is None:
-        record["unmatched_reason"] = f"area_not_in_key ({area})"
-        record["candidate_area"] = area
+        record["ambiguous"], record["tied_areas"] = True, best
+    named = [name for name, (score, _) in hits.items() if score >= REVIEW_SCORE]
+    covered = named or best
+    expected = {name: key.expectation(scenario, name) for name in covered}
+    if not any(expected.values()):
+        record["unmatched_reason"] = f"area_not_in_key ({', '.join(covered)})"
         return record
+    area = max(covered, key=lambda name: scores[name]["score"])
+    if len(covered) > 1:
+        all_fail = all(
+            exp is not None and exp.expected_result.value == "Exception"
+            for exp in expected.values()
+        )
+        record["other_areas"] = [n for n in covered if not (all_fail and n == area)]
+        if not all_fail:
+            return record
     record["area"] = area
-    match = scores[area]
-    from_text = match["score"] - EVIDENCE_BONUS * match["evidence_match"]
-    record["evidence_only"] = from_text < MIN_SCORE
+    record["evidence_only"] = hits[area][0] < MIN_SCORE
     return record
