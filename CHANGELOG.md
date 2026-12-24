@@ -20,11 +20,13 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **Evaluation**
 - `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.
-- The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason.
+- The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason, and the console shows why a run stopped as soon as it ends.
+- The evaluation stops when the provider refuses a request (HTTP 401, 402 or 403, or that error code in an HTTP 200 reply), as for a bad key or no credit, and names the scenarios it did not run.
 - A crash is no longer counted as a QA rejection, also in the QA catch rate, and a rejection by a code check is told apart from one by the QA model.
-- A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass.
-- A phase that stops with an error is retried once with the app's own retry action, so one malformed model reply no longer ends a scenario.
-- Each evaluation run writes `racm.xlsx`, `working-papers.xlsx`, `report.md` and a one-page `scoring-sheet.xlsx` for scoring by hand. Files are written as soon as a run ends, and the summary after each scenario.
+- A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass. So is a control matched to an area only by the evidence it cites.
+- The headline counts passes without supporting evidence, such as change management passed on a quote from the password policy, and the findings that match no scored area with how many of them were passed.
+- A phase that stops with an error ends its run, which is reported as incomplete with the reason. What the crew had finished before the error is kept in `run.json`.
+- Each evaluation run writes `racm.xlsx`, `working-papers.xlsx`, `report.md` and a one-page `scoring-sheet.xlsx` for scoring by hand. Files and the summary are written as soon as a run ends, so Ctrl-C keeps the finished runs. A failed write leaves the last good file and is reported in the headline.
 - `run.json` keeps the git commit, generation records, every crew attempt's outputs (rejected drafts included), linter results and call receipts. Receipts hold the model name the provider returned and say when token counts are estimates.
 - `evals/run.py` prints the models, their families and the host of a custom base URL before the first call, and refuses to start when `PROWLER_FINDINGS_PATH` is set. Token use is shown per model, and estimates are labelled.
 - Output tokens include thinking that a provider counts only in its total.

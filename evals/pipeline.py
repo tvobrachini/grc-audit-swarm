@@ -6,8 +6,7 @@ production. Only two things are substituted:
 
 * the **reviewers**: an automated (synthetic) reviewer approves every gate
   (and, by default, overrides a QA rejection so later phases can still be
-  measured; the rejection is recorded and reported). After a crash it uses
-  the app's own retry action, once per phase. Before Gates 2 and 3
+  measured; the rejection is recorded and reported). Before Gates 2 and 3
   it records the minimum reviewer decisions the gate requires (ADR-011),
   each accepting the AI draft unchanged, under a declared identity that
   names it as the harness's automated reviewer;
@@ -32,6 +31,8 @@ from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol
+
+import httpx
 
 import evals  # noqa: F401  (puts src/ on sys.path)
 from evals import mapping as mapping_mod
@@ -116,9 +117,29 @@ def model_calls(crew: Any) -> list[dict[str, Any]]:
     ]
 
 
+def error_entry(exc: BaseException) -> dict[str, Any]:
+    """How an error is recorded. ``refused`` is the HTTP status when the provider
+    refused the request, as it does for a bad key or no credit: later calls would
+    most likely fail as well. Some send it as an error code in an HTTP 200 reply."""
+    entry: dict[str, Any] = {"error": f"{type(exc).__name__}: {exc}"}
+    status = getattr(exc, "code", None)
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+    if str(status) in ("401", "402", "403"):
+        entry["refused"] = int(str(status))
+    return entry
+
+
+def _outputs(tasks_output: list[Any]) -> dict[str, Any]:
+    return {
+        t.name: _dump(getattr(t, "pydantic", None)) or getattr(t, "raw", None)
+        for t in tasks_output
+    }
+
+
 class RecordingCrew:
     """Wraps a crew; records each kickoff's outputs, model calls, QA verdict or
-    crash. A rejected draft is only kept here: the flow replaces it."""
+    crash. A draft that was rejected, or whose crew crashed, is only kept here."""
 
     def __init__(self, crew: Any, phase: int, log: list[dict[str, Any]]):
         self._crew = crew
@@ -130,15 +151,13 @@ class RecordingCrew:
         self._log.append(entry)
         try:
             result = self._crew.kickoff(inputs=inputs)
-        except Exception as exc:
-            entry["error"] = f"{type(exc).__name__}: {exc}"
+        except BaseException as exc:  # Ctrl-C too: that call may be billed
+            entry.update(error_entry(exc))
+            entry["outputs"] = _outputs(getattr(self._crew, "tasks_output", []))
             raise
         finally:
             entry["calls"] = model_calls(self._crew)
-        entry["outputs"] = {
-            t.name: _dump(getattr(t, "pydantic", None)) or getattr(t, "raw", None)
-            for t in result.tasks_output
-        }
+        entry["outputs"] = _outputs(result.tasks_output)
         try:
             qa = CrewResultAdapter(result).get(QA_TASK[self._phase]).pydantic
             entry["qa_approved"] = getattr(qa, "approved", None)
@@ -468,13 +487,15 @@ def record_required_decisions(
     return recorded, problems
 
 
-def _drive(flow: EvalAuditFlow, on_qa_reject: str) -> dict[str, Any]:
+def _drive(
+    flow: EvalAuditFlow, on_qa_reject: str, events: list[dict[str, Any]]
+) -> dict[str, Any]:
     """Phase 1 -> Gate 1 -> Phase 2 -> Gate 2 -> Phase 3 -> Gate 3.
 
     The audit requires reviewer decisions, as one created through the API
-    does; the automated reviewer records the minimum each gate needs.
+    does; the automated reviewer records the minimum each gate needs. What
+    happens is added to ``events``, which the caller keeps if this raises.
     """
-    events: list[dict[str, Any]] = []
     decisions: dict[str, int] = {}
     flow.record_preparer(PREPARER, require_review_decisions=True)
     flow.begin_phase_1()
@@ -486,16 +507,6 @@ def _drive(flow: EvalAuditFlow, on_qa_reject: str) -> dict[str, Any]:
     stopped_at: str | None = None
     for phase, generate, approve, approver in steps:
         generate()
-        if flow.state.status == f"ERROR_PHASE_{phase}":
-            events.append(
-                {
-                    "phase": phase,
-                    "event": "error_retried",
-                    "reason": flow.state.qa_rejection_reason,
-                }
-            )
-            flow.retry_phase(phase, PREPARER)
-            generate()
         status = flow.state.status
         if status == f"QA_REJECTED_PHASE_{phase}":
             events.append(
@@ -575,15 +586,16 @@ def run_scenario(
         flow.state.theme = scenario.theme
         flow.state.business_context = scenario.business_context
         flow.state.frameworks = list(scenario.frameworks)
+        events: list[dict[str, Any]] = []
         try:
-            record["pipeline"] = _drive(flow, on_qa_reject)
+            record["pipeline"] = _drive(flow, on_qa_reject, events)
         except Exception as exc:  # recorded; the run is scored as far as it got
             logger.exception("Pipeline failed for %s run %d", scenario.id, run_index)
             record["pipeline"] = {
                 "final_status": flow.state.status,
                 "completed": False,
                 "stopped_at": flow.state.status,
-                "events": [],
+                "events": events,
                 "harness_error": f"{type(exc).__name__}: {exc}",
             }
         state = flow.state
@@ -637,10 +649,6 @@ def score_record(
         record.get("final_report"), scores, key, scenario
     )
     counts = metrics.run_counts(scores, deficiencies, key, scenario)
-    counts["crashes_retried"] = sum(
-        e["event"] == "error_retried"
-        for e in (record.get("pipeline") or {}).get("events") or []
-    )
     rejections = _rejections(record)
     for r in rejections:
         counts["rejections"] += 1

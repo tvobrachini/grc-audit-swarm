@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,18 @@ SCENARIO_QUESTIONS = (
     ("Would use again?", _YES_NO),
 )
 _CONTEXT = (("Control", 12), ("Description", 40), ("AI conclusion", 30), ("Quote", 34))
+
+
+def write_text(path: Path, text: str) -> None:
+    """Write to a temporary file and rename it: a write that fails, on a full disk
+    for example, leaves the file that was there."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
+def write_json(path: Path, data: Any) -> None:
+    write_text(path, json.dumps(data, indent=2, default=str))
 
 
 def _conclusion(finding: dict[str, Any] | None) -> str:
