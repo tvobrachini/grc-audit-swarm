@@ -14,7 +14,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **Review findings**
 - The audit trail pane says "Different model family" where it said "Cross-Family PoLL": no jury runs.
-- Half of a surrogate pair in a new audit's text is replaced with U+FFFD. One already stored no longer makes the audit list or that audit fail with a 500.
+- Half of a surrogate pair in a new audit's text, or in its uploaded scope document, is replaced with U+FFFD. One already stored in an audit's name, theme, context, frameworks or preparer no longer makes the audit list or that audit fail with a 500. One inside a stored plan, working papers or report still does.
 - A scope limitation form left open closes when the audit leaves Gate 3.
 - `ENFORCE_DISJOINT_QA_FAMILY=1` stops the phase when `QA_LLM_MODEL` is not set, instead of letting QA run on the drafting model.
 - Models served by Ollama are recorded under their own family; `ollama/qwen3` was recorded as `meta`. Two models of unknown family count as the same only if they are the same model.
