@@ -35,6 +35,7 @@ from openpyxl.styles import Font
 
 from swarm import review_policy
 from swarm.review_decisions import (
+    DecisionContext,
     DecisionRef,
     EffectiveView,
     FindingView,
@@ -491,7 +492,9 @@ def _deficiency_section(
         "| Classification | Compensating controls | Rationale |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
-    by_id = {e.deficiency_id: e for e in report.deficiency_evaluations}
+    # The same evaluation of a duplicated ID as the view was built from.
+    evaluations = DecisionContext(None, None, report).deficiencies()
+    by_id = {e.deficiency_id: e for e in evaluations}
     for d in view.deficiencies:
         e = by_id[d.deficiency_id]
         ref = d.classification_decision

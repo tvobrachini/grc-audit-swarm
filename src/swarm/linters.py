@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -153,7 +154,7 @@ class LintReport:
 
     @property
     def passed(self) -> bool:
-        return not any(v.severity == "error" for v in self.violations)
+        return self.ran and not self.errors
 
     @property
     def errors(self) -> list[LintViolation]:
@@ -186,29 +187,61 @@ def _duplicates(ids: Iterable[str]) -> list[str]:
     return [i for i, n in Counter(ids).items() if n > 1]
 
 
+def _lookalikes(ids: Iterable[str]) -> list[str]:
+    """IDs a reader would take for one another: they differ only in case,
+    surrounding whitespace or Unicode form."""
+    ids = list(ids)
+    keys = [unicodedata.normalize("NFKC", i).strip().casefold() for i in ids]
+    repeated = set(_duplicates(keys))
+    return list(dict.fromkeys(i for i, k in zip(ids, keys) if k in repeated))
+
+
 def _racm_control_ids(racm: RiskControlMatrixSchema) -> list[str]:
     return [c.control_id for r in racm.risks for c in r.controls]
 
 
-def racm_completeness(racm: RiskControlMatrixSchema) -> list[LintViolation]:
-    """The RACM has controls, each under its own ID (D1, D6)."""
+def racm_completeness(
+    racm: RiskControlMatrixSchema, *, approved: bool = False
+) -> list[LintViolation]:
+    """The RACM has controls, each under its own usable ID (D1, D6).
+
+    The form of an ID can only be corrected before Gate 1, so an ``approved``
+    RACM is checked for exact duplicates only.
+    """
     ids = _racm_control_ids(racm)
     if not ids:
         return [LintViolation("D6", "RACM", "RACM must contain at least one control.")]
-    return [
+    violations = [
         LintViolation(
             "D1",
             cid,
-            f"Duplicate control_id '{cid}' in RACM; every control ID must be unique.",
+            f"Duplicate control_id '{cid}' in RACM; every control ID must be unique, "
+            "also when case and surrounding spaces are ignored.",
         )
-        for cid in _duplicates(ids)
+        for cid in (_duplicates(ids) if approved else _lookalikes(ids))
     ]
+    if approved:
+        return violations
+    for cid in dict.fromkeys(ids):
+        if not cid.strip():
+            message = "RACM has a control with a blank control_id."
+        elif cid != cid.strip():
+            message = f"control_id '{cid}' has leading or trailing whitespace."
+        elif "," in cid:
+            message = f"control_id '{cid}' contains a comma; use one ID per control."
+        else:
+            continue
+        violations.append(LintViolation("D1", cid, message))
+    return violations
 
 
 def papers_completeness(
     papers: WorkingPaperSchema, racm: RiskControlMatrixSchema
 ) -> list[LintViolation]:
     """Exactly one finding per RACM control and none for any other (D1).
+
+    IDs must match the RACM exactly, so a finding under a variant of a control
+    ID is one for a control outside the RACM.
 
     Only a missing finding is ``overridable``: a reviewer can report the
     control as a scope limitation, while no decision can settle which of two
@@ -252,7 +285,7 @@ def deficiency_completeness(
     evaluations: Sequence[DeficiencyEvaluationSchema], papers: WorkingPaperSchema
 ) -> list[LintViolation]:
     """Every Exception is covered by a deficiency, every deficiency has its own
-    ID and refers to findings that exist (D4)."""
+    usable ID and refers to findings that exist (D4)."""
     finding_ids = {f.control_id for f in papers.findings}
     covered = {rf for ev in evaluations for rf in ev.related_findings}
     exceptions = dict.fromkeys(
@@ -265,9 +298,21 @@ def deficiency_completeness(
             LintViolation(
                 "D4",
                 did,
-                f"Duplicate deficiency_id '{did}'; every deficiency ID must be unique.",
+                f"Duplicate deficiency_id '{did}'; every deficiency ID must be "
+                "unique, also when case and surrounding spaces are ignored.",
             )
-            for did in _duplicates(ev.deficiency_id for ev in evaluations)
+            for did in _lookalikes(ev.deficiency_id for ev in evaluations)
+        ]
+        + [
+            LintViolation(
+                "D4",
+                did,
+                f"deficiency_id '{did}' has leading or trailing whitespace."
+                if did.strip()
+                else "A deficiency evaluation has a blank deficiency_id.",
+            )
+            for did in dict.fromkeys(ev.deficiency_id for ev in evaluations)
+            if not did or did != did.strip()
         ]
         + [
             LintViolation(

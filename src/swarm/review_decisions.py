@@ -27,7 +27,7 @@ Policy (who may decide what, when, and what each gate needs) lives in
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Literal, cast
@@ -306,12 +306,20 @@ def _iso_date(value: str | None, what: str) -> str | None:
 def _effective_conclusions(
     finding: AuditFindingSchema, review: ReviewDecision | None
 ) -> tuple[str, str, str]:
-    """(ToD, ToE, result) after an active challenge's conclusion changes."""
+    """(ToD, ToE, result) after an active challenge's conclusion changes.
+
+    Where an older audit holds two findings for the control, the challenge may
+    be about the other one, so a change ``finding`` does not allow is ignored.
+    """
     tod = str(finding.tod_conclusion)
     toe = str(finding.toe_conclusion)
     if review is not None and review.decision_type == DecisionType.CHALLENGE:
-        tod = review.values.get("tod_conclusion", tod)
-        toe = review.values.get("toe_conclusion", toe)
+        new_tod = review.values.get("tod_conclusion", tod)
+        new_toe = review.values.get("toe_conclusion", toe)
+        if policy.conclusion_change_allowed(tod, new_tod):
+            tod = new_tod
+        if policy.conclusion_change_allowed(toe, new_toe):
+            toe = new_toe
     result = _derive_result(
         DesignConclusion(tod), OperatingConclusion(toe), finding.exceptions_noted
     )
@@ -496,15 +504,21 @@ def build_decision(
         raise DecisionValidationError(
             f"a '{dtype.value}' decision is about a {stype.value}, not '{subject_type}'"
         )
-    subject_id = _text(subject_id)
-    if stype == DecisionSubjectType.ENGAGEMENT:
-        subject_id = subject_id or ENGAGEMENT_SUBJECT_ID
-        if subject_id != ENGAGEMENT_SUBJECT_ID:
-            raise DecisionValidationError(
-                f"an engagement decision's subject_id is '{ENGAGEMENT_SUBJECT_ID}'"
-            )
-    if not subject_id:
-        raise DecisionValidationError("subject_id is required")
+    # An older audit can hold a blank or padded ID: an exact match comes first.
+    lookup: Callable[[str], object | None] | None = {
+        DecisionSubjectType.FINDING: ctx.finding,
+        DecisionSubjectType.DEFICIENCY: ctx.deficiency,
+    }.get(stype)
+    if lookup is None or lookup(subject_id) is None:
+        subject_id = _text(subject_id)
+        if stype == DecisionSubjectType.ENGAGEMENT:
+            subject_id = subject_id or ENGAGEMENT_SUBJECT_ID
+            if subject_id != ENGAGEMENT_SUBJECT_ID:
+                raise DecisionValidationError(
+                    f"an engagement decision's subject_id is '{ENGAGEMENT_SUBJECT_ID}'"
+                )
+        if not subject_id:
+            raise DecisionValidationError("subject_id is required")
 
     artifact_name = ARTIFACT_FOR_SUBJECT[stype]
     artifact = ctx.artifact(artifact_name)

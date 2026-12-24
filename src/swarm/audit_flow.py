@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 from collections.abc import Callable
@@ -174,6 +175,22 @@ def _require_text(value: str, what: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{what} is required")
     return value.strip()
+
+
+def _split_ids(raw: str) -> set[str]:
+    """Control IDs from a trail value: comma-joined, or JSON (`_join_ids`)."""
+    try:
+        ids = json.loads(raw)
+    except ValueError:
+        ids = None
+    return set(ids) if isinstance(ids, list) else {c for c in raw.split(",") if c}
+
+
+def _join_ids(ids: list[str]) -> str:
+    """Control IDs as one trail value: comma-joined, or a JSON list when an ID
+    (in a RACM approved before Gate 1 checked them) would not survive that."""
+    joined = ",".join(ids)
+    return joined if _split_ids(joined) == set(ids) else json.dumps(ids)
 
 
 def _identity_source(value: str) -> str:
@@ -518,8 +535,7 @@ class AuditFlow:
                 and e.get("gate") == f"QA Override ({_PHASE_LABELS[2]})"
                 and e.get("artifact_digest") == digest
             ):
-                raw = e.get(field, "")
-                return {c for c in raw.split(",") if c}
+                return _split_ids(e.get(field, ""))
         return set()
 
     def _check_evidence_for_gate_2(self) -> None:
@@ -535,17 +551,18 @@ class AuditFlow:
             )
 
     def _completeness_violations(
-        self, phase: int, artifact: Any
+        self, phase: int, artifact: Any, *, approved: bool = False
     ) -> list[LintViolation]:
         """What is missing or contradictory in a phase's artifact.
 
         Exact ID checks (:mod:`swarm.linters`) that hold whatever
         ``AUDIT_STRICT_LINTER`` says. Exceptions are judged on the effective
-        working papers. Fails closed: an error while checking is a violation.
+        working papers. ``approved``: the artifact already passed its gate.
+        Fails closed: an error while checking is a violation.
         """
         try:
             if phase == 1:
-                return linters.racm_completeness(artifact)
+                return linters.racm_completeness(artifact, approved=approved)
             if phase == 2:
                 if self.state.racm_plan is None:
                     raise ValueError("there is no approved RACM")
@@ -578,7 +595,9 @@ class AuditFlow:
         earlier: list[str] = []
         for phase in range(1, gate + 1):
             for v in self._completeness_violations(
-                phase, getattr(self.state, _ARTIFACT_FIELDS[phase])
+                phase,
+                getattr(self.state, _ARTIFACT_FIELDS[phase]),
+                approved=phase < gate,
             ):
                 if v.overridable and (gate == 3 or v.subject_id in accepted):
                     continue
@@ -862,9 +881,9 @@ class AuditFlow:
         }
         unverified = self.unverified_evidence() if phase == 2 else []
         if unverified:
-            extra["unverified_controls"] = ",".join(unverified)
+            extra["unverified_controls"] = _join_ids(unverified)
         if missing:
-            extra["missing_findings"] = ",".join(missing)
+            extra["missing_findings"] = _join_ids(missing)
         extra.update(self._run_provenance_extra(phase))
         self.machine.override_qa(phase)
         self._commit_status()

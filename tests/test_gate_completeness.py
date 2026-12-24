@@ -23,22 +23,30 @@ from flow_builders import (  # type: ignore[import-not-found]
     run_phase,
 )
 
-from api.exports import ExportContext, oscal_json, working_papers_xlsx
+from api.exports import (
+    ExportContext,
+    oscal_json,
+    report_markdown,
+    working_papers_xlsx,
+)
 from swarm.audit_flow import (
     AuditFlow,
     MissingReviewDecisionsError,
     ReviewBlockedError,
 )
 from swarm.evidence import EvidenceAssuranceProtocol
+from swarm.linters import LintReport
 from swarm.schema import (
     AuditFindingSchema,
     DeficiencyClassification,
     DeficiencyEvaluationSchema,
     FinalReportSchema,
+    ReviewDecision,
     RiskControlMatrixSchema,
     WorkingPaperSchema,
 )
 from swarm.state.machine import AuditStateMachine, AuditStatus
+from swarm.trail import artifact_digest
 
 PREPARER = "Pat Preparer"
 IN_CHARGE = "Ivan In-Charge"
@@ -161,13 +169,25 @@ def _contradiction(name: str):
     two = ("CTRL-01", "CTRL-02")
     return {
         "racm_duplicate": (1, ("CTRL-01", "CTRL-01"), None, None, "CTRL-01"),
+        "racm_near_duplicate": (1, ("AC-2", "ac-2"), None, None, "ac-2"),
+        "racm_unicode_duplicate": (1, ("AC-2", "\uff21C-2"), None, None, "AC-2"),
         "racm_without_controls": (1, (), None, None, "at least one control"),
+        "racm_blank_id": (1, ("CTRL-01", " "), None, None, "blank control_id"),
+        "racm_comma_id": (1, ("AC-2, AC-3",), None, None, "AC-2, AC-3"),
+        "racm_padded_id": (1, ("CTRL-01", "B "), None, None, "'B '"),
         "paper_outside_racm": (
             2,
             two,
             _papers(ok1, ok2, _finding("CTRL-99", "Not tested")),
             None,
             "CTRL-99",
+        ),
+        "paper_near_duplicate": (
+            2,
+            two,
+            _papers(ok1, ok2, _finding("ctrl-01", "Exception")),
+            None,
+            "ctrl-01",
         ),
         "paper_duplicate": (2, two, _papers(ok1, bad1, ok2), None, "CTRL-01"),
         "exception_uncovered": (3, two, _papers(bad1, ok2), _report(), "CTRL-01"),
@@ -187,6 +207,27 @@ def _contradiction(name: str):
             _report("CTRL-01", "CTRL-02", ids=("DEF-01", "DEF-01")),
             "DEF-01",
         ),
+        "deficiency_near_duplicate": (
+            3,
+            two,
+            _papers(bad1, _finding("CTRL-02", "Exception")),
+            _report("CTRL-01", "CTRL-02", ids=("DEF-01", "def-01")),
+            "def-01",
+        ),
+        "deficiency_blank_id": (
+            3,
+            two,
+            _papers(bad1, ok2),
+            _report("CTRL-01", ids=("",)),
+            "blank deficiency_id",
+        ),
+        "deficiency_padded_id": (
+            3,
+            two,
+            _papers(bad1, ok2),
+            _report("CTRL-01", ids=(" DEF-01",)),
+            "' DEF-01'",
+        ),
         "deficiency_for_unknown_finding": (
             3,
             two,
@@ -199,12 +240,21 @@ def _contradiction(name: str):
 
 CONTRADICTIONS = [
     "racm_duplicate",
+    "racm_near_duplicate",
+    "racm_unicode_duplicate",
     "racm_without_controls",
+    "racm_blank_id",
+    "racm_comma_id",
+    "racm_padded_id",
     "paper_outside_racm",
+    "paper_near_duplicate",
     "paper_duplicate",
     "exception_uncovered",
     "exception_not_flagged_as_preliminary",
     "deficiency_duplicate",
+    "deficiency_near_duplicate",
+    "deficiency_blank_id",
+    "deficiency_padded_id",
     "deficiency_for_unknown_finding",
 ]
 
@@ -355,6 +405,66 @@ class TestControlWithoutWorkingPaper:
         assert flow.state.status == "COMPLETED"
 
 
+class TestRacmApprovedBeforeTheIdRules:
+    """Gate 1 is the only place a control ID can be corrected, so an audit
+    already past it must be able to finish with the IDs it has."""
+
+    @pytest.mark.parametrize("cid", ["AC-2, AC-3", "B ", " ", "", "ctrl-01"])
+    def test_control_without_a_paper_can_reach_completed(self, cid):
+        flow = _running(2, _racm("CTRL-01", cid), required=True)
+        _reject(flow, 2, _papers(_finding("CTRL-01", "No exception")))
+        flow.override_qa_rejection(2, IN_CHARGE, "No evidence for it")
+        for subject in ("CTRL-01", cid):
+            flow.record_decision(
+                decision_type="sign_off", subject_id=subject, decided_by=IN_CHARGE
+            )
+        flow.begin_phase_3(IN_CHARGE)
+        run_phase(flow, 3, [crew_result(3, APPROVED, _report())])
+        flow.record_decision(
+            decision_type="scope_limitation",
+            subject_id=cid,
+            decided_by=MANAGER,
+            rationale="Not tested.",
+        )
+        flow.record_decision(
+            decision_type="engagement_conclusion",
+            subject_id="engagement",
+            decided_by=MANAGER,
+            values={"conclusion": "Needs improvement"},
+            rationale="One control was not tested.",
+        )
+        flow.finalize_audit(MANAGER)
+        assert flow.state.status == "COMPLETED"
+
+    def test_unverified_quote_of_a_control_with_a_comma(self):
+        cid = "AC-2, AC-3"
+        finding = _finding(cid, "No exception")
+        finding.exact_quote_from_evidence = "not in the evidence"
+        flow = _running(2, _racm(cid))
+        _reject(flow, 2, _papers(finding))
+        flow.override_qa_rejection(2, IN_CHARGE, "Checked by hand")
+        flow.begin_phase_3(IN_CHARGE)
+        assert flow.state.status == "RUNNING_PHASE_3"
+
+    def test_a_comma_joined_trail_value_is_still_read(self):
+        flow = _running(2, _racm("CTRL-01", "CTRL-02", "CTRL-03"))
+        _reject(flow, 2, _papers(_finding("CTRL-01", "No exception")))
+        flow.override_qa_rejection(2, IN_CHARGE, "No evidence for them")
+        entry = flow.state.approval_trail[-1]
+        assert entry["missing_findings"] == "CTRL-02,CTRL-03"
+        flow.begin_phase_3(IN_CHARGE)
+        assert flow.state.status == "RUNNING_PHASE_3"
+
+    def test_a_padded_subject_still_finds_a_clean_id(self):
+        flow = _saved_at_gate(
+            2, _racm("CTRL-01"), _papers(_finding("CTRL-01", "No exception"))
+        )
+        flow.record_decision(
+            decision_type="sign_off", subject_id=" CTRL-01 ", decided_by=IN_CHARGE
+        )
+        assert flow.state.review_decisions[-1].subject_id == "CTRL-01"
+
+
 class TestDuplicatesNeverResolveToTheBetterResult:
     @pytest.mark.parametrize(
         "results,record",
@@ -393,6 +503,59 @@ class TestDuplicatesNeverResolveToTheBetterResult:
         view = flow.effective_view()
         assert [d.effective.classification for d in view.deficiencies] == ["High"]
 
+    def test_challenge_of_the_better_copy_does_not_change_the_adverse_one(self):
+        """An older version could record it against either copy."""
+        papers = _papers(
+            _finding("CTRL-01", "No exception"), _finding("CTRL-01", "Exception")
+        )
+        flow = _saved_at_gate(2, _racm("CTRL-01"), papers)
+        flow.state.review_decisions.append(
+            ReviewDecision(
+                decision_id="d-1",
+                phase=2,
+                artifact="working_papers",
+                draft_digest=artifact_digest(papers),
+                subject_type="finding",
+                subject_id="CTRL-01",
+                decision_type="challenge",
+                values={"tod_conclusion": "Not tested"},
+                rationale="Evidence too weak.",
+                decided_by=IN_CHARGE,
+                identity_source="declared",
+                decided_at="2026-11-01T00:00:00+00:00",
+            )
+        )
+        [finding] = flow.effective_view().findings
+        assert finding.review_status == "challenged"
+        assert finding.effective.tod_conclusion == "Ineffective"
+        assert finding.effective.result == "Exception"
+
+    @pytest.mark.parametrize("order", [("Low", "High"), ("High", "Low")])
+    def test_report_export_shows_the_deficiency_that_was_decided_on(self, order):
+        report = _report("CTRL-01", "CTRL-01", ids=("DEF-01", "DEF-01"))
+        for evaluation, rating in zip(report.deficiency_evaluations, order):
+            evaluation.classification = DeficiencyClassification(rating)
+            evaluation.title = f"Rated {rating}"
+        papers = _papers(_finding("CTRL-01", "Exception"))
+        flow = _saved_at_gate(3, _racm("CTRL-01"), papers, report)
+        flow.record_decision(
+            decision_type="classify",
+            subject_id="DEF-01",
+            decided_by=MANAGER,
+            values={
+                "likelihood": "High",
+                "magnitude": "High",
+                "classification": "High",
+            },
+        )
+        text = report_markdown(
+            report,
+            flow.state.approval_trail,
+            ExportContext(session_id="s-1", session_name="S3", status="x"),
+            view=flow.effective_view(),
+        )
+        assert "| DEF-01 | Rated High |" in text
+
     def test_key_flag_of_a_duplicated_control_is_kept(self):
         racm = _racm("CTRL-01", "CTRL-01")
         racm.risks[0].controls[0].key_control = False
@@ -401,6 +564,9 @@ class TestDuplicatesNeverResolveToTheBetterResult:
 
 
 class TestLinterCrash:
+    def test_a_linter_that_did_not_run_has_not_passed(self):
+        assert LintReport(ran=False).passed is False
+
     def test_crash_is_recorded_as_not_run(self):
         flow = _running(2, _racm("CTRL-01"))
         papers = _papers(_finding("CTRL-01", "No exception"))
