@@ -22,6 +22,9 @@ from enum import StrEnum
 
 from swarm.schema import QA_PushbackSchema
 
+# Gemini models are retired regularly; override with GEMINI_MODEL.
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+
 
 class ModelFamily(StrEnum):
     """Canonical LLM weight-family taxonomy."""

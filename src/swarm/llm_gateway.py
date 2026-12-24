@@ -258,20 +258,18 @@ def _extract_json_text(content: Any) -> str:
 
 
 class LLMResponseError(RuntimeError):
-    """The provider answered HTTP 200 without a usable reply (error body, cut-off reply or refusal)."""
+    """No usable reply: an error body, cut-off reply or refusal with HTTP 200, or a read timeout."""
 
 
 _MAX_PROVIDER_MESSAGE_LEN = 500
 
 # Counts thinking as well as the reply. The request is not streamed, so a full reply also
-# has to fit in the QA timeout (600 s in llm_factory, about 33 tokens per second).
+# has to fit in the read timeout (600 s in llm_factory, about 33 tokens per second).
 _ANTHROPIC_MAX_TOKENS = 20_000
 
 
-def _raise_if_error(model_id: str, error: Any, api_key: str | None) -> None:
-    """Raise the provider's message from an ``error`` value, without the API key or any URL."""
-    if not error:
-        return
+def _error_text(error: Any, api_key: str | None) -> str:
+    """The provider's message from an ``error`` value, without the API key or any URL."""
     text = str(error.get("message") or error) if isinstance(error, dict) else str(error)
     # Redact before truncating, so a cut can never leave part of a key or URL.
     if api_key:
@@ -279,7 +277,29 @@ def _raise_if_error(model_id: str, error: Any, api_key: str | None) -> None:
     text = re.sub(r"\b\w+://\S+", "[url]", text)
     if len(text) > _MAX_PROVIDER_MESSAGE_LEN:
         text = text[: _MAX_PROVIDER_MESSAGE_LEN - 3] + "..."
-    raise LLMResponseError(f"Provider returned an error for {model_id}: {text}")
+    return text
+
+
+def _raise_if_error(model_id: str, error: Any, api_key: str | None) -> None:
+    if not error:
+        return
+    raise LLMResponseError(
+        f"Provider returned an error for {model_id}: {_error_text(error, api_key)}"
+    )
+
+
+def _http_error_text(response: httpx.Response, api_key: str | None) -> str:
+    """The provider's reason for an HTTP error, from a JSON or any other body."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if isinstance(data, list) and data:  # Gemini may wrap the error in a list
+        data = data[0]
+    error = data.get("error") if isinstance(data, dict) else None
+    return _error_text(
+        error or response.text.strip() or response.reason_phrase, api_key
+    )
 
 
 def _raise_cut_off(model_id: str, max_tokens: int | None) -> NoReturn:
@@ -422,7 +442,12 @@ class ZeroFrameworkLLMGateway:
                 "messages": [{"role": "user", "content": user_prompt}],
             }
             resp = _post_with_retry(
-                url, headers=headers, payload=payload, timeout=timeout
+                url,
+                headers=headers,
+                payload=payload,
+                timeout=timeout,
+                model_id=spec.model_id,
+                api_key=resolved_key,
             )
             data = resp.json()
             _raise_if_error(spec.model_id, data.get("error"), resolved_key)
@@ -472,7 +497,14 @@ class ZeroFrameworkLLMGateway:
         if provider == "openrouter":
             # Prevent OpenRouter from reserving the full context window (HTTP 402 on low balances).
             payload["max_tokens"] = 8192
-        resp = _post_with_retry(url, headers=headers, payload=payload, timeout=timeout)
+        resp = _post_with_retry(
+            url,
+            headers=headers,
+            payload=payload,
+            timeout=timeout,
+            model_id=spec.model_id,
+            api_key=resolved_key,
+        )
         data = resp.json()
         _raise_if_error(spec.model_id, data.get("error"), resolved_key)
         choices = data.get("choices") or []
@@ -517,6 +549,8 @@ def _post_with_retry(
     headers: dict[str, str],
     payload: dict[str, Any],
     timeout: float,
+    model_id: str,
+    api_key: str | None,
     max_attempts: int = 3,
 ) -> httpx.Response:
     """POST JSON with bounded retries on transient HTTP statuses and failed connections.
@@ -533,7 +567,13 @@ def _post_with_retry(
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
             if status not in _RETRYABLE_STATUS_CODES or attempt == max_attempts:
-                raise
+                reason = _http_error_text(exc.response, api_key)
+                # "from None": the original message holds the URL.
+                raise httpx.HTTPStatusError(
+                    f"HTTP {status} from {model_id}: {reason}",
+                    request=exc.request,
+                    response=exc.response,
+                ) from None
             delay = _retry_delay_seconds(attempt, exc.response)
             logger.warning(
                 "HTTP %s from %s (attempt %d/%d); retrying in %.1fs",
@@ -544,6 +584,11 @@ def _post_with_retry(
                 delay,
             )
             time.sleep(delay)
+        except httpx.ReadTimeout as exc:
+            raise LLMResponseError(
+                f"{model_id} sent no data for {timeout:g} seconds. The call was not "
+                "retried, because the provider may already have billed it."
+            ) from exc
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             if attempt == max_attempts:
                 raise

@@ -21,9 +21,9 @@ Requests to OpenRouter are sent with `max_tokens` set to 8192. Without a cap, Op
 
 Claude models and OpenAI reasoning models (`gpt-5` and later, the o-series) are called without a `temperature`, also through OpenRouter, because they reject or advise against it. The call receipt and the generation record then hold no temperature.
 
-A model set with `QA_LLM_MODEL` has 600 seconds to answer, because replies are not streamed and a reasoning model thinks first. Other calls have 120 seconds.
+The Gemini model and a model set with `QA_LLM_MODEL` have 600 seconds to answer, because replies are not streamed and a reasoning model thinks first. Other calls have 120 seconds. When the time runs out, the phase stops with an error that names the model and the limit.
 
-A call is tried up to three times when the connection fails or the provider answers HTTP 408, 429, 500, 502, 503, 504 or 529. The waits are 1 and 2 seconds, or the number of seconds in the provider's `Retry-After` header, up to 30. Other HTTP errors are not retried. Neither are read timeouts and connections lost mid-response, because the provider may already have billed the call. These values are fixed in `src/swarm/llm_gateway.py`.
+A call is tried up to three times when the connection fails or the provider answers HTTP 408, 429, 500, 502, 503, 504 or 529. The waits are 1 and 2 seconds, or the number of seconds in the provider's `Retry-After` header, up to 30. Other HTTP errors are not retried. The error shown holds the provider's own message, without the API key or any URL. Neither are read timeouts and connections lost mid-response, because the provider may already have billed the call. The retry values are fixed in `src/swarm/llm_gateway.py`, the 600 seconds in `src/swarm/llm_factory.py`.
 
 ## QA reviewer model (optional)
 

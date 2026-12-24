@@ -385,6 +385,79 @@ class TestDirectHttpxGateway:
         assert sleeps == []
 
     @pytest.mark.parametrize(
+        "model_id", ["gemini/gemini-3.8-flash", "anthropic/claude-sonnet-5-6"]
+    )
+    def test_read_timeout_names_the_model_and_the_seconds(self, monkeypatch, model_id):
+        original = httpx.ReadTimeout("The read operation timed out")
+        post = MagicMock(side_effect=original)
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+
+        with pytest.raises(LLMResponseError) as exc_info:
+            _invoke(model_id)
+
+        assert f"{model_id} sent no data for 120 seconds" in str(exc_info.value)
+        assert exc_info.value.__cause__ is original
+        assert post.call_count == 1
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ({"json": {"error": {"message": "Bad field"}}}, "Bad field"),
+            ({"json": [{"error": {"message": "Bad field"}}]}, "Bad field"),
+            ({"json": {"error": "Bad field"}}, "Bad field"),
+            ({"json": {"detail": "Bad field"}}, '{"detail":"Bad field"}'),
+            ({"text": "<html>Bad gateway</html>"}, "<html>Bad gateway</html>"),
+            ({"content": b"\xff\xfe"}, "\ufffd\ufffd"),
+            ({"json": []}, "[]"),
+            ({}, "Bad Request"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "model_id", ["gemini/gemini-3.8-flash", "anthropic/claude-sonnet-5-6"]
+    )
+    def test_http_error_shows_the_provider_reason(
+        self, monkeypatch, model_id: str, body: dict[str, Any], expected: str
+    ):
+        request = httpx.Request("POST", "https://host.example/v1")
+        post = MagicMock(return_value=httpx.Response(400, request=request, **body))
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            _invoke(model_id)
+
+        assert str(exc_info.value) == f"HTTP 400 from {model_id}: {expected}"
+        assert exc_info.value.response.status_code == 400
+        assert post.call_count == 1
+
+    @pytest.mark.parametrize("as_json", [True, False])
+    def test_http_error_reason_is_redacted_and_truncated(
+        self, monkeypatch, as_json: bool
+    ):
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        url = "https://user:pw@host.example/x"  # pragma: allowlist secret
+        message = f"Bad test-key, see {url} " + "x" * 5000
+        body = (
+            {"json": {"error": {"message": message}}} if as_json else {"text": message}
+        )
+        request = httpx.Request("POST", "https://host.example/v1")
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=httpx.Response(401, request=request, **body)),
+        )
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            _invoke("openai/gpt-4o-mini")
+
+        text = str(exc_info.value)
+        assert text.startswith(
+            "HTTP 401 from openai/gpt-4o-mini: Bad [redacted], see [url] xxx"
+        )
+        assert text.endswith("...")
+        assert len(text) < 600
+        # The original error, whose message holds the URL, is not shown in logs.
+        assert exc_info.value.__suppress_context__ is True
+
+    @pytest.mark.parametrize(
         ("exc_cls", "expected_calls", "expected_sleeps"),
         [
             (httpx.ConnectError, 2, [1.0]),
@@ -430,7 +503,9 @@ class TestDirectHttpxGateway:
         )
 
         if expected_calls == 1:
-            with pytest.raises(exc_cls):
+            # A read timeout is reported as LLMResponseError; the rest pass through.
+            is_timeout = exc_cls is httpx.ReadTimeout
+            with pytest.raises(LLMResponseError if is_timeout else exc_cls):
                 gateway.invoke_structured(
                     phase=1,
                     role="qa",
@@ -926,6 +1001,23 @@ class TestCompatCredentialForwardingAndTokenUsage:
             "completion_tokens": 100,
             "total_tokens": 450,
         }
+
+
+class TestAgentWithoutAnLlm:
+    def test_falls_back_to_the_current_gemini_default(self, monkeypatch):
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+        post = MagicMock(
+            return_value=_mock_httpx_response(
+                {"choices": [{"message": {"content": '{"content": "Memo"}'}}]}
+            )
+        )
+        monkeypatch.setattr("swarm.llm_gateway.httpx.post", post)
+        agent = Agent(role="Auditor", goal="Test", backstory="None")
+        task = Task(description="Memo", expected_output="Text", agent=agent)
+
+        Crew(agents=[agent], tasks=[task]).kickoff()
+
+        assert post.call_args.kwargs["json"]["model"] == "gemini-3.8-flash"
 
 
 class TestGeminiDraftingWithClaudeReview:
