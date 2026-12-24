@@ -648,7 +648,6 @@ def _post_with_retry(
                 max_attempts,
                 delay,
             )
-            time.sleep(delay)
         except httpx.ReadTimeout as exc:
             raise LLMResponseError(
                 f"{model_id} sent no data for {timeout:g} seconds. The call was not "
@@ -666,7 +665,9 @@ def _post_with_retry(
                 max_attempts,
                 delay,
             )
-            time.sleep(delay)
+        # Not inside the except blocks: there, Ctrl-C would also print httpx's original
+        # error, whose message holds the full URL.
+        time.sleep(delay)
     raise RuntimeError("Unreachable retry loop exit")
 
 
