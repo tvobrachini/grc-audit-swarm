@@ -20,7 +20,12 @@ from pydantic import BaseModel
 
 from api.auth import ReviewerIdentity, reviewer_identity
 from api.routers.sessions import _require_session
-from swarm.evidence import EvidenceAssuranceProtocol, _redact_account_ids, app_version
+from swarm.evidence import (
+    WHOLE_LINES,
+    EvidenceAssuranceProtocol,
+    _redact_account_ids,
+    app_version,
+)
 from swarm.tools.findings_checks import (
     MAX_PROWLER_FILE_BYTES,
     FindingsImportError,
@@ -54,7 +59,7 @@ def import_prowler_findings_file(
 
     Read-only and additive: this stores one evidence-vault record and
     returns its vault ID and the exact summary text, for a reviewer or the
-    field auditor to cite. It does not modify the session's working papers
+    field auditor to cite, as whole lines. It does not modify the session's working papers
     on its own.
 
     Who uploaded it is required and recorded in the vault record's metadata:
@@ -101,6 +106,7 @@ def import_prowler_findings_file(
         "tool": "import_prowler_findings_file",
         "operation": "api_upload",
         "app_version": app_version(),
+        "quote_rule": WHOLE_LINES,
         "parameters": {
             "session_id": session_id,
             "source_filename": filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1][:200],

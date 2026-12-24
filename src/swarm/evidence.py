@@ -48,6 +48,11 @@ _UUID_RE = re.compile(
 # character, so padding cannot reach the minimum.
 _MIN_QUOTE_LENGTH = 15
 
+# ``metadata.quote_rule`` of a record that holds third-party text (scanner
+# findings): only whole lines can be quoted. Every line starts with something the
+# importer wrote, so text inside a field cannot be passed off as a result.
+WHOLE_LINES = "whole_lines"
+
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -220,6 +225,25 @@ def _quotable_parts(payload: str, record: dict[str, Any]) -> list[str]:
     return parts
 
 
+def _quote_matches(quote: str, text: str, record: dict[str, Any]) -> bool:
+    """Whether ``text`` contains the quote, under the record's quote rule."""
+    if quote not in text:
+        return False
+    rule = (record.get("metadata") or {}).get("quote_rule")
+    if rule is None:
+        return True
+    if rule != WHOLE_LINES:
+        return False
+    # Indentation around the quote may be left out.
+    lines = text.split("\n")
+    wanted = quote.strip()
+    size = wanted.count("\n") + 1
+    return any(
+        "\n".join(lines[i : i + size]).strip() == wanted
+        for i in range(len(lines) - size + 1)
+    )
+
+
 def _write_record_atomically(filepath: str, record: dict[str, Any]) -> None:
     """Write a vault record via a temp file in the same dir + os.replace, so a
     crash never leaves a truncated record behind."""
@@ -336,7 +360,8 @@ class EvidenceAssuranceProtocol:
         conclusion drawn from them is right.
 
         Lines marked as resting on a failed read are not evidence: a quote
-        that touches one is rejected (see :func:`_quotable_parts`).
+        that touches one is rejected (see :func:`_quotable_parts`). A record
+        of scanner findings only accepts whole lines (see ``WHOLE_LINES``).
 
         With ``session_id``, a record bound to a different session (see
         :func:`record_session_id`) is rejected. Unbound records (written
@@ -409,7 +434,7 @@ class EvidenceAssuranceProtocol:
                     return False
 
             return any(
-                exact_quote_claim in part
+                _quote_matches(exact_quote_claim, part, evidence_record)
                 for part in _quotable_parts(payload, evidence_record)
             )
         except (

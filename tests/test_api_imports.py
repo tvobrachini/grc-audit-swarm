@@ -61,6 +61,11 @@ class TestUnknownSession:
         assert resp.status_code == 404
 
 
+def _check_line(body: dict) -> str:
+    start = "- s3_bucket_level_public_access_block"
+    return next(ln for ln in body["summary"].split("\n") if ln.startswith(start))
+
+
 class TestSuccessfulImport:
     def test_registers_and_returns_summary(self, client):
         content = (FIXTURES / "prowler_ocsf_sample.json").read_bytes()
@@ -70,6 +75,9 @@ class TestSuccessfulImport:
         assert "vault_id" in body
         assert "s3_bucket_level_public_access_block" in body["summary"]
         assert EvidenceAssuranceProtocol.verify_exact_quote(
+            body["vault_id"], _check_line(body)
+        )
+        assert not EvidenceAssuranceProtocol.verify_exact_quote(
             body["vault_id"], "s3_bucket_level_public_access_block"
         )
 
@@ -89,10 +97,10 @@ class TestSuccessfulImport:
         assert record["metadata"]["parameters"]["session_id"] == "sess-1"
         assert record["metadata"]["parameters"]["source_filename"] == "prowler.json"
         assert EvidenceAssuranceProtocol.verify_exact_quote(
-            vault_id, "s3_bucket_level_public_access_block", session_id="sess-1"
+            vault_id, _check_line(resp.json()), session_id="sess-1"
         )
         assert not EvidenceAssuranceProtocol.verify_exact_quote(
-            vault_id, "s3_bucket_level_public_access_block", session_id="other-sess"
+            vault_id, _check_line(resp.json()), session_id="other-sess"
         )
 
 

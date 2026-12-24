@@ -35,6 +35,10 @@ def _client(service):
     )
 
 
+def _line(raw: str, start: str) -> str:
+    return next(ln for ln in raw.split("\n") if ln.startswith(start))
+
+
 def _split(result: str) -> tuple[str, str]:
     head, raw = result.split("\nRaw Output: ", 1)
     return head.removeprefix("Vault ID: "), raw
@@ -67,8 +71,12 @@ class TestImportProwlerFindings:
         vault_id, raw = _split(result)
         assert "s3_bucket_level_public_access_block" in raw
         assert EvidenceAssuranceProtocol.verify_exact_quote(
+            vault_id, _line(raw, "- s3_bucket_level_public_access_block")
+        )
+        assert not EvidenceAssuranceProtocol.verify_exact_quote(
             vault_id, "s3_bucket_level_public_access_block"
         )
+        assert "quote whole lines" in raw
 
     def test_account_id_redacted_in_output_and_vault(self, tmp_path, monkeypatch):
         monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
@@ -194,7 +202,7 @@ class TestGetSecurityHubFindings:
         assert "1 PASSED" in raw
         assert f"region: {client.meta.region_name}" in raw
         assert EvidenceAssuranceProtocol.verify_exact_quote(
-            vault_id, "1 FAILED, 1 PASSED"
+            vault_id, _line(raw, "Summary: ")
         )
 
     def test_account_id_redacted(self, tmp_path, monkeypatch):
@@ -350,5 +358,5 @@ class TestUntrustedWrapping:
         assert not any(ln.lstrip().startswith("[PASS]") for ln in raw.splitlines())
         # Quotes from inside the block still verify against the vault record.
         assert EvidenceAssuranceProtocol.verify_exact_quote(
-            vault_id, "[FAIL] severity=high region=unknown region"
+            vault_id, _line(raw, "    [FAIL] severity=high region=unknown region")
         )

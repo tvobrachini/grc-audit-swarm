@@ -74,8 +74,9 @@ or empty file is reported as an error, not silently truncated. The registered
 summary lists up to 300 individual findings verbatim (grouped and counted
 by check ID first); beyond that it says how many more exist rather than
 growing without bound — the overall per-status counts always cover every
-finding, listed or not. Checks with a FAIL come first, then by severity, so
-the caps only ever cut lower-priority lines. Up to 1,000 checks
+finding, listed or not. Checks with a FAIL come first, then by severity
+(OCSF `fatal` highest), and every FAIL in the file gets its detail line before
+any other finding does, so the caps only ever cut lower-priority lines. Up to 1,000 checks
 (`MAX_CHECKS`) get a one-line header with counts. If a file has more, a line
 above the list says how many checks were cut, how many of them have a FAIL,
 and their findings counted by severity and status. Compliance mappings are
@@ -83,7 +84,8 @@ listed up to about 2,000 characters per finding, then counted. JSON that
 Python refuses to parse (nested too deeply, or an integer of thousands of
 digits) is rejected like any other malformed file. Security Hub
 findings are ordered the same way (FAILED and higher severity first), with
-per-generator counts for any findings past the cap.
+per-generator counts for any findings past the cap, for up to 1,000 generators
+with the same kind of note for the rest.
 
 **Field hygiene.** File and API content is untrusted. Every field taken from
 it (titles, check and finding ids, status details, descriptions, resources,
@@ -93,15 +95,17 @@ one space — with other control characters dropped and titles/ids capped at
 240 characters. A crafted field therefore cannot add a separate, quotable
 line (for example a forged `[PASS]` finding) to the evidence text.
 
-Quotes are checked as substrings, so field text that looks like the
-summary's own structure is rewritten too: `[PASS]` becomes `(PASS)`, `"`
-becomes `'`, `severity=low` becomes `severity:low`, and `12 PASS` becomes
-`12-PASS`. Full-width and other compatibility characters are folded to their
-plain form first. A status the scanner does not define becomes `UNKNOWN`. A
-quote copied from the summary still verifies; one copied from the original
-scanner file may differ in these characters. A field can still contain a
-false sentence in plain words ("this bucket is compliant"), which only the
-reviewer can judge. The text
+A quote from one of these summaries must be one or more **whole lines**
+(leading spaces may be left out); a part of a line is refused. The importers
+record this rule in the vault record's metadata (`quote_rule`). Every line
+starts with something the importer wrote, such as the finding's real status, so
+text inside a field cannot be quoted as a result, whatever it says. Compliance
+mappings are on their own line, which keeps the finding line short enough to
+copy. Square brackets and double quotes inside a field become `(`, `)` and `'`,
+and invisible characters are dropped, so that a reader can tell field text from
+the summary's own; accented and non-Latin text is kept. A status the scanner
+does not define becomes `UNKNOWN`. A field can still contain a false sentence
+("this bucket is compliant"), which only the reviewer can judge. The text
 handed to agents is also wrapped in `UNTRUSTED SCANNER OUTPUT` markers that
 label it as data, not instructions; like the scope-document delimiters,
 this reduces prompt-injection risk but does not remove it.
