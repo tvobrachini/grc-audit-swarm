@@ -24,6 +24,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import evals
 from evals import metrics
@@ -35,9 +36,16 @@ from evals.answer_key import (
     select_scenarios,
 )
 from evals.files import write_run_files
-from evals.pipeline import RealCrews, ReplayCrews, run_scenario, score_record
+from evals.pipeline import RealCrews, ReplayCrews, run_scenario, score_record, sum_usage
 from evals.qa_seeding import SEEDS, real_reviewer, replay_reviewer, run_qa_seeding
-from evals.report import aggregate, headline, incomplete, notable, render_markdown
+from evals.report import (
+    aggregate,
+    headline,
+    incomplete,
+    model_lines,
+    notable,
+    render_markdown,
+)
 
 logger = logging.getLogger("evals")
 
@@ -74,14 +82,61 @@ def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-").lower() or "unknown"
 
 
-def describe_models() -> tuple[str, str, str]:
-    """(provider, model, qa model) from the app's LLM factory."""
-    from swarm.llm_factory import get_crew_llm, qa_llm_configured
+def _family(model: str) -> str:
+    """Family of the model itself. The provider prefix only says through which
+    API it is called: a local bridge can serve any model."""
+    from swarm.model_routing import detect_model_family
 
-    model = str(get_crew_llm().model)
-    provider, _, name = model.partition("/")
-    qa = os.environ.get("QA_LLM_MODEL", "").strip() if qa_llm_configured() else ""
-    return provider or "unknown", name or model, qa or f"same as crew ({model})"
+    return detect_model_family(model.partition("/")[2]).value
+
+
+def _custom_host(variable: str) -> str | None:
+    """Host of a base URL set in ``variable``; never its path, user or query."""
+    url = os.environ.get(variable, "").strip()
+    if not url:
+        return None
+    try:
+        return urlsplit(url).hostname or "(unreadable)"
+    except ValueError:
+        return "(unreadable)"
+
+
+def describe_models() -> dict[str, Any]:
+    """What the app's LLM factory would use now. Calls no model."""
+    from swarm.llm_factory import (
+        _PROVIDER_ENV_VARS,
+        describe_crew_llm,
+        describe_qa_llm,
+        qa_llm_configured,
+    )
+
+    crew = describe_crew_llm()
+    drafter = f"{crew['provider']}/{crew['model']}"
+    separate = qa_llm_configured()
+    reviewer = describe_qa_llm()["model"] if separate else drafter
+    families = _family(drafter), _family(reviewer)
+    base_url = {"ollama": "OLLAMA_BASE_URL", "nvidia_nim": "NVIDIA_BASE_URL"}
+    drafter_host = _custom_host(base_url.get(crew["provider"], ""))
+    # In the factory's order of preference: the first one set is the drafter.
+    configured = [v for v in _PROVIDER_ENV_VARS if os.environ.get(v)]
+    return {
+        "provider": crew["provider"],
+        "model": crew["model"],
+        "qa_model": reviewer if separate else f"same as crew ({drafter})",
+        "drafter_family": families[0],
+        "qa_family": families[1],
+        "same_family": (
+            None
+            if "other" in families and drafter != reviewer
+            else families[0] == families[1]
+        ),
+        "drafter_base_url_host": drafter_host,
+        "qa_base_url_host": (
+            _custom_host("QA_LLM_BASE_URL") if separate else drafter_host
+        ),
+        "drafter_chosen_by": configured[0],
+        "drafters_not_used": configured[1:],
+    }
 
 
 def check_real_run_allowed(env_file: str | None) -> str | None:
@@ -103,7 +158,13 @@ def check_real_run_allowed(env_file: str | None) -> str | None:
             "DEMO_MODE is on. Demo crews return fixed artifacts, so there is "
             "nothing to evaluate; unset DEMO_MODE."
         )
-    from swarm.llm_factory import LLMConfigurationError, get_crew_llm
+    if os.environ.get("PROWLER_FINDINGS_PATH", "").strip():
+        return (
+            "PROWLER_FINDINGS_PATH is set. The evaluation runs on simulated "
+            "accounts, but the Fieldwork crew would read that file and send its "
+            "findings to the model; unset PROWLER_FINDINGS_PATH."
+        )
+    from swarm.llm_factory import LLMConfigurationError, get_crew_llm, get_qa_llm
 
     try:
         get_crew_llm()
@@ -114,6 +175,10 @@ def check_real_run_allowed(env_file: str | None) -> str | None:
             "The configured LLM provider failed to initialise: "
             f"{type(exc).__name__}: {exc}"
         )
+    try:
+        get_qa_llm()
+    except Exception as exc:
+        return f"The QA reviewer model cannot be used: {exc}"
     return None
 
 
@@ -177,7 +242,6 @@ def evaluate(
     on_qa_reject: str = "override",
     qa_seeding: bool = True,
     prices: tuple[float | None, float | None] = (None, None),
-    models: tuple[str, str, str] | None = None,
 ) -> dict[str, Any]:
     """Run, score and write the report. Returns the results dict.
 
@@ -192,16 +256,18 @@ def evaluate(
         missing = [s.id for s in scenarios if s.id not in replay_runs]
         if missing:
             raise KeyError(f"replay fixture has no runs for: {', '.join(missing)}")
-        provider, model, qa_model = (
-            "replay",
-            _slug(replay.name),
-            "replay (canned decisions)",
-        )
+        models: dict[str, Any] = {
+            "provider": "replay",
+            "model": _slug(replay.name),
+            "qa_model": "replay (canned decisions)",
+        }
     else:
-        provider, model, qa_model = models or describe_models()
+        models = describe_models()
 
     out.mkdir(parents=True, exist_ok=True)
-    md_path, json_path, raw_dir = _output_paths(out, provider, model, started)
+    md_path, json_path, raw_dir = _output_paths(
+        out, models["provider"], models["model"], started
+    )
     raw_dir.mkdir(parents=True, exist_ok=True)
 
     meta = {
@@ -209,9 +275,7 @@ def evaluate(
         "git_commit": git_commit(),
         "mode": "replay" if replay is not None else "real",
         "replay_fixture": str(replay) if replay is not None else None,
-        "provider": provider,
-        "model": model,
-        "qa_model": qa_model,
+        **models,
         "runs": runs if replay is None else "per fixture",
         "scenario_count": len(scenarios),
         "scenarios": [s.id for s in scenarios],
@@ -317,7 +381,7 @@ def evaluate(
         qa_result = run_qa_seeding(reviewer, qa_runs, raw_dir)
         _write_json(raw_dir / "qa_seeding.json", qa_result)
         all_kickoffs.extend(
-            {"phase": "qa_seed", "token_usage": d.get("token_usage")}
+            {"phase": "qa_seed", "calls": d.get("calls"), "error": d.get("error")}
             for d in qa_result["decisions"]
         )
     return save(qa_result, [])
@@ -328,19 +392,15 @@ def _usage(
     prices: tuple[float | None, float | None],
     mode: str,
 ) -> dict[str, Any]:
-    total: dict[str, int] = {}
-    for k in kickoffs:
-        for name, value in (k.get("token_usage") or {}).items():
-            if isinstance(value, int):
-                total[name] = total.get(name, 0) + value
+    usage = sum_usage(kickoffs)
     cost = None
     price_in, price_out = prices
-    if total and price_in is not None and price_out is not None:
+    if usage["by_model"] and price_in is not None and price_out is not None:
         cost = (
-            total.get("prompt_tokens", 0) * price_in
-            + total.get("completion_tokens", 0) * price_out
+            usage["total"]["prompt_tokens"] * price_in
+            + usage["total"]["completion_tokens"] * price_out
         ) / 1_000_000
-    return {"mode": mode, "total": total or None, "estimated_cost_usd": cost}
+    return {"mode": mode, **usage, "estimated_cost_usd": cost}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -427,6 +487,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(key.review_status())
     if replay is None:
+        print("\n".join(model_lines(describe_models())))
         seeds = 0 if args.skip_qa_seeding else len(SEEDS) * args.runs
         print(
             f"COST WARNING: real model calls. {len(scenarios)} scenario(s) x "

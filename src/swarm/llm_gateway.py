@@ -211,6 +211,8 @@ _PROVIDER_CONFIG: dict[str, tuple[str, tuple[str, ...]]] = {
     "groq": ("https://api.groq.com/openai/v1/chat/completions", ("GROQ_API_KEY",)),
 }
 
+KNOWN_PROVIDERS = tuple(_PROVIDER_CONFIG)
+
 
 def _resolve_provider_and_model(model_id: str) -> tuple[str, str]:
     """Split a prefixed model string into ``(provider, stripped_model_name)``."""
@@ -580,6 +582,8 @@ class ZeroFrameworkLLMGateway:
         usage = data.get("usage") or {}
         in_tok = int(usage.get("prompt_tokens") or 0)
         out_tok = int(usage.get("completion_tokens") or 0)
+        if in_tok:  # some providers count thinking in the total only
+            out_tok = max(out_tok, int(usage.get("total_tokens") or 0) - in_tok)
         return raw_json_str, in_tok, out_tok, str(data.get("model") or "")
 
 

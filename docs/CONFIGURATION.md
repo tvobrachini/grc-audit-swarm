@@ -29,7 +29,7 @@ A call is tried up to three times when the connection fails or the provider answ
 
 | Variable | Purpose |
 |---|---|
-| `QA_LLM_MODEL` | Optional `provider/model` string (for example `openai/gpt-4o-mini`) for the QA reviewer agents. Unset: QA uses the same provider as the other agents. |
+| `QA_LLM_MODEL` | Optional `provider/model` string (for example `openai/gpt-4o-mini`) for the QA reviewer agents. The provider is one of `openai`, `anthropic`, `gemini`, `nvidia_nim`, `openrouter`, `ollama` or `groq`; a value without one stops the phase with an error, because its key would otherwise be sent to OpenAI. For another OpenAI-compatible endpoint, use `openai/<model>` with `QA_LLM_BASE_URL`. Unset: QA uses the same provider as the other agents. |
 | `QA_LLM_API_KEY`, `QA_LLM_BASE_URL` | Optional key and endpoint passed only to the QA model's client. |
 | `ENFORCE_DISJOINT_QA_FAMILY` | `1` (or `true`, `yes`) refuses to configure a QA model from the same model family as the primary drafting model (`src/swarm/llm_factory.py`). |
 | `AUDIT_ENFORCE_CROSS_FAMILY` | `1` makes generation provenance raise an error when the drafting model and the QA model are in the same family (`src/swarm/provenance.py`). Unset: the same-family case is recorded in the provenance record but not blocked. |

@@ -139,10 +139,6 @@ class RecordingCrew:
             t.name: _dump(getattr(t, "pydantic", None)) or getattr(t, "raw", None)
             for t in result.tasks_output
         }
-        usage = getattr(result, "token_usage", None)
-        if usage is not None:
-            dump = getattr(usage, "model_dump", None)
-            entry["token_usage"] = dump() if callable(dump) else dict(vars(usage))
         try:
             qa = CrewResultAdapter(result).get(QA_TASK[self._phase]).pydantic
             entry["qa_approved"] = getattr(qa, "approved", None)
@@ -310,7 +306,6 @@ class ReplayCrew:
                 *self._outputs(inputs),
                 SimpleNamespace(name=QA_TASK[self.phase], pydantic=qa),
             ],
-            token_usage=None,
         )
 
 
@@ -651,7 +646,6 @@ def score_record(
         counts["rejections"] += 1
         counts["rejections_overridden"] += int(r["overridden"])
         counts["qa_model_overridden"] += int(r["overridden"] and "QA model" in r["by"])
-    usage = _sum_usage(record.get("kickoffs") or [])
     return {
         "mapping": mappings,
         "finding_scores": scores,
@@ -661,17 +655,40 @@ def score_record(
         "area_outcomes": {a: metrics.area_outcome(scores, a) for a in scenario.areas},
         "qa_in_pipeline": _qa_in_pipeline(record.get("kickoffs") or []),
         "rejections": rejections,
-        "token_usage": usage,
+        "token_usage": sum_usage(record.get("kickoffs") or [])["total"],
     }
 
 
-def _sum_usage(kickoffs: list[dict[str, Any]]) -> dict[str, int] | None:
-    total: dict[str, int] = {}
-    for k in kickoffs:
-        for name, value in (k.get("token_usage") or {}).items():
-            if isinstance(value, int):
-                total[name] = total.get(name, 0) + value
-    return total or None
+def sum_usage(kickoffs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Tokens of every call that got a usable reply, in all and per model.
+
+    Covers the calls a crashed phase made before it crashed. The call that
+    crashed left no receipt, so ``crashed`` counts those separately.
+    """
+    by_model: dict[str, dict[str, Any]] = {}
+    for call in (c for k in kickoffs for c in k.get("calls") or []):
+        m = by_model.setdefault(
+            call["model_id"],
+            {
+                "served_as": [],
+                "calls": 0,
+                "estimated_calls": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+            },
+        )
+        if call["served_model"] and call["served_model"] not in m["served_as"]:
+            m["served_as"].append(call["served_model"])
+        m["calls"] += 1
+        m["estimated_calls"] += int(call["tokens_estimated"])
+        m["prompt_tokens"] += call["input_tokens"]
+        m["completion_tokens"] += call["output_tokens"]
+    names = ("calls", "estimated_calls", "prompt_tokens", "completion_tokens")
+    return {
+        "total": {n: sum(m[n] for m in by_model.values()) for n in names},
+        "by_model": by_model,
+        "crashed": sum(1 for k in kickoffs if k.get("error")),
+    }
 
 
 def _rejections(record: dict[str, Any]) -> list[dict[str, Any]]:
