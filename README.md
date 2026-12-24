@@ -6,6 +6,8 @@
 
 Give it a scope such as "AWS IAM and S3 access controls" and it drafts the RACM, tests the controls against read-only AWS evidence, and drafts the report. A named reviewer approves, returns or overrides each phase, and every action is recorded in a hash-chained trail.
 
+**Status: research prototype.** The evidence layer is measured in CI; no real-model evaluation results are published yet, so no accuracy, precision or time-saving claim is made for the LLM layer. See [Evaluation and results](#evaluation-and-results) and [Limitations](#limitations).
+
 > [!IMPORTANT]
 > **Disclaimer:** This repository is an independent, personal open-source research and engineering project developed on personal time. It is not affiliated with, sponsored by or endorsed by any current or past employer.
 
