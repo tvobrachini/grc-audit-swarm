@@ -412,6 +412,79 @@ class TestCrossFamilyModelRoutingAndPoLL:
         assert critic.family != ModelFamily.GOOGLE
         assert critic.thinking_budget_tokens == 8192
 
+    @pytest.mark.parametrize(
+        "model_id, family",
+        [
+            ("ollama/qwen3", ModelFamily.QWEN),
+            ("ollama/deepseek-r1", ModelFamily.DEEPSEEK),
+            ("ollama/mistral", ModelFamily.MISTRAL),
+            ("ollama/phi4", ModelFamily.MICROSOFT),
+            ("ollama/phi4-mini", ModelFamily.MICROSOFT),
+            ("ollama/dolphin3", ModelFamily.OTHER),
+            ("ollama/gemma3:27b", ModelFamily.GOOGLE),
+            ("ollama/granite4", ModelFamily.OTHER),
+            ("ollama/claude-opus-5-6", ModelFamily.ANTHROPIC),
+            ("ollama/gpt-oss:20b", ModelFamily.OPENAI),
+            ("openrouter/x-ai/grok-4", ModelFamily.XAI),
+            ("xai/grok-4", ModelFamily.XAI),
+            ("groq/llama-3.3-70b-versatile", ModelFamily.META),
+            # Any OpenAI-compatible server is addressed as openai/<model>.
+            ("openai/qwen3", ModelFamily.QWEN),
+            ("openai/phi4", ModelFamily.MICROSOFT),
+            ("openai/granite4", ModelFamily.OTHER),
+            ("openai/o3-mini", ModelFamily.OPENAI),
+            ("openai/ft:gpt-4o-mini:org::id", ModelFamily.OPENAI),
+            ("openai/ft:o4-mini:org::id", ModelFamily.OPENAI),
+            # GPTQ is a compression format, and o1 is only a suffix here.
+            ("openai/Qwen2.5-7B-Instruct-GPTQ-Int4", ModelFamily.QWEN),
+            ("openai/Llama-3.3-70B-Instruct-GPTQ", ModelFamily.META),
+            ("ollama/marco-o1", ModelFamily.OTHER),
+            # The name says nothing, so the maker's prefix decides.
+            ("openrouter/openai/some-model", ModelFamily.OPENAI),
+            ("mistral/some-model", ModelFamily.MISTRAL),
+            ("ollama/llama3.3", ModelFamily.META),
+            ("ollama/codellama", ModelFamily.META),
+            ("openrouter/meta-llama/llama-3.1-8b-instruct", ModelFamily.META),
+        ],
+    )
+    def test_ollama_is_a_provider_not_a_llama_model(self, model_id, family):
+        assert detect_model_family(model_id) == family
+
+    @pytest.mark.parametrize(
+        "drafter, critic",
+        [
+            ("ollama/phi4", "ollama/phi4"),
+            ("ollama/phi4", "ollama/phi4:latest"),
+            ("ollama/phi4", "ollama_chat/phi4"),
+            ("ollama/phi4", "openai/phi4"),
+            ("ollama/phi4", "ollama/phi4-mini"),
+            ("ollama/qwen3", "openai/qwen3"),
+            ("ollama/gemma3:4b", "ollama/gemma3:27b"),
+            ("gemini/gemini-3.8-flash", "ollama/gemma3"),
+            ("openrouter/x-ai/grok-4", "xai/grok-4"),
+            # Family unknown: the model name alone shows it is the same one.
+            ("ollama/granite4", "granite4"),
+            ("ollama/granite4", "openai/granite4:latest"),
+            ("ollama/granite4:3b", "ollama/granite4:8b"),
+        ],
+    )
+    def test_same_model_or_family_is_refused(self, drafter, critic):
+        with pytest.raises(SameFamilyBiasError):
+            assert_disjoint_family(drafter, critic)
+        with pytest.raises(SameFamilyBiasError):
+            assert_disjoint_family(critic, drafter)
+
+    @pytest.mark.parametrize(
+        "drafter, critic",
+        [
+            ("gemini/gemini-3.8-flash", "anthropic/claude-sonnet-5-6"),
+            ("ollama/qwen3", "ollama/llama3.3"),
+            ("ollama/granite4", "ollama/smollm2"),
+        ],
+    )
+    def test_different_models_are_accepted(self, drafter, critic):
+        assert_disjoint_family(drafter, critic)
+
     def test_poll_jury_diversity_and_voting(self):
         specs = build_poll_jury_specs("gemini/gemini-2.5-flash", panel_size=3)
         assert len(specs) == 3

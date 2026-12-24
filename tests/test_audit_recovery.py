@@ -152,12 +152,8 @@ def test_malformed_sessions_do_not_stop_startup_or_hide_others(app):
 
 def test_exception_outside_the_crew_ends_in_error(client, executor, disk, monkeypatch):
     sid = _audit(1, qa=REJECTED)
-    for name in ("OLLAMA_MODEL", "NVIDIA_API_KEY", "OPENROUTER_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    for name in ("GEMINI_API_KEY", "GROQ_API_KEY", "QA_LLM_MODEL"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "not-a-real-key")
-    monkeypatch.setenv("AUDIT_ENFORCE_CROSS_FAMILY", "1")
+    broken = MagicMock(side_effect=RuntimeError("no run record"))
+    monkeypatch.setattr(AuditFlow, "_start_generation_run", broken)
     for full in (False, True):  # True: the error status cannot be saved either
         assert _act(client, sid, "retry", phase=1).status_code == 200
         disk.full = full
@@ -166,7 +162,7 @@ def test_exception_outside_the_crew_ends_in_error(client, executor, disk, monkey
         assert job["status"] == "failed"
         detail = _detail(client, sid)
         assert detail["status"] == "ERROR_PHASE_1"
-        assert "same model family" in detail["qa_rejection_reason"]
+        assert "no run record" in detail["qa_rejection_reason"]
 
 
 def test_result_that_cannot_be_saved_ends_in_error(client, executor, disk):

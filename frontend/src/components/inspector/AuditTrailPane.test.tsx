@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { screen } from "@testing-library/react";
 import { render } from "@testing-library/react";
-import { makeSession } from "@/test/testUtils";
+import { makeRun, makeSession } from "@/test/testUtils";
 import { AuditTrailPane } from "./AuditTrailPane";
 import type { TrailVerification } from "@/api/client";
 
@@ -188,5 +188,12 @@ describe("AuditTrailPane", () => {
       <AuditTrailPane session={makeSession({ generation_runs: [{ ...run, ended_at: null }] })} />
     );
     expect(screen.queryByText("Linters did not run")).not.toBeInTheDocument();
+  });
+
+  it("says the QA model is from another family, not that a jury reviewed the draft", () => {
+    const run = { ...makeRun("r1", 1), cross_family_verified: true };
+    render(<AuditTrailPane session={makeSession({ generation_runs: [run] })} />);
+    expect(screen.getByText("Different model family")).toBeInTheDocument();
+    expect(screen.queryByText(/PoLL/)).not.toBeInTheDocument();
   });
 });

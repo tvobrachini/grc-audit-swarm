@@ -35,6 +35,7 @@ from api.models import (
     TrailVerification,
     _needs_input,
     _phase_from_status,
+    replace_surrogates,
 )
 from api.scope_document import (
     MAX_UPLOAD_BYTES,
@@ -552,6 +553,9 @@ def _create_and_launch(
     identity_source: str = "declared",
 ) -> SessionSummary:
     session_id = str(uuid.uuid4())
+    theme, business_context, frameworks, name, prepared_by = map(
+        replace_surrogates, (theme, business_context, frameworks, name, prepared_by)
+    )
     name = name or f"{theme[:40]} audit"
     created_at = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
 

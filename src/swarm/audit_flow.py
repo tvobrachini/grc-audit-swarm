@@ -33,6 +33,7 @@ from swarm.prompt_inputs import (  # noqa: F401 (re-exported for backwards compa
     scope_string,
 )
 from swarm.provenance import (  # noqa: F401 (re-exported for backwards compat)
+    enforce_cross_family,
     latest_run_for_phase,
     prompt_fingerprint,
     run_provenance_extra,
@@ -1086,6 +1087,7 @@ class AuditFlow:
             gen_run.attempts = attempt
             run = "crew" if attempt == 1 else "crew retry"
             try:
+                enforce_cross_family()
                 result = build_crew().kickoff(inputs=inputs)
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic

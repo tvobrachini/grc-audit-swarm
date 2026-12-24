@@ -73,6 +73,8 @@ The IAM tools paginate `ListUsers` and `ListMFADevices`. A missing password poli
 - Supporting another AWS service means writing another tool function.
 - Account-ID redaction applies on both the agent tool path and the standalone MCP server (`src/swarm/mcp_server.py`); evidence vault registration still applies on the agent tool path only, so do not use the standalone MCP server where vault provenance is required.
 
+**Note, 2026-12-24 (correction).** Three statements above are out of date. The list of calls under **Decision** is incomplete: the tools also call `iam:GetAccountSummary` and `iam:ListAccessKeys`, the CloudTrail, KMS, GuardDuty and IAM Access Analyzer reads, and `securityhub:GetFindings`. Root MFA is covered: `collect_root_account_summary` reads it, and whether root has access keys, from `GetAccountSummary`. The IAM permissions are listed in `docs/SECURITY-AND-DATA.md`, not in the README.
+
 ---
 
 ## ADR-004: Three human approval gates, enforced by a state machine
@@ -303,6 +305,8 @@ Identities are compared after case folding and collapsing whitespace. Audits cre
 - The eval harness (`evals/pipeline.py`) now builds its flows with the flag, like the API, and its automated reviewer records the minimum decisions each gate needs (sign-offs, classifications equal to the draft, scope limitations for untested key controls, an engagement conclusion), with declared identities and rationales that name it. Since every decision accepts the draft, the model metrics are unchanged (checked on the offline replay: identical aggregate counts and rates). Measuring a reviewer change rate would need decisions that depart from the draft, which a synthetic reviewer cannot supply meaningfully.
 - The UI now records decisions (`frontend/src/components/audit/decisions/`: sign-off/challenge, scope limitation, classification, write-up, management response and the engagement conclusion), built on the API contract above. `scripts/capture_screenshots.mjs` still only approves gates, so on API-created audits it now stops at Gate 2 until it records sign-offs.
 
+**Note, 2026-12-24 (correction).** The last sentence above is no longer true. `scripts/capture_screenshots.mjs` records the sign-offs Gate 2 needs, and the classifications, scope limitations and engagement conclusion Gate 3 needs, through the API before it approves each gate.
+
 ---
 
 ## ADR-012: Opt-in per-reviewer tokens
@@ -364,3 +368,10 @@ The check runs in the crew loop (one retry, then `QA_REJECTED_PHASE_n`) and agai
 *Overrides.* ADR-009 lets a supervisor accept a rejected draft with a reason, and ADR-011 lets a reviewer decide on a subject by its ID but never remove an Exception without rework. So an override accepts only a RACM control without a finding, which the decision model can resolve: it is recorded in the trail as `missing_findings`, tied to the digest of those papers, and the control is treated as Not tested. ADR-011 defaults 4 and 15 then apply to it, except that at Gate 3 the scope limitation is required for non-key controls and for audits without `review_decisions_required` too, since there is no drafted conclusion to rely on. The other failures cannot be overridden: a decision keyed by control or deficiency ID cannot say which of two records stands, and an Exception with no deficiency has nothing to classify. In audits saved earlier that already hold duplicates, the effective view takes the most adverse copy.
 
 *IDs.* A review of this change found two IDs that passed Gate 1 and then stopped the audit for good: `AC-2, AC-3` (the trail stored overridden IDs joined by commas, so the override never matched) and `"B "` (a decision's subject was trimmed, so the scope limitation could not be recorded). Up to Gate 1, D1 now also refuses a control ID that is blank, padded or contains a comma, and compares duplicates on the NFKC, trimmed, case-folded form; D4 does the same for deficiency IDs, commas excepted. Working-paper IDs need no such comparison: they must match the RACM exactly, so a variant is already a finding outside it. An audit past Gate 1 keeps its IDs: later gates check its RACM for exact duplicates only, the trail stores a JSON list when comma-joining would lose an ID, and a decision's subject is matched exactly before it is trimmed.
+
+**Note, 2026-12-24 (correction).** The three-tier cascade above describes more than the phases do:
+
+- *Order.* The linters run after the QA agent, not before it. `_run_crew_with_qa` in `src/swarm/audit_flow.py` runs the whole crew, QA included, and then checks the artifact, so a linter failure does not save the QA call.
+- *Retries.* There is no single-control retry. A rejection re-runs the whole crew once. `merge_surgical_finding_retries` exists in `src/swarm/llm_gateway.py`, but no phase calls it.
+- *Tier 1.* No phase calls the primitives in `src/swarm/decision_engine.py`. `cascade_tier` on a `GenerationRun` says only whether the QA model is of another family (`tier_2_cross_family`) or not (`tier_1_system1`); it does not mean that a System-1 check ran.
+- *Tier 2.* A separate QA family is optional. It is enforced only with `ENFORCE_DISJOINT_QA_FAMILY` or `AUDIT_ENFORCE_CROSS_FAMILY`, and no phase calls the jury helpers.
