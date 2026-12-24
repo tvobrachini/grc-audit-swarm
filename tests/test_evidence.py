@@ -266,6 +266,19 @@ class TestVerifyExactQuoteWeakInput:
             result["vault_id"], "eviden"
         )
 
+    @pytest.mark.parametrize(
+        "quote",
+        [" " * 14 + '"users": 60', '"users":' + " " * 10 + "60", "\n" * 20 + "6"],
+    )
+    def test_whitespace_does_not_count_towards_the_minimum(
+        self, quote, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
+        record = EvidenceAssuranceProtocol.register_evidence(quote, "aws.test")
+        assert not EvidenceAssuranceProtocol.verify_exact_quote(
+            record["vault_id"], quote
+        )
+
     def test_minimum_length_quote_still_works(self, tmp_path, monkeypatch):
         monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
         result = EvidenceAssuranceProtocol.register_evidence(

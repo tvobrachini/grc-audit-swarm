@@ -44,7 +44,8 @@ _UUID_RE = re.compile(
 )
 
 # A quote shorter than this proves little: it would match almost any payload
-# by chance (e.g. a lone word or punctuation).
+# by chance (e.g. a lone word or punctuation). Runs of whitespace count as one
+# character, so padding cannot reach the minimum.
 _MIN_QUOTE_LENGTH = 15
 
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
@@ -338,7 +339,7 @@ class EvidenceAssuranceProtocol:
 
         if not exact_quote_claim or not exact_quote_claim.strip():
             return False
-        if len(exact_quote_claim) < _MIN_QUOTE_LENGTH:
+        if len(" ".join(exact_quote_claim.split())) < _MIN_QUOTE_LENGTH:
             return False
 
         evidence_dir = EvidenceAssuranceProtocol._evidence_dir()
