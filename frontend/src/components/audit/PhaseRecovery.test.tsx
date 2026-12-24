@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { setReviewerToken } from "@/api/client";
 import { makeSession, renderWithClient } from "@/test/testUtils";
 import { MiddlePanel } from "@/components/layout/MiddlePanel";
+import { ReviewerIdentityProvider } from "@/hooks/ReviewerIdentityProvider";
 
 const fetchMock = vi.fn();
 
@@ -20,17 +21,20 @@ describe("PhaseRecovery", () => {
       new Response(JSON.stringify({ detail: "Reviewer token required" }), { status: 401 })
     );
     fetchMock.mockResolvedValueOnce(new Response("{}", { status: 200 }));
-    // Through MiddlePanel, which provides the shared reviewer identity.
     renderWithClient(
-      <MiddlePanel
-        session={makeSession({ status: "QA_REJECTED_PHASE_1" })}
-        events={[]}
-        onDeleted={vi.fn()}
-      />
+      <ReviewerIdentityProvider>
+        <MiddlePanel
+          session={makeSession({ status: "QA_REJECTED_PHASE_1" })}
+          events={[]}
+          onDeleted={vi.fn()}
+        />
+      </ReviewerIdentityProvider>
     );
     const retry = screen.getByRole("button", { name: /retry planning/i });
     expect(retry).toBeDisabled();
-    await user.type(screen.getByLabelText("Your name / ID"), "M. Alvarez");
+    // By role, not label, so that on a screen without the labels (or the token
+    // field) this still gets to the 401 below.
+    await user.type(screen.getByRole("textbox"), "M. Alvarez");
     await user.click(retry);
     expect(await screen.findByRole("alert")).toHaveTextContent("Reviewer token required");
 

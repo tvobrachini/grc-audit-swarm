@@ -1,7 +1,8 @@
-import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, describeError, type RecordDecisionBody, type SessionDetail } from "@/api/client";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
+import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import { NewerDecision } from "./NewerDecision";
 import { ReviewerFields } from "./ReviewerFields";
 import { SavedDecision } from "./SavedDecision";
 
@@ -12,23 +13,30 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
   const qc = useQueryClient();
   const { name } = useReviewerIdentity();
   const conclusion = session.effective?.engagement_conclusion ?? null;
-  const [open, setOpen] = useState(false);
-  const [value, setValue] = useState(conclusion?.values.conclusion ?? SCALE[0]);
-  const [rationale, setRationale] = useState(conclusion?.rationale ?? "");
+  const { clearDrafts } = useUnsavedWork();
+  const reportFailure = useReportFailure(session);
+  const draftKey = `${session.session_id}/engagement/`;
+  const [open, setOpen] = useDraft(`${draftKey}open`, false);
+  // The decision on record when the form was opened.
+  const [base, setBase] = useDraft<string | null>(`${draftKey}base`, null);
+  const [value, setValue] = useDraft(`${draftKey}value`, SCALE[0]);
+  const [rationale, setRationale] = useDraft(`${draftKey}rationale`, "");
 
   const record = useMutation({
     mutationFn: (body: RecordDecisionBody) => api.sessions.decisions.record(session.session_id, body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["session", session.session_id] });
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      setOpen(false);
+      clearDrafts(draftKey);
     },
+    onError: (error) => reportFailure("Engagement conclusion", error),
   });
 
   if (!session.effective) return null;
   const isStale = conclusion
     ? session.effective.stale_decision_ids.includes(conclusion.decision_id)
     : false;
+  const newer = open && conclusion && conclusion.decision_id !== base ? conclusion : null;
 
   const submit = () =>
     record.mutate({
@@ -66,13 +74,21 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
 
       {session.status !== "WAITING_HUMAN_GATE_3" ? null : !open ? (
         <button
-          onClick={() => setOpen(true)}
+          onClick={() => {
+            setBase(conclusion?.decision_id ?? null);
+            setValue(conclusion?.values.conclusion ?? SCALE[0]);
+            setRationale(conclusion?.rationale ?? "");
+            setOpen(true);
+          }}
           className="rounded-lg border border-violet-700/40 px-3 py-1.5 text-xs text-violet-400 hover:bg-violet-900/20"
         >
           {conclusion ? "Change engagement conclusion" : "Record engagement conclusion"}
         </button>
       ) : (
         <div className="space-y-2">
+          {newer && (
+            <NewerDecision decision={newer} onReplace={() => setBase(newer.decision_id)} />
+          )}
           <ReviewerFields />
           <label className="block text-[11px] text-[var(--color-text-secondary)]">
             Conclusion
@@ -98,13 +114,13 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
           <div className="flex gap-2">
             <button
               onClick={submit}
-              disabled={!name.trim() || !rationale.trim() || record.isPending}
+              disabled={!name.trim() || !rationale.trim() || !!newer || record.isPending}
               className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-600 disabled:opacity-50"
             >
               Record conclusion
             </button>
             <button
-              onClick={() => setOpen(false)}
+              onClick={() => clearDrafts(draftKey)}
               className="rounded-lg px-3 py-1.5 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]"
             >
               Cancel

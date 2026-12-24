@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
+import { UnsavedWorkProvider } from "@/hooks/UnsavedWorkProvider";
 import type {
   DecisionRef,
   DeficiencyView,
@@ -20,7 +21,10 @@ export function newTestQueryClient(): QueryClient {
 }
 
 export function renderWithClient(ui: ReactElement, client = newTestQueryClient()) {
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+  // As a wrapper, so it also stays in place across rerender().
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>, {
+    wrapper: UnsavedWorkProvider,
+  });
 }
 
 /** A minimal, valid SessionDetail; override fields per test. */

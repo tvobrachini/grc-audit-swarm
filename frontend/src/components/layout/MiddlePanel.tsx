@@ -15,12 +15,12 @@ import { FindingsBoard } from "@/components/audit/FindingsBoard";
 import { ReportView } from "@/components/audit/ReportView";
 import { PhaseRecovery } from "@/components/audit/PhaseRecovery";
 import { ExportBar } from "@/components/audit/ExportBar";
-import { ReviewerIdentityProvider } from "@/hooks/ReviewerIdentityProvider";
+import { useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
 
 interface Props {
   session: SessionDetail;
   events: AuditEvent[];
-  onDeleted: () => void;
+  onDeleted: (sessionId: string) => void;
 }
 
 const DRAFT_FIELD = { 1: "racm_plan", 2: "working_papers", 3: "final_report" } as const;
@@ -32,27 +32,27 @@ function ArtifactView({ session, phase }: { session: SessionDetail; phase: numbe
 }
 
 /** Keyed by audit: text typed on one audit (a challenge, a justification) must
- * never be on screen, or submittable, on another. The reviewer identity sits
- * outside the key because it belongs to the person, not to the audit. */
+ * never be on screen, or submittable, on another. Drafts are kept per audit
+ * in UnsavedWorkProvider. */
 export function MiddlePanel(props: Props) {
-  return (
-    <ReviewerIdentityProvider>
-      <AuditPanel key={props.session.session_id} {...props} />
-    </ReviewerIdentityProvider>
-  );
+  return <AuditPanel key={props.session.session_id} {...props} />;
 }
 
 function AuditPanel({ session, events, onDeleted }: Props) {
   const { status, phase } = session;
   const problem = phaseProblem(status);
   const qc = useQueryClient();
+  const { clearDrafts } = useUnsavedWork();
+  const reportFailure = useReportFailure(session);
 
   const del = useMutation({
     mutationFn: (deletedBy: string) => api.sessions.delete(session.session_id, deletedBy),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      onDeleted();
+      clearDrafts(`${session.session_id}/`);
+      onDeleted(session.session_id);
     },
+    onError: (error) => reportFailure("Deleting the audit", error),
   });
 
   const hasRejectedDraft =

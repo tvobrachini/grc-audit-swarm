@@ -3,7 +3,13 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ApiError, api } from "@/api/client";
-import { renderWithClient, makeSession, newTestQueryClient } from "@/test/testUtils";
+import {
+  makeEffective,
+  makeFindingView,
+  makeSession,
+  newTestQueryClient,
+  renderWithClient,
+} from "@/test/testUtils";
 import { ReviewerIdentityProvider } from "@/hooks/ReviewerIdentityProvider";
 import { ReviewerFields } from "./decisions/ReviewerFields";
 import { ApprovalGate } from "./ApprovalGate";
@@ -228,5 +234,33 @@ describe("ApprovalGate", () => {
     renderWithClient(<ApprovalGate session={makeSession({ status: "WAITING_HUMAN_GATE_2" })} />);
     expect(screen.getByLabelText(/Approver name \/ ID/)).toHaveAttribute("type", "text");
     expect(screen.getByLabelText(/Reviewer token/)).toHaveAttribute("type", "password");
+  });
+
+  it("lists only what an audit without required decisions still needs", () => {
+    const missing = (subject_id: string) => ({
+      gate: 3,
+      subject_type: "finding",
+      subject_id,
+      required: ["scope_limitation"],
+      reason: "Not tested.",
+    });
+    renderWithClient(
+      <ApprovalGate
+        session={makeSession({
+          status: "WAITING_HUMAN_GATE_3",
+          effective: makeEffective({
+            decisions_required: false,
+            findings: [
+              makeFindingView({ control_id: "CTRL-001" }),
+              makeFindingView({ control_id: "CTRL-002", has_working_paper: false }),
+            ],
+            missing_for_gate: { "3": [missing("CTRL-001"), missing("CTRL-002")] },
+          }),
+        })}
+      />
+    );
+    expect(screen.getByText(/1 decision still needed/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "finding CTRL-002" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "finding CTRL-001" })).not.toBeInTheDocument();
   });
 });

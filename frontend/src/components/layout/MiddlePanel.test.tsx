@@ -11,6 +11,7 @@ import {
   newTestQueryClient,
   renderWithClient,
 } from "@/test/testUtils";
+import { ReviewerIdentityProvider } from "@/hooks/ReviewerIdentityProvider";
 import { MiddlePanel } from "./MiddlePanel";
 
 vi.mock("@/api/client", async () => {
@@ -36,7 +37,9 @@ const mockedApi = vi.mocked(api, { deep: true });
 function renderPanel(first: SessionDetail) {
   const client = newTestQueryClient();
   const panel = (session: SessionDetail) => (
-    <MiddlePanel session={session} events={[]} onDeleted={vi.fn()} />
+    <ReviewerIdentityProvider>
+      <MiddlePanel session={session} events={[]} onDeleted={vi.fn()} />
+    </ReviewerIdentityProvider>
   );
   const { rerender } = renderWithClient(panel(first), client);
   return (session: SessionDetail) =>
@@ -186,5 +189,22 @@ describe("MiddlePanel: drafts within one audit", () => {
     await user.click(screen.getAllByRole("button", { name: "Cancel" })[0]);
     await user.click(screen.getByRole("button", { name: "Write-up" }));
     expect(screen.getByLabelText("Criteria")).toHaveValue("");
+  });
+
+  it("opens a collapsed card again when saving its decision fails", async () => {
+    const user = userEvent.setup();
+    let fail!: (error: Error) => void;
+    mockedApi.sessions.decisions.record.mockReturnValue(
+      new Promise((_, reject) => {
+        fail = reject;
+      })
+    );
+    renderPanel(gate2("a", "Audit A"));
+    await user.type(nameInputs()[0], "M. Alvarez");
+    await user.click(screen.getByRole("button", { name: "Sign off" }));
+    await user.click(screen.getByRole("button", { name: /CTRL-001/ }));
+    fail(new Error("Not saved"));
+
+    expect(await screen.findByText("Not saved")).toBeVisible();
   });
 });

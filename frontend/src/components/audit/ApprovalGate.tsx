@@ -1,9 +1,10 @@
-import { useId, useState } from "react";
+import { useId } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle, ClipboardList, Loader2, Undo2 } from "lucide-react";
 import { ApiError, api, describeError } from "@/api/client";
 import type { MissingDecision, SessionDetail } from "@/api/client";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
+import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
 
 interface Props {
   session: SessionDetail;
@@ -40,14 +41,32 @@ export function ApprovalGate({ session }: Props) {
   return <ApprovalGateInner key={`${session.session_id}:${session.status}`} session={session} />;
 }
 
+/** What the gate will refuse without. Mirrors AuditFlow._check_review_decisions:
+ * an audit that needs no decisions still has to report, as a scope limitation,
+ * a RACM control without a working paper. */
+function missingDecisions({ effective }: SessionDetail, gate: number) {
+  const missing = effective?.missing_for_gate[String(gate)];
+  if (!effective || effective.decisions_required) return missing;
+  return missing?.filter(
+    (m) =>
+      m.required.includes("scope_limitation") &&
+      effective.findings.some(
+        (f) => f.control_id === m.subject_id && f.has_working_paper === false
+      )
+  );
+}
+
 function ApprovalGateInner({ session }: Props) {
   const qc = useQueryClient();
-  const [showReturn, setShowReturn] = useState(false);
-  const [notes, setNotes] = useState("");
+  const { clearDrafts } = useUnsavedWork();
+  const reportFailure = useReportFailure(session);
+  const draftKey = `${session.session_id}/${session.status}/`;
+  const [showReturn, setShowReturn] = useDraft(`${draftKey}showReturn`, false);
+  const [notes, setNotes] = useDraft(`${draftKey}notes`, "");
   const nameId = useId();
   const { name, setName, token, setToken } = useReviewerIdentity();
   const gateInfo = GATE_INFO[session.status];
-  const missing = gateInfo ? session.effective?.missing_for_gate[String(gateInfo.gate)] : undefined;
+  const missing = gateInfo ? missingDecisions(session, gateInfo.gate) : undefined;
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["sessions"] });
@@ -58,6 +77,7 @@ function ApprovalGateInner({ session }: Props) {
     mutationFn: () =>
       api.sessions.approve(session.session_id, gateInfo.gate, name.trim()),
     onSuccess: () => {
+      clearDrafts(draftKey);
       // Immediately update cache so polling can't flip back to gate state
       // (gate 3 completes the audit; gates 1/2 start the next phase).
       const next =
@@ -67,6 +87,7 @@ function ApprovalGateInner({ session }: Props) {
       );
       refresh();
     },
+    onError: (error) => reportFailure(`Gate ${gateInfo.gate} approval`, error),
   });
 
   const returnMutation = useMutation({
@@ -78,6 +99,7 @@ function ApprovalGateInner({ session }: Props) {
         notes.trim()
       ),
     onSuccess: () => {
+      clearDrafts(draftKey);
       qc.setQueryData(["session", session.session_id], (old: SessionDetail | undefined) =>
         old
           ? { ...old, status: `RUNNING_PHASE_${gateInfo.gate}`, needs_input: false }
@@ -85,6 +107,7 @@ function ApprovalGateInner({ session }: Props) {
       );
       refresh();
     },
+    onError: (error) => reportFailure(`Gate ${gateInfo.gate} return for rework`, error),
   });
 
   // Don't render gate if an action was already sent this session

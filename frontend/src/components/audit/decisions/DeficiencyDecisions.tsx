@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { clsx } from "clsx";
 import {
@@ -8,7 +7,10 @@ import {
   type RecordDecisionBody,
   type SessionDetail,
 } from "@/api/client";
+import { DECISION_LABELS } from "@/api/status";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
+import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import { NewerDecision } from "./NewerDecision";
 import { ReviewerFields } from "./ReviewerFields";
 import { SavedDecision } from "./SavedDecision";
 
@@ -49,19 +51,16 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
   const view: DeficiencyView | undefined = effective?.deficiencies.find(
     (d) => d.deficiency_id === deficiencyId,
   );
-  const [dialog, setDialog] = useState<Dialog | null>(null);
-  // Forms opened and not yet saved or cancelled. They stay mounted (hidden)
-  // while another one is shown, so switching forms keeps what was typed.
-  const [drafts, setDrafts] = useState<Dialog[]>([]);
-
-  const openForm = (form: Dialog) => {
-    setDialog(form);
-    setDrafts((prev) => (prev.includes(form) ? prev : [...prev, form]));
-  };
-  const closeForm = (form: Dialog) => {
-    setDialog(null);
-    setDrafts((prev) => prev.filter((f) => f !== form));
-  };
+  const { drafts, setDraft, clearDrafts } = useUnsavedWork();
+  const reportFailure = useReportFailure(session);
+  const draftKey = `${session.session_id}/deficiency/${deficiencyId}/`;
+  const [dialog, setDialog] = useDraft<Dialog | null>(`${draftKey}dialog`, null);
+  // A form is open, though maybe hidden behind another one, from the moment
+  // its base (the decision then on record) is stored until it is saved or
+  // cancelled, so switching forms keeps what was typed.
+  const baseKey = (form: Dialog) => `${draftKey}${form}/base`;
+  const isOpen = (form: Dialog) => baseKey(form) in drafts;
+  const closeForm = (form: Dialog) => clearDrafts(`${draftKey}${form}/`);
 
   const record = useMutation({
     mutationFn: (body: RecordDecisionBody) =>
@@ -71,6 +70,8 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
       qc.invalidateQueries({ queryKey: ["sessions"] });
       closeForm(body.decision_type as Dialog);
     },
+    onError: (error, body) =>
+      reportFailure(`${DECISION_LABELS[body.decision_type]} on ${deficiencyId}`, error),
   });
 
   if (!effective || !view) return null;
@@ -86,6 +87,25 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
   const scale = effective.deficiency_scale ?? "ICFR deficiency scale";
   const classifyStale = isStale(view.classification_decision);
   const remediation = view.remediation_verification ?? null;
+  const onRecord = {
+    classify: view.classification_decision,
+    writeup: view.writeup,
+    management_response: view.management_response,
+    remediation_verification: remediation,
+  };
+  const openForm = (form: Dialog) => {
+    if (!isOpen(form)) {
+      setDraft(baseKey(form), onRecord[form]?.decision_id ?? null);
+      setDraft(`${draftKey}${form}/opened`, view);
+    }
+    setDialog(form);
+  };
+  // Fields start from the view as it was then, so a newer decision cannot
+  // change an open form.
+  const openedView = (form: Dialog) => drafts[`${draftKey}${form}/opened`] as DeficiencyView;
+  const shown = dialog && isOpen(dialog) ? dialog : null;
+  const current = shown && onRecord[shown];
+  const newer = shown && current && current.decision_id !== drafts[baseKey(shown)] ? current : null;
 
   return (
     <div className="space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-3">
@@ -190,52 +210,67 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
         </p>
       )}
 
-      {drafts.includes("classify") && (
-        <div hidden={dialog !== "classify"}>
+      {shown && newer && (
+        <NewerDecision
+          decision={newer}
+          onReplace={() => setDraft(baseKey(shown), newer.decision_id)}
+        />
+      )}
+
+      {isOpen("classify") && (
+        <div hidden={shown !== "classify"}>
           <ClassifyForm
             view={view}
             scale={scale}
             decidedBy={name}
             isStale={classifyStale}
+            opened={openedView("classify")}
+            draftKey={`${draftKey}classify/`}
             onCancel={() => closeForm("classify")}
             onSubmit={(body) => record.mutate(body)}
-            pending={record.isPending}
+            pending={record.isPending || !!newer}
           />
         </div>
       )}
-      {drafts.includes("writeup") && (
-        <div hidden={dialog !== "writeup"}>
+      {isOpen("writeup") && (
+        <div hidden={shown !== "writeup"}>
           <WriteupForm
             view={view}
             decidedBy={name}
             isStale={isStale(view.writeup)}
+            opened={openedView("writeup")}
+            draftKey={`${draftKey}writeup/`}
             onCancel={() => closeForm("writeup")}
             onSubmit={(body) => record.mutate(body)}
-            pending={record.isPending}
+            pending={record.isPending || !!newer}
           />
         </div>
       )}
-      {drafts.includes("management_response") && (
-        <div hidden={dialog !== "management_response"}>
+      {isOpen("management_response") && (
+        <div hidden={shown !== "management_response"}>
           <ManagementResponseForm
             view={view}
             decidedBy={name}
             isStale={isStale(view.management_response)}
+            opened={openedView("management_response")}
+            draftKey={`${draftKey}management_response/`}
             onCancel={() => closeForm("management_response")}
             onSubmit={(body) => record.mutate(body)}
-            pending={record.isPending}
+            pending={record.isPending || !!newer}
           />
         </div>
       )}
-      {drafts.includes("remediation_verification") && (
-        <div hidden={dialog !== "remediation_verification"}>
+      {isOpen("remediation_verification") && (
+        <div hidden={shown !== "remediation_verification"}>
           <RemediationVerificationForm
             view={view}
             decidedBy={name}
             isStale={isStale(remediation)}
+            opened={openedView("remediation_verification")}
+            draftKey={`${draftKey}remediation_verification/`}
             onCancel={() => closeForm("remediation_verification")}
             onSubmit={(body) => record.mutate(body)}
-            pending={record.isPending}
+            pending={record.isPending || !!newer}
           />
         </div>
       )}
@@ -245,6 +280,8 @@ export function DeficiencyDecisions({ session, deficiencyId }: Props) {
 
 function ClassifyForm({
   view,
+  opened,
+  draftKey,
   scale,
   decidedBy,
   isStale,
@@ -253,6 +290,8 @@ function ClassifyForm({
   pending,
 }: {
   view: DeficiencyView;
+  opened: DeficiencyView;
+  draftKey: string;
   scale: string;
   decidedBy: string;
   isStale: boolean;
@@ -263,12 +302,13 @@ function ClassifyForm({
   const options =
     SCALE_CLASSIFICATIONS[scale] ??
     SCALE_CLASSIFICATIONS["ICFR deficiency scale"];
-  const [classification, setClassification] = useState(
-    view.effective.classification,
+  const [classification, setClassification] = useDraft(
+    `${draftKey}classification`,
+    opened.effective.classification,
   );
-  const [likelihood, setLikelihood] = useState(view.effective.likelihood);
-  const [magnitude, setMagnitude] = useState(view.effective.magnitude);
-  const [rationale, setRationale] = useState("");
+  const [likelihood, setLikelihood] = useDraft(`${draftKey}likelihood`, opened.effective.likelihood);
+  const [magnitude, setMagnitude] = useDraft(`${draftKey}magnitude`, opened.effective.magnitude);
+  const [rationale, setRationale] = useDraft(`${draftKey}rationale`, "");
 
   const differs =
     classification !== view.draft.classification ||
@@ -367,6 +407,8 @@ function ClassifyForm({
 
 function WriteupForm({
   view,
+  opened,
+  draftKey,
   decidedBy,
   isStale,
   onCancel,
@@ -374,18 +416,21 @@ function WriteupForm({
   pending,
 }: {
   view: DeficiencyView;
+  opened: DeficiencyView;
+  draftKey: string;
   decidedBy: string;
   isStale: boolean;
   onCancel: () => void;
   onSubmit: (body: RecordDecisionBody) => void;
   pending: boolean;
 }) {
-  const existing = view.writeup?.values ?? {};
-  const [criteria, setCriteria] = useState(existing.criteria ?? "");
-  const [condition, setCondition] = useState(existing.condition ?? "");
-  const [cause, setCause] = useState(existing.cause ?? "");
-  const [effect, setEffect] = useState(existing.effect ?? "");
-  const [recommendation, setRecommendation] = useState(
+  const existing = opened.writeup?.values ?? {};
+  const [criteria, setCriteria] = useDraft(`${draftKey}criteria`, existing.criteria ?? "");
+  const [condition, setCondition] = useDraft(`${draftKey}condition`, existing.condition ?? "");
+  const [cause, setCause] = useDraft(`${draftKey}cause`, existing.cause ?? "");
+  const [effect, setEffect] = useDraft(`${draftKey}effect`, existing.effect ?? "");
+  const [recommendation, setRecommendation] = useDraft(
+    `${draftKey}recommendation`,
     existing.recommendation ?? "",
   );
 
@@ -449,6 +494,8 @@ function WriteupForm({
 
 function ManagementResponseForm({
   view,
+  opened,
+  draftKey,
   decidedBy,
   isStale,
   onCancel,
@@ -456,23 +503,27 @@ function ManagementResponseForm({
   pending,
 }: {
   view: DeficiencyView;
+  opened: DeficiencyView;
+  draftKey: string;
   decidedBy: string;
   isStale: boolean;
   onCancel: () => void;
   onSubmit: (body: RecordDecisionBody) => void;
   pending: boolean;
 }) {
-  const existing = view.management_response?.values ?? {};
-  const [text, setText] = useState(existing.text ?? "");
-  const [agreement, setAgreement] = useState(existing.agreement ?? "agree");
-  const [receivedFrom, setReceivedFrom] = useState(
+  const existing = opened.management_response?.values ?? {};
+  const [text, setText] = useDraft(`${draftKey}text`, existing.text ?? "");
+  const [agreement, setAgreement] = useDraft(`${draftKey}agreement`, existing.agreement ?? "agree");
+  const [receivedFrom, setReceivedFrom] = useDraft(
+    `${draftKey}receivedFrom`,
     existing.received_from ?? "",
   );
-  const [receivedOn, setReceivedOn] = useState(existing.received_on ?? "");
-  const [owner, setOwner] = useState(existing.action_owner_role ?? "");
-  const [targetDate, setTargetDate] = useState(existing.target_date ?? "");
-  const [rationale, setRationale] = useState(
-    view.management_response?.rationale ?? "",
+  const [receivedOn, setReceivedOn] = useDraft(`${draftKey}receivedOn`, existing.received_on ?? "");
+  const [owner, setOwner] = useDraft(`${draftKey}owner`, existing.action_owner_role ?? "");
+  const [targetDate, setTargetDate] = useDraft(`${draftKey}targetDate`, existing.target_date ?? "");
+  const [rationale, setRationale] = useDraft(
+    `${draftKey}rationale`,
+    opened.management_response?.rationale ?? "",
   );
 
   const needsPlan = agreement === "agree" || agreement === "partial";
@@ -603,6 +654,8 @@ function ManagementResponseForm({
 
 function RemediationVerificationForm({
   view,
+  opened,
+  draftKey,
   decidedBy,
   isStale,
   onCancel,
@@ -610,22 +663,27 @@ function RemediationVerificationForm({
   pending,
 }: {
   view: DeficiencyView;
+  opened: DeficiencyView;
+  draftKey: string;
   decidedBy: string;
   isStale: boolean;
   onCancel: () => void;
   onSubmit: (body: RecordDecisionBody) => void;
   pending: boolean;
 }) {
-  const existing = view.remediation_verification?.values ?? {};
-  const [status, setStatus] = useState(existing.status ?? "remediated");
-  const [verifiedOn, setVerifiedOn] = useState(
-    () => existing.verified_on ?? new Date().toISOString().slice(0, 10),
+  const existing = opened.remediation_verification?.values ?? {};
+  const [status, setStatus] = useDraft(`${draftKey}status`, existing.status ?? "remediated");
+  const [verifiedOn, setVerifiedOn] = useDraft(
+    `${draftKey}verifiedOn`,
+    existing.verified_on ?? new Date().toISOString().slice(0, 10),
   );
-  const [evidenceVaultId, setEvidenceVaultId] = useState(
+  const [evidenceVaultId, setEvidenceVaultId] = useDraft(
+    `${draftKey}evidenceVaultId`,
     existing.evidence_vault_id ?? "",
   );
-  const [rationale, setRationale] = useState(
-    view.remediation_verification?.rationale ?? "",
+  const [rationale, setRationale] = useDraft(
+    `${draftKey}rationale`,
+    opened.remediation_verification?.rationale ?? "",
   );
 
   const complete = status.trim() && verifiedOn.trim() && rationale.trim();

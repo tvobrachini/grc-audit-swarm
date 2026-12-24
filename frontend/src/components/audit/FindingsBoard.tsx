@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Quote } from "lucide-react";
 import { clsx } from "clsx";
 import { api, type FindingView, type SessionDetail } from "@/api/client";
+import { useDraft } from "@/hooks/unsavedWork";
 import { ApprovalGate } from "./ApprovalGate";
 import { FindingDecisions } from "./decisions/FindingDecisions";
 import { NoWorkingPaper } from "./decisions/NoWorkingPaper";
@@ -124,7 +125,12 @@ function FindingCard({
     : !!finding.preliminary_deficiency;
   const differs = effectiveView?.differs_from_draft ?? false;
   const notTested = result === "Not tested";
-  const [open, setOpen] = useState(result !== "No exception");
+  // Fixed at mount: a poll that changes the result must not collapse the card.
+  const [openAtFirst] = useState(result !== "No exception");
+  const [open, setOpen] = useDraft(
+    `${session.session_id}/card/${finding.control_id}`,
+    openAtFirst
+  );
   // Once opened, the body is hidden rather than unmounted when the card is
   // collapsed, so a half-written challenge survives.
   const [opened, setOpened] = useState(open);
@@ -139,7 +145,7 @@ function FindingCard({
         type="button"
         aria-expanded={open}
         onClick={() => {
-          setOpen((v) => !v);
+          setOpen(!open);
           setOpened(true);
         }}
         className="flex w-full items-center gap-3 px-4 py-3 text-left"
@@ -244,7 +250,11 @@ function FindingCard({
             </div>
           )}
 
-          <FindingDecisions session={session} controlId={finding.control_id} />
+          <FindingDecisions
+            session={session}
+            controlId={finding.control_id}
+            onSaveError={() => setOpen(true)}
+          />
 
           {finding.vault_id_reference ? (
             <div className="flex items-center gap-2">

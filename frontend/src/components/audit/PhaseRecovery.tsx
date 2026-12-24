@@ -1,9 +1,9 @@
-import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Loader2, RotateCcw, ShieldCheck } from "lucide-react";
 import { api, describeError, type SessionDetail } from "@/api/client";
 import { PHASE_LABELS, type PhaseProblem } from "@/api/status";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
+import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
 import { ReviewerFields } from "./decisions/ReviewerFields";
 
 interface Props {
@@ -23,8 +23,11 @@ const INPUT_CLASS =
 export function PhaseRecovery({ session, problem }: Props) {
   const qc = useQueryClient();
   const { name } = useReviewerIdentity();
-  const [reason, setReason] = useState("");
-  const [showOverride, setShowOverride] = useState(false);
+  const { clearDrafts } = useUnsavedWork();
+  const reportFailure = useReportFailure(session);
+  const draftKey = `${session.session_id}/recovery${problem.phase}/`;
+  const [reason, setReason] = useDraft(`${draftKey}reason`, "");
+  const [showOverride, setShowOverride] = useDraft(`${draftKey}showOverride`, false);
   const label = PHASE_LABELS[problem.phase];
   const artifactField = (["racm_plan", "working_papers", "final_report"] as const)[
     problem.phase - 1
@@ -39,11 +42,16 @@ export function PhaseRecovery({ session, problem }: Props) {
   const retry = useMutation({
     mutationFn: () => api.sessions.retry(session.session_id, problem.phase, name.trim()),
     onSuccess: refresh,
+    onError: (error) => reportFailure(`Retry ${label}`, error),
   });
   const override = useMutation({
     mutationFn: () =>
       api.sessions.qaOverride(session.session_id, problem.phase, name.trim(), reason.trim()),
-    onSuccess: refresh,
+    onSuccess: () => {
+      clearDrafts(draftKey);
+      refresh();
+    },
+    onError: (error) => reportFailure(`QA override (${label})`, error),
   });
   const busy = retry.isPending || override.isPending;
   const error = retry.error ?? override.error;
