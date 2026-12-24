@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Quote } from "lucide-react";
 import { clsx } from "clsx";
 import { api, type FindingView, type SessionDetail } from "@/api/client";
-import { draftScope, useDraft } from "@/hooks/unsavedWork";
+import { findingCardKey, useDraft } from "@/hooks/unsavedWork";
 import { ApprovalGate } from "./ApprovalGate";
 import { FindingDecisions } from "./decisions/FindingDecisions";
 import { NoWorkingPaper } from "./decisions/NoWorkingPaper";
@@ -127,10 +127,7 @@ function FindingCard({
   const notTested = result === "Not tested";
   // Fixed at mount: a poll that changes the result must not collapse the card.
   const [openAtFirst] = useState(result !== "No exception");
-  const [open, setOpen] = useDraft(
-    `${draftScope(session, 2)}card/${finding.control_id}`,
-    openAtFirst
-  );
+  const [open, setOpen] = useDraft(findingCardKey(session, finding.control_id), openAtFirst);
   // Once opened, the body is hidden rather than unmounted when the card is
   // collapsed, so a half-written challenge survives.
   const [opened, setOpened] = useState(open);
@@ -340,7 +337,7 @@ export function FindingsBoard({ session }: Props) {
             )}
           </h3>
           <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
-            {session.current_human_dossier}
+            {session.phase === 3 ? "Approved at Gate 2." : session.current_human_dossier}
           </p>
         </div>
 
@@ -426,7 +423,8 @@ export function FindingsBoard({ session }: Props) {
         )}
       </div>
 
-      <ApprovalGate key={session.status} session={session} />
+      {/* Gate 3 is approved on the report, not on this board. */}
+      {session.phase !== 3 && <ApprovalGate key={session.status} session={session} />}
     </div>
   );
 }
