@@ -210,10 +210,10 @@ This does not evaluate the LLM agents; the LLM-layer harness in [docs/EVALUATION
 CI (`.github/workflows/ci.yml`) runs on every push and pull request to `master`:
 
 - pre-commit hooks (ruff lint and format, bandit, detect-secrets, pip-audit, file hygiene);
-- pyright on `src/`;
+- pyright on `src/` and `evals/`;
 - pytest on Python 3.11, 3.12 and 3.13, failing below 90% coverage;
 - bandit, and pip-audit against the exported `uv.lock` requirements (the ignored advisories are listed and explained in the workflow);
-- frontend lint, build and `npm audit --audit-level=high`;
+- frontend lint, tests, build and `npm audit --audit-level=high`;
 - Docker builds for both images and `docker compose config`. The API image runs Python 3.13, the newest version the test matrix covers.
 
 All GitHub Actions are pinned to commit SHAs. A dependency-review workflow runs on pull requests, and Dependabot tracks uv, npm, GitHub Actions and both Dockerfiles. Python 3.14 is not supported yet: the project declares `requires-python >=3.11,<3.14`, CI tests 3.11 to 3.13, and Dependabot is told not to propose 3.14.
