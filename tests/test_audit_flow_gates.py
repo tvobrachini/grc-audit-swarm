@@ -56,6 +56,8 @@ class TestQaGatesFailClosed:
         assert flow.machine.status.value == flow.state.status
         assert flow.state.qa_rejection_reason == QA_UNPARSEABLE_REASON
         # Rejected draft is kept so a supervisor can review / override it.
+        if phase == 3:  # the kept report records that QA did not approve it
+            artifact.compliance_tone_approved = False
         assert getattr(flow.state, PHASES[phase]["field"]) == artifact
         # The status text describes this rejection, not a previous phase's
         # success message.
