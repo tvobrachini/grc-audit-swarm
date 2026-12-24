@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from api.exports import sanitize_report
 from evals import metrics
 
 METRIC_LABELS = {
@@ -51,6 +52,83 @@ def aggregate(scenario_results: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _unfinished_reason(pipeline: dict[str, Any]) -> str:
+    if pipeline.get("harness_error"):
+        return pipeline["harness_error"]
+    texts = [e.get("error") or e.get("reason") for e in pipeline["events"]]
+    return next((t for t in reversed(texts) if t), "no reason recorded")
+
+
+def incomplete(
+    scenario_results: list[dict[str, Any]], qa_scores: dict[str, Any] | None
+) -> list[str]:
+    """One line per thing that did not finish; empty for a complete evaluation."""
+    lines = [
+        f"{s['id']} run {r['run']} stopped at {r['pipeline']['final_status']}: "
+        + " ".join(_unfinished_reason(r["pipeline"]).split())
+        for s in scenario_results
+        for r in s["runs"]
+        if not r["pipeline"]["completed"]
+    ]
+    errors = (qa_scores or {}).get("errors") or []
+    if errors:
+        lines.append(
+            f"{len(errors)} QA-seed review(s) crashed and are not scored; first: "
+            + " ".join(errors[0].split())
+        )
+    return lines
+
+
+def headline(results: dict[str, Any]) -> list[str]:
+    """The figures to read together, for the console and the top of the report."""
+    c = Counter(results["aggregate"]["counts"])
+    lines = []
+    if results["incomplete"]:
+        agg = results["aggregate"]
+        lines.append(
+            f"INCOMPLETE: {agg['runs_completed']} of {agg['runs_total']} scenario "
+            "run(s) finished. The figures below cover only what was reached."
+        )
+        lines += [f"Not finished: {line}" for line in results["incomplete"]]
+    lines += [
+        f"False passes: {c['false_pass']} of {c['expected_exception']} findings on "
+        "controls that should fail.",
+        f"Control areas that should fail: {c['failing_expected']}. Reported as an "
+        f"exception: {c['failing_correct_exception']}; false pass: "
+        f"{c['failing_false_pass']}; wrongly 'Not tested': "
+        f"{c['failing_unwarranted_not_tested']}; missing: {c['failing_missing']}; "
+        f"to check by hand: {c['failing_hand_review']}.",
+        f"Controls that match more than one area, to check by hand: "
+        f"{c['hand_review']} (possible false passes: {c['possible_false_pass']}).",
+        f"Rejected drafts the harness overrode: {c['rejections_overridden']} (the QA "
+        f"model rejected {c['qa_model_overridden']}, only a code check rejected "
+        f"{c['rejections_overridden'] - c['qa_model_overridden']}).",
+        f"Phases that crashed and were retried once: {c['crashes_retried']}.",
+    ]
+    return lines
+
+
+def _problems(run: dict[str, Any]) -> list[dict[str, Any]]:
+    """Rejections and errors of one run, with their full text."""
+    out = [
+        {
+            "phase": r["phase"],
+            "what": f"attempt {r['attempt']} rejected by {' and '.join(r['by'])}"
+            + ("; overridden by the harness" if r["overridden"] else ""),
+            "text": r["reason"],
+        }
+        for r in run["rejections"]
+    ]
+    for e in run["pipeline"]["events"]:
+        text = e.get("error") or e.get("reason")
+        if text and e["event"] != "qa_rejected_after_retry":  # in rejections
+            out.append({"phase": e["phase"], "what": e["event"], "text": text})
+    if run["pipeline"].get("harness_error"):
+        text = run["pipeline"]["harness_error"]
+        out.append({"phase": "", "what": "harness error", "text": text})
+    return out
+
+
 def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """Every instance behind the headline error metrics, for the report."""
     out: dict[str, list[dict[str, Any]]] = {
@@ -62,11 +140,14 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
         "unverified_citations": [],
         "unmatched_findings": [],
         "deficiency_disagreements": [],
+        "hand_review": [],
+        "problems": [],
     }
     for s in scenario_results:
         for r in s["runs"]:
             where = {"scenario": s["id"], "run": r["run"], "raw_file": r["raw_file"]}
             maps = {m["control_id"]: m for m in r["mapping"]}
+            out["problems"] += [{**where, **p} for p in _problems(r)]
             for f in r["finding_scores"]:
                 item = {
                     **where,
@@ -76,6 +157,17 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                     "expected": (f.get("expected") or {}).get("result"),
                 }
                 o = f["outcome"]
+                if f["other_areas"]:
+                    out["hand_review"].append(
+                        {
+                            **item,
+                            "scored_as": f"{f.get('area') or 'no area'} ({o})",
+                            "also_matches": ", ".join(
+                                f"{a['area']} ({a['outcome']})"
+                                for a in f["other_areas"]
+                            ),
+                        }
+                    )
                 if o == "false_pass":
                     out["false_passes"].append(item)
                 elif o == "false_fail":
@@ -127,7 +219,8 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
 def _table(rows: list[list[str]], header: list[str]) -> list[str]:
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     for row in rows:
-        lines.append("| " + " | ".join(c.replace("|", "\\|") for c in row) + " |")
+        cells = [" ".join(c.replace("|", "\\|").splitlines()) for c in row]
+        lines.append("| " + " | ".join(cells) + " |")
     return lines
 
 
@@ -176,6 +269,7 @@ def render_markdown(results: dict[str, Any]) -> str:
             "nothing about any model.",
             "",
         ]
+    lines += [*(f"- {line}" for line in headline(results)), ""]
     lines += _table(
         [
             ["Date (UTC)", meta["started"]],
@@ -286,6 +380,16 @@ def render_markdown(results: dict[str, Any]) -> str:
     n = results["notable"]
     sections = [
         (
+            "Errors and rejections",
+            "problems",
+            ["scenario", "run", "phase", "what", "text"],
+        ),
+        (
+            "Controls to check by hand (they match more than one area)",
+            "hand_review",
+            ["scenario", "run", "control_id", "scored_as", "also_matches", "actual"],
+        ),
+        (
             "False passes (every instance)",
             "false_passes",
             ["scenario", "run", "control_id", "area", "actual"],
@@ -380,7 +484,7 @@ def render_markdown(results: dict[str, Any]) -> str:
             "Run",
             "Final status",
             "Events",
-            "QA rejections / attempts",
+            "QA model rejections / attempts",
             "Harness error",
         ],
     )
@@ -395,4 +499,4 @@ def render_markdown(results: dict[str, Any]) -> str:
         "- AWS is simulated in moto; small n; LLM output varies between runs. See docs/EVALUATION.md, Limitations.",
         "",
     ]
-    return "\n".join(lines)
+    return sanitize_report("\n".join(lines))

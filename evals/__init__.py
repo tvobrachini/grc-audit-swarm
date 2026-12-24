@@ -29,4 +29,4 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-HARNESS_VERSION = "1.0"
+HARNESS_VERSION = "1.1"
