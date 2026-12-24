@@ -29,8 +29,9 @@ class GenerationRun(BaseModel):
     model: str
     qa_provider: str
     qa_model: str
-    temperature: float
-    qa_temperature: float
+    # None: no temperature was sent (the model takes none, or no model was called)
+    temperature: float | None
+    qa_temperature: float | None
     crewai_version: str  # legacy name; holds the agent-runtime version label
     app_version: str
     # SHA-256 over the phase's agent/task YAML config and any skill text
@@ -50,7 +51,8 @@ class GenerationRun(BaseModel):
     drafter_family: str = ""
     qa_family: str = ""
     cross_family_verified: bool = False
-    linter_passed: bool = True
+    # None: the linter did not run (it crashed, or the crew failed before it).
+    linter_passed: bool | None = None
     linter_violations: list[str] = Field(default_factory=list)
     cascade_tier: str = "tier_0_deterministic"
 

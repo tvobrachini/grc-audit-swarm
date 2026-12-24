@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
-import { renderWithClient, makeSession } from "@/test/testUtils";
+import {
+  makeDecision,
+  makeDeficiencyView,
+  makeEffective,
+  makeSession,
+  renderWithClient,
+} from "@/test/testUtils";
 import { ReportView } from "./ReportView";
 
 vi.mock("@/api/client", async () => {
@@ -60,5 +66,76 @@ describe("ReportView", () => {
     });
     renderWithClient(<ReportView session={session} />);
     expect(screen.queryByText(/Deficiency evaluation/)).not.toBeInTheDocument();
+  });
+
+  it("shows the conclusion of record once a deficiency is reclassified", () => {
+    const session = makeSession({
+      status: "COMPLETED",
+      phase: 3,
+      final_report: {
+        executive_summary: "Summary.",
+        deficiency_evaluations: [
+          {
+            deficiency_id: "DEF-01",
+            title: "MFA gap",
+            related_findings: [],
+            compensating_controls: "None.",
+            likelihood: "Medium",
+            magnitude: "High",
+            classification: "Significant Deficiency",
+            rationale: "Two users.",
+          },
+        ],
+      },
+      effective: makeEffective({
+        deficiencies: [
+          makeDeficiencyView({
+            effective: {
+              classification: "Control Deficiency",
+              likelihood: "Low",
+              magnitude: "Medium",
+            },
+            classification_source: "reviewer",
+            classification_decision: makeDecision({ decision_type: "classify" }),
+            differs_from_draft: true,
+          }),
+        ],
+      }),
+    });
+    renderWithClient(<ReportView session={session} />);
+
+    const header = screen.getByText("DEF-01").parentElement!;
+    expect(header).toHaveTextContent("Control Deficiency");
+    expect(header).not.toHaveTextContent("Significant Deficiency");
+    expect(header).not.toHaveTextContent("AI draft");
+    expect(screen.getByText(/^AI draft: Significant Deficiency/)).toBeInTheDocument();
+    expect(screen.getByText("Deficiency evaluation")).toBeInTheDocument();
+    expect(screen.queryByText(/draft for Gate 3/)).not.toBeInTheDocument();
+  });
+
+  it("labels an unreviewed classification as the AI draft", () => {
+    const session = makeSession({
+      status: "WAITING_HUMAN_GATE_3",
+      phase: 3,
+      final_report: {
+        deficiency_evaluations: [
+          {
+            deficiency_id: "DEF-01",
+            title: "MFA gap",
+            related_findings: [],
+            compensating_controls: "None.",
+            likelihood: "Medium",
+            magnitude: "High",
+            classification: "Significant Deficiency",
+            rationale: "Two users.",
+          },
+        ],
+      },
+      effective: makeEffective({ deficiencies: [makeDeficiencyView()] }),
+    });
+    renderWithClient(<ReportView session={session} />);
+    expect(screen.getByText("DEF-01").parentElement).toHaveTextContent(
+      /AI draft\s*Significant Deficiency/
+    );
   });
 });
