@@ -10,6 +10,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Anthropic requests allow 20000 tokens, thinking included, and the Gemini drafter and a separate QA model have 600 seconds to answer. A refusal stops the phase with a clear error.
 - A read timeout names the model and the limit, and an HTTP error shows the provider's own message without the API key or any URL.
 - Spaces and newlines around an API key are ignored. A key with other characters that a header cannot hold is refused without showing it, and any run of 8 or more key characters in a provider's message is redacted, also when encoded.
+- The path, query and login of a base URL can hold a secret, so they are redacted in a provider's message, and a base URL that cannot be read is not quoted. `httpx` no longer logs the full URL of each request.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
 
 **Recovery**
@@ -20,6 +21,13 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - An API process that was stopped but is still finishing a phase can no longer overwrite approvals recorded by the process that replaced it: a save whose approval trail lacks stored entries is refused.
 - An approval that is saved but whose trail anchor is not stands, and an export waits for an action that is being saved.
 - One malformed stored session no longer breaks the audit list. It is left out of the list and logged.
+
+**Evaluation**
+- `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.
+- The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason.
+- A crash is no longer counted as a QA rejection, also in the QA catch rate, and a rejection by a code check is told apart from one by the QA model.
+- A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass.
+- A phase that stops with an error is retried once with the app's own retry action, so one malformed model reply no longer ends a scenario.
 
 ## v0.2.0 — 2026-11-21
 

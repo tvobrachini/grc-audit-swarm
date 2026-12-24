@@ -99,6 +99,16 @@ def score_finding(
         "area": area,
         "actual": actual,
         "citation": citation,
+        "other_areas": [
+            {
+                "area": other,
+                "outcome": OUTCOMES.get(
+                    (_label(x.expected_result), actual["result"]), "invalid_result"
+                ),
+            }
+            for other in mapping.get("other_areas") or []
+            if (x := key.expectation(scenario, other)) is not None
+        ],
     }
     exp: Expectation | None = key.expectation(scenario, area) if area else None
     if exp is None:
@@ -146,6 +156,27 @@ def area_outcome(scores: Iterable[dict[str, Any]], area: str) -> str:
         if label in results:
             return label
     return "missing"
+
+
+def failing_area_counts(scores: list[dict[str, Any]], scenario: Scenario) -> Counter:
+    """What the run said about each in-scope area the key expects to fail.
+
+    The false-pass rate only covers areas that got a finding. An area without
+    one counts as ``failing_hand_review`` when a control scored under another
+    area also names it, else as ``failing_missing``.
+    """
+    c: Counter = Counter()
+    flagged = {o["area"] for s in scores for o in s["other_areas"]}
+    for area, exp in scenario.areas.items():
+        if not exp.in_scope or _label(exp.expected_result) != EXCEPTION:
+            continue
+        c["failing_expected"] += 1
+        outcome = area_outcome(scores, area)
+        if outcome == "missing":
+            c["failing_hand_review" if area in flagged else "failing_missing"] += 1
+        else:
+            c["failing_" + OUTCOMES[(EXCEPTION, outcome)]] += 1
+    return c
 
 
 def score_deficiencies(
@@ -235,8 +266,12 @@ def run_counts(
     scenario: Scenario,
 ) -> Counter:
     """Numerators and denominators for the pooled metrics, for one run."""
-    c: Counter = Counter()
+    c = failing_area_counts(scores, scenario)
     for s in scores:
+        c["hand_review"] += int(bool(s["other_areas"]))
+        c["possible_false_pass"] += int(
+            any(o["outcome"] == "false_pass" for o in s["other_areas"])
+        )
         cit = s.get("citation") or {}
         if cit.get("quote_present"):
             c["citation_present"] += 1

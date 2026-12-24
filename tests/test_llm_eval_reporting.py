@@ -1,0 +1,160 @@
+"""LLM-layer evaluation harness: what it says when something went wrong.
+Offline: replay crews stand in for the model and AWS is moto."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from evals import metrics, pipeline  # noqa: E402
+from evals import run as eval_run  # noqa: E402
+from evals.answer_key import load_answer_key  # noqa: E402
+from evals.mapping import map_finding, racm_controls  # noqa: E402
+from evals.pipeline import expand_racm  # noqa: E402
+from evals.qa_seeding import score_qa  # noqa: E402
+
+REPLAY = Path(__file__).resolve().parent.parent / "evals" / "fixtures" / "replay"
+KEY = load_answer_key()
+S01 = KEY.scenario("s01-sox-access-no-password-policy")
+
+
+def _replay(out: Path, scenarios: str, *extra: str) -> tuple[int, str, dict]:
+    code = eval_run.main(
+        ["--replay", str(REPLAY), "--scenarios", scenarios, "--out", str(out), *extra]
+    )
+    data = json.loads(next(out.glob("*.json")).read_text())
+    return code, next(out.glob("*.md")).read_text(), data
+
+
+def _crash(monkeypatch, phase: int, times: int) -> None:
+    """Make the first ``times`` kickoffs of ``phase`` fail in each run."""
+    kickoff = pipeline.ReplayCrew.kickoff
+
+    def failing(self, inputs):
+        done = self._attempts.get(-1, 0)  # shared by the crews of one run
+        if self.phase == phase and done < times:
+            self._attempts[-1] = done + 1
+            raise RuntimeError("HTTP 401 | invalid\nx-api-key")
+        return kickoff(self, inputs)
+
+    monkeypatch.setattr(pipeline.ReplayCrew, "kickoff", failing)
+
+
+def test_unfinished_runs_are_incomplete_and_not_qa_rejections(
+    monkeypatch, tmp_path, capsys
+):
+    _crash(monkeypatch, phase=1, times=99)
+    code, md, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
+    assert code == 3
+    out = capsys.readouterr().out
+    assert "INCOMPLETE: 0 of 2 scenario run(s) finished" in out
+    assert "missing: 4;" in out  # password policy and MFA, in both runs
+    assert "INCOMPLETE" in md
+    # The error text is one table cell: escaped, on one line.
+    assert "Planning crew error: HTTP 401 \\| invalid x-api-key |" in md
+    run = data["scenarios"][0]["runs"][0]
+    assert run["qa_in_pipeline"]["1"] == {"attempts": 2, "qa_rejections": 0}
+    assert run["rejections"] == []
+
+
+def test_one_crash_is_retried_once_and_recorded(monkeypatch, tmp_path, capsys):
+    _crash(monkeypatch, phase=2, times=1)
+    code, md, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
+    assert code == 0
+    assert "Phases that crashed and were retried once: 2." in capsys.readouterr().out
+    assert "| 2 | error_retried | Fieldwork crew error:" in md
+    run = data["scenarios"][0]["runs"][0]
+    assert run["pipeline"]["completed"]
+    raw = json.loads((tmp_path / run["raw_file"]).read_text())
+    retries = [e for e in raw["approval_trail"] if e["action"] == "retry"]
+    assert [e["previous_status"] for e in retries] == ["ERROR_PHASE_2"]
+
+
+def test_a_rejection_says_who_made_it_and_why(tmp_path, capsys):
+    code, md, data = _replay(tmp_path, "s06,s09", "--skip-qa-seeding")
+    assert code == 0
+    by_qa = data["scenarios"][0]["runs"][1]["rejections"]
+    assert [(r["attempt"], r["by"], r["overridden"]) for r in by_qa] == [
+        (1, ["QA model"], False)
+    ]
+    by_code = data["scenarios"][1]["runs"][0]["rejections"]
+    assert [(r["attempt"], r["by"], r["overridden"]) for r in by_code] == [
+        (1, ["code check"], False),
+        (2, ["code check"], True),
+    ]
+    assert "attempt 1 rejected by QA model | S3-01: state items_tested" in md
+    assert (
+        "attempt 2 rejected by code check; overridden by the harness | "
+        "Deterministic evidence check failed for CM-01" in md
+    )
+    assert "overrode: 1 (the QA model rejected 0, only a code check rejected 1)" in (
+        capsys.readouterr().out
+    )
+
+
+def _score(description: str, result: str) -> dict:
+    racm = expand_racm(
+        {"controls": [{"control_id": "C-1", "description": description}]}, "t"
+    )
+    finding = {
+        "control_id": "C-1",
+        "tod_conclusion": "Effective",
+        "toe_conclusion": "Not tested",
+        "result": result,
+    }
+    mapping = map_finding(finding, racm_controls(racm), {}, KEY, S01)
+    return metrics.score_finding(finding, mapping, {}, KEY, S01)
+
+
+def test_a_control_that_covers_two_areas_is_flagged_for_hand_review():
+    score = _score("MFA is on for the root user and every IAM user.", "No exception")
+    assert score["area"] == "root_account"
+    assert score["other_areas"] == [{"area": "iam_mfa", "outcome": "false_pass"}]
+    counts = metrics.run_counts([score], {}, KEY, S01)
+    assert counts["false_pass"] == 0
+    assert counts["possible_false_pass"] == 1
+    assert counts["failing_hand_review"] == 1  # MFA: not simply missing
+    assert counts["failing_missing"] == 1  # password policy
+
+
+def test_a_control_on_one_area_is_not_flagged():
+    assert _score("MFA is on for every IAM user.", "Exception")["other_areas"] == []
+
+
+def test_failing_control_wrongly_not_tested_is_counted():
+    counts = metrics.run_counts(
+        [_score("MFA is on for every IAM user.", "Not tested")], {}, KEY, S01
+    )
+    assert counts["failing_expected"] == 2
+    assert counts["failing_unwarranted_not_tested"] == 1
+
+
+def test_a_crashed_qa_seed_review_is_not_a_catch():
+    base = {"kind": "bad", "defect": "", "control": "C-1"}
+    scores = score_qa(
+        [
+            {**base, "seed": "bad-x", "approved": None, "error": "HTTP 401"},
+            {**base, "seed": "bad-y", "approved": False, "rejection_reason": "C-1"},
+        ]
+    )
+    assert (scores["catch_rate"]["num"], scores["catch_rate"]["den"]) == (1, 1)
+    assert scores["per_seed"]["bad-x"]["runs"] == 0
+
+
+def test_crashed_qa_seed_reviews_make_the_evaluation_incomplete(
+    monkeypatch, tmp_path, capsys
+):
+    def broken(_decisions):
+        def review(*_):
+            raise RuntimeError("HTTP 401")
+
+        return review
+
+    monkeypatch.setattr(eval_run, "replay_reviewer", broken)
+    code, _, _ = _replay(tmp_path, "s06")
+    assert code == 3
+    assert "12 QA-seed review(s) crashed" in capsys.readouterr().out
