@@ -32,6 +32,26 @@ describe("AuditTrailPane", () => {
     expect(screen.getByText(/does not identify who acted/i)).toBeInTheDocument();
   });
 
+  it("shows that a return from Gate 3 cancelled the Gate 2 approval", () => {
+    const entry = {
+      gate: "Return for rework (Fieldwork)",
+      human: "M. Alvarez",
+      timestamp: "2026-12-01T10:00:00Z",
+      action: "return_for_rework",
+      notes: "Larger sample.",
+    };
+    const { rerender } = render(
+      <AuditTrailPane session={makeSession({ approval_trail: [entry] })} />
+    );
+    expect(screen.queryByText(/no longer counts/)).not.toBeInTheDocument();
+    const returned = { ...entry, returned_from: "Gate 3 (Reporting)" };
+    rerender(<AuditTrailPane session={makeSession({ approval_trail: [returned] })} />);
+    expect(screen.getByText("Gate 3 (Reporting)")).toBeInTheDocument();
+    expect(
+      screen.getByText(/report draft dropped; the Gate 2 approval before it no longer counts/i)
+    ).toBeInTheDocument();
+  });
+
   it("renders a 'legacy' badge", () => {
     const session = makeSession({
       trail_verification: verification({ status: "legacy_unchained", legacy_entries: 3 }),

@@ -31,6 +31,10 @@ export interface TrailEntry {
   qa_rejection_reason?: string;
   previous_status?: string;
   previous_reason?: string;
+  /** Set on a return to fieldwork: the gate it came from, "Gate 3 (Reporting)". */
+  returned_from?: string;
+  /** Digest of the report draft that return dropped. */
+  discarded_report_digest?: string;
   artifact?: string;
   artifact_digest?: string;
   /** Control IDs, comma-joined, or a JSON list when an ID is blank or holds a comma. */
@@ -440,6 +444,7 @@ export const api = {
         { method: "POST", body: JSON.stringify({ phase, human_id, reason }) },
         reviewerHeaders()
       ),
+    /** At Gate 3, phase 3 reworks the report and 2 goes back to fieldwork. */
     returnForRework: (id: string, phase: number, human_id: string, notes: string) =>
       request<SessionSummary>(
         `/api/sessions/${id}/return`,

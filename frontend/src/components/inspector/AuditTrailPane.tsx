@@ -79,6 +79,14 @@ function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisi
       <Detail label="Decision" value={decisionLabel(entry, decision)} />
       <Detail label="Subject" value={subjectLabel(entry.subject)} />
       <Detail label="Rationale" value={decision?.rationale} />
+      <Detail label="Returned from" value={entry.returned_from} />
+      <Detail
+        label="Effect"
+        value={
+          entry.returned_from &&
+          "Report draft dropped; the Gate 2 approval before it no longer counts"
+        }
+      />
       <Detail label="Reviewer notes" value={entry.notes} />
       <Detail label="Justification" value={entry.reason} />
       <Detail label="QA rejection overridden" value={entry.qa_rejection_reason} />
