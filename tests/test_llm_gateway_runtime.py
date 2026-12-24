@@ -1123,6 +1123,9 @@ class TestApiKeyNeverLeaks:
             "fake-key%2Ffor-tests%2Bonly",
             "fake-key%2ffor-tests%2bonly",
             "fake-key%2Ffor-te",
+            _FAKE_KEY[-8:],
+            _FAKE_KEY[5:16],
+            "fake-key/for-tests%2Bonly",
         ],
     )
     def test_echoed_key_is_redacted_in_every_form(self, monkeypatch, echoed: str):
@@ -1139,6 +1142,19 @@ class TestApiKeyNeverLeaks:
         assert str(exc_info.value) == (
             "HTTP 401 from openai/gpt-4o-mini: Bad key <[redacted]>."
         )
+
+    def test_masked_key_keeps_only_the_mask(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", _FAKE_KEY)
+        body = {"error": {"message": f"Bad key {_FAKE_KEY[:9]}***{_FAKE_KEY[-9:]}."}}
+        monkeypatch.setattr(
+            "swarm.llm_gateway.httpx.post",
+            MagicMock(return_value=_mock_httpx_response(body)),
+        )
+
+        with pytest.raises(
+            LLMResponseError, match=r"Bad key \[redacted\]\*\*\*\[redacted\]\.$"
+        ):
+            _invoke("openai/gpt-4o-mini")
 
     def test_partial_key_is_redacted_before_truncation(self, monkeypatch):
         monkeypatch.setenv("OPENAI_API_KEY", _FAKE_KEY)

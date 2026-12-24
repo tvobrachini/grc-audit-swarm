@@ -271,11 +271,11 @@ _MAX_PROVIDER_MESSAGE_LEN = 500
 _ANTHROPIC_MAX_TOKENS = 20_000
 
 
-_MIN_REDACTED_PREFIX_LEN = 8
+_MIN_REDACTED_LEN = 8
 
 
 def _redact_key(text: str, api_key: str) -> str:
-    """Remove the key and any prefix of 8 or more characters, also JSON-escaped or percent-encoded."""
+    """Remove every run of 8 or more key characters, also JSON-escaped or percent-encoded."""
     encoded = quote(api_key, safe="")
     forms = (
         api_key,
@@ -283,15 +283,21 @@ def _redact_key(text: str, api_key: str) -> str:
         encoded,
         re.sub(r"%..", lambda m: m[0].lower(), encoded),
     )
-    prefixes = {
-        form[:end]
-        for form in forms
-        for end in range(min(_MIN_REDACTED_PREFIX_LEN, len(form)), len(form) + 1)
-    }
-    # Longest first, so a short prefix never leaves the rest of the key behind.
-    for prefix in sorted(prefixes, key=len, reverse=True):
-        text = text.replace(prefix, "[redacted]")
-    return text
+    size = min(_MIN_REDACTED_LEN, len(api_key))
+    pieces = {form[i : i + size] for form in forms for i in range(len(form) - size + 1)}
+    starts = set()
+    for piece in pieces:
+        start = text.find(piece)
+        while start != -1:
+            starts.add(start)
+            start = text.find(piece, start + 1)
+    # Overlapping pieces are one run, replaced once.
+    result, end = [], 0
+    for start in sorted(starts):
+        if start >= end:
+            result += [text[end:start], "[redacted]"]
+        end = start + size
+    return "".join(result) + text[end:]
 
 
 def _error_text(error: Any, api_key: str | None) -> str:
