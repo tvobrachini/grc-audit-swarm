@@ -79,7 +79,9 @@ class QAOverrideRequest(BaseModel):
 
 
 class ReturnForReworkRequest(BaseModel):
-    """Reviewer returns WAITING_HUMAN_GATE_n → RUNNING_PHASE_n with notes."""
+    """Reviewer returns WAITING_HUMAN_GATE_n → RUNNING_PHASE_n with notes.
+
+    At Gate 3, ``phase`` 3 reworks the report and 2 goes back to Fieldwork."""
 
     human_id: str = _identity_field()
     phase: int = Field(ge=1, le=3)

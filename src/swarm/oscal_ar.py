@@ -74,6 +74,7 @@ from swarm.schema import (
     RiskControlMatrixSchema,
     WorkingPaperSchema,
 )
+from swarm.trail import cancelled_approvals
 
 OSCAL_VERSION = "1.2.1"
 PROJECT_NS = "https://github.com/tvobrachini/grc-audit-swarm/ns/oscal"
@@ -965,6 +966,7 @@ def _build_assessment_log(
     log_entries: list[dict] = []
     gate_approvers: list[str] = []
     report_approvers: list[str] = []
+    cancelled = cancelled_approvals(ctx.trail)
     for i, e in enumerate(ctx.trail):
         human = _line(e.get("human"))
         start = ctx.trail_times[i] or ctx.last_modified
@@ -987,11 +989,13 @@ def _build_assessment_log(
                 ("supersedes-decision", e.get("supersedes")),
                 ("decisions-digest", e.get("decisions_digest")),
                 ("identity-source", e.get("identity_source")),
+                ("discarded-report-digest", e.get("discarded_report_digest")),
             ),
         }
         details = [
             f"{label}: {e[k]}"
             for k, label in (
+                ("returned_from", "Returned from"),
                 ("notes", "Review notes"),
                 ("reason", "Reason"),
                 ("qa_rejection_reason", "QA rejection overridden"),
@@ -1006,7 +1010,7 @@ def _build_assessment_log(
         )
         if human:
             entry["logged-by"] = [{"party-uuid": ctx.parties.uuid_for(human)}]
-            if action == "gate_approval":
+            if action == "gate_approval" and i not in cancelled:
                 gate_approvers.append(human)
                 if e.get("artifact") == "final_report":
                     report_approvers.append(human)

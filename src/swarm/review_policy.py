@@ -196,8 +196,8 @@ GATE_3_ENGAGEMENT_CONCLUSION = True
 # Scale of the engagement conclusion (values of schema.EngagementRating).
 ENGAGEMENT_CONCLUSION_SCALE = ("Satisfactory", "Needs improvement", "Unsatisfactory")
 # A key control left "Not tested" must be reported as a scope limitation
-# before Gate 3 (the only alternative, extending testing, needs Gate 2 to be
-# returned for rework before it is approved).
+# before Gate 3 (the only alternative, extending testing, means returning
+# Fieldwork for rework, from Gate 2 or from Gate 3).
 GATE_3_SCOPE_LIMITATION_FOR_UNTESTED_KEY_CONTROLS = True
 
 # Default 10: renderers show the AI draft next to the conclusion of record

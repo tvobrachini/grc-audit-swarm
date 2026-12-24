@@ -28,6 +28,12 @@ Reviewer decisions (ADR-011)
     added without an entry (``decision_changed``) and a gate whose sealed
     decisions changed (``artifact_changed``).
 
+Return to fieldwork
+    at Gate 3 a reviewer can send the audit back to fieldwork, which replaces
+    the papers approved at Gate 2. :func:`cancelled_approvals` accepts that
+    only with the matching return entry; every other approval must still
+    match its artifact, also when a newer approval of it exists.
+
 What it does not detect on its own
     * removal of entries from the *end* of the trail, or of the whole trail
       (the remaining chain is still valid) — unless the head is anchored
@@ -447,43 +453,71 @@ def verify_trail(
     )
 
 
+def cancelled_approvals(trail: Iterable[Mapping[str, Any]]) -> set[int]:
+    """Indexes of gate approvals cancelled by a later return from Gate 3.
+
+    The return entry must have ``returned_from`` and name the same artifact
+    and digest as the approval. Nothing is returned once the report is
+    approved, so entries after that cancel nothing.
+    """
+    approved: dict[tuple[Any, Any], list[int]] = {}
+    cancelled: set[int] = set()
+    for i, e in enumerate(trail):
+        key = (e.get("artifact"), e.get("artifact_digest"))
+        if e.get("action") == "gate_approval":
+            if e.get("artifact") == "final_report":
+                break
+            approved.setdefault(key, []).append(i)
+        elif e.get("action") == "return_for_rework" and e.get("returned_from"):
+            cancelled.update(approved.pop(key, []))
+    return cancelled
+
+
 def changed_since_approval(
-    trail: Iterable[Mapping[str, Any]],
+    trail: list[Mapping[str, Any]],
     artifacts: Mapping[str, Any],
     decisions: Iterable[Any] | None = None,
 ) -> list[str]:
     """Gate labels whose approved artifact no longer matches its digest.
 
-    Only the latest approval per artifact counts. With ``decisions``, an
+    Every approval counts except the :func:`cancelled_approvals`. With ``decisions``, an
     approval that recorded a ``decisions_digest`` is also checked: the
     decisions of that phase recorded before the approval (in trail order)
     must still exist and hash to it. Decisions recorded after the approval
     (management responses after COMPLETED) are not part of it.
     """
-    latest: dict[str, tuple[str, str, str | None, list[str]]] = {}
+    cancelled = cancelled_approvals(trail)
+    approvals: list[tuple[str, str, str, str | None, list[str]]] = []
     recorded: dict[int, list[str]] = {}
-    for e in trail:
+    for i, e in enumerate(trail):
         if e.get("action") == "review_decision":
             try:
                 phase = int(str(e.get("phase", "")))
             except ValueError:
                 continue
             recorded.setdefault(phase, []).append(str(e.get("decision_id", "")))
-        elif e.get("action") == "gate_approval" and e.get("artifact_digest"):
+        elif (
+            e.get("action") == "gate_approval"
+            and e.get("artifact_digest")
+            and i not in cancelled
+        ):
             field = str(e.get("artifact", ""))
             sealed = e.get("decisions_digest")
-            latest[field] = (
-                str(e.get("gate", "")),
-                str(e["artifact_digest"]),
-                str(sealed) if sealed else None,
-                list(recorded.get(ARTIFACT_PHASE.get(field, 0), [])),
+            approvals.append(
+                (
+                    field,
+                    str(e.get("gate", "")),
+                    str(e["artifact_digest"]),
+                    str(sealed) if sealed else None,
+                    list(recorded.get(ARTIFACT_PHASE.get(field, 0), [])),
+                )
             )
     by_id: dict[str, Mapping[str, Any]] = {}
     for d in decisions or []:
         fields = _decision_fields(d)
         by_id[str(fields.get("decision_id", ""))] = fields
     changed = []
-    for field, (gate, digest, sealed, ids) in latest.items():
+    for field, gate, digest, sealed, ids in approvals:
         current = artifacts.get(field)
         if current is None or not hmac.compare_digest(artifact_digest(current), digest):
             changed.append(gate)
@@ -494,7 +528,7 @@ def changed_since_approval(
             decisions_digest([by_id[i] for i in ids]), sealed
         ):
             changed.append(gate)
-    return changed
+    return list(dict.fromkeys(changed))
 
 
 def decisions_changed(

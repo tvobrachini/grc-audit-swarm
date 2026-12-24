@@ -905,8 +905,10 @@ def return_for_rework(
 
     WAITING_HUMAN_GATE_n → RUNNING_PHASE_n: the phase crew re-runs with the
     review notes as feedback, and the return (reviewer, notes) is recorded in
-    the approval trail. 409 if the session is not waiting at that gate or the
-    reviewer is the preparer; 422 for blank notes.
+    the approval trail. At Gate 3, phase 2 sends the audit back to Fieldwork:
+    the report draft is dropped and Gate 2 must be approved again. 409 if the
+    session is not waiting at such a gate or the reviewer is the preparer; 422
+    for blank notes.
     """
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)

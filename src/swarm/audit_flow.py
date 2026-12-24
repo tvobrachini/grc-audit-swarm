@@ -70,6 +70,7 @@ from swarm.state.machine import (
     AuditStateMachine,
     AuditStatus,
     InvalidTransitionError,
+    return_sources,
 )
 from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat)
     AuditState,
@@ -514,8 +515,8 @@ class AuditFlow:
             if violation:
                 raise SegregationOfDutiesError(violation)
 
-    def _require_transition(self, target: AuditStatus, source: AuditStatus) -> None:
-        if not self.machine.can(target, source):
+    def _require_transition(self, target: AuditStatus, *sources: AuditStatus) -> None:
+        if not self.machine.can(target, *sources):
             raise InvalidTransitionError(self.machine.status, target)
 
     def unverified_evidence(self) -> list[str]:
@@ -603,6 +604,7 @@ class AuditFlow:
         accepted = self._accepted_by_override("missing_findings")
         current: list[str] = []
         earlier: list[str] = []
+        fieldwork: list[str] = []
         for phase in range(1, gate + 1):
             for v in self._completeness_violations(
                 phase,
@@ -611,18 +613,23 @@ class AuditFlow:
             ):
                 if v.overridable and (gate == 3 or v.subject_id in accepted):
                     continue
-                (current if phase == gate else earlier).append(v.message)
+                if phase == gate:
+                    current.append(v.message)
+                else:
+                    (fieldwork if phase == 2 else earlier).append(v.message)
         if current:
             current.append("Return the phase for rework.")
+        if fieldwork:
+            fieldwork.append("Send the audit back to fieldwork.")
         if earlier:
             earlier.append(
-                "This is in an artifact already approved at an earlier gate, so "
-                "it needs a new audit."
+                "This is in the plan already approved at Gate 1, so it needs a "
+                "new audit."
             )
-        if current or earlier:
+        if current or fieldwork or earlier:
             raise IncompleteAuditError(
                 f"{_GATE_LABELS[gate]} cannot be approved: "
-                + " ".join(current + earlier)
+                + " ".join(current + fieldwork + earlier)
             )
 
     def _approve_gate(
@@ -795,12 +802,17 @@ class AuditFlow:
     ) -> None:
         """Reviewer returns the phase at its gate: WAITING_HUMAN_GATE_n → RUNNING_PHASE_n.
 
+        At Gate 3, ``phase=2`` sends the audit back to Fieldwork. The report
+        draft is dropped (the trail keeps its digest) and the Gate 2 approval
+        no longer counts (``trail.cancelled_approvals``).
+
         The review notes are recorded in the approval trail and fed to the
         re-run as feedback (same crew input the QA retries use). The caller
         then runs the matching ``generate_*`` method.
 
         Raises:
-            InvalidTransitionError: unless the flow is at WAITING_HUMAN_GATE_n.
+            InvalidTransitionError: unless the flow is at WAITING_HUMAN_GATE_n
+                (or, for phase 2, at Gate 3).
             SegregationOfDutiesError: if ``human_id`` prepared the audit.
             ValueError: if ``human_id``/``notes`` are blank or ``phase`` invalid.
         """
@@ -810,10 +822,12 @@ class AuditFlow:
         notes = _require_text(notes, "notes")
         identity_source = _identity_source(identity_source)
         self._require_transition(
-            AuditStatus(f"RUNNING_PHASE_{phase}"),
-            AuditStatus(f"WAITING_HUMAN_GATE_{phase}"),
+            AuditStatus(f"RUNNING_PHASE_{phase}"), *return_sources(phase)
         )
         self._check_sod("return_for_rework", human_id)
+        to_fieldwork = (
+            phase == 2 and self.machine.status == AuditStatus.WAITING_HUMAN_GATE_3
+        )
         field = _ARTIFACT_FIELDS[phase]
         artifact = getattr(self.state, field)
         self.machine.return_for_rework(phase)
@@ -821,6 +835,12 @@ class AuditFlow:
         extra = {"notes": notes, "artifact": field}
         if artifact is not None:
             extra["artifact_digest"] = audit_trail.artifact_digest(artifact)
+        if to_fieldwork:
+            extra["returned_from"] = _GATE_LABELS[3]
+            if self.state.final_report is not None:
+                extra["discarded_report_digest"] = audit_trail.artifact_digest(
+                    self.state.final_report
+                )
         extra.update(self._run_provenance_extra(phase))
         self._stamp_trail(
             f"Return for rework ({_PHASE_LABELS[phase]})",
@@ -834,6 +854,11 @@ class AuditFlow:
             f"{_PHASE_LABELS[phase]} returned for rework by {human_id}: {notes} "
             "The phase is re-running with these review notes."
         )
+        if to_fieldwork:
+            self.state.final_report = None
+            self.state.current_human_dossier += (
+                " The report draft was dropped and Gate 2 must be approved again."
+            )
 
     def override_qa_rejection(
         self,

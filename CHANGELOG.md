@@ -4,6 +4,12 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Back to fieldwork from Gate 3**
+- At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest), Gate 2 must be approved again, and decisions on the old drafts, management responses included, have to be entered again.
+- Trail verification accepts the replaced working papers only with the matching return entry. It now checks every approval that was not cancelled, not only the latest one.
+- Only the approver of the new working papers is kept from approving Gate 3. `report.md` and `oscal.json` show the return and mark or leave out the cancelled approver.
+- Incomplete working papers found at Gate 3 can be sent back to fieldwork; before, they needed a new audit.
+
 **Fieldwork at Gate 3**
 - At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.
 - A summary above the report lists quotes that do not verify in the vault now, a QA override of the fieldwork and controls without a working paper, with links to the findings. It says so when the working papers, the plan or an old override could not be checked.
