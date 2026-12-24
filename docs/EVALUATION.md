@@ -101,7 +101,13 @@ Outputs in `--out`:
 
 - `<date>-<provider>-<model>.md`: the summary. It opens with the answer-key review status and the figures to read together (whether the evaluation is incomplete, false passes, control areas that should fail, controls to check by hand, overridden rejections), then aggregate and per-scenario metrics and the area outcomes per run. It lists every error and rejection with its text, every false pass, false fail, unsupported conclusion, ToE-basis violation, failed citation, out-of-range classification and unmatched finding, followed by the QA seeds, pipeline events (QA rejections, overrides) and token usage.
 - `<date>-<provider>-<model>.json`: the same results as data.
-- `<date>-<provider>-<model>/`: raw output. There is one `run.json` per scenario and run, holding the RACM, working papers, final report, approval trail, per-kickoff QA verdicts and token usage, the evidence vault records, the citation checks, the mapping and the scores. The folder also holds the vault itself and `qa_seeding.json`.
+- `<date>-<provider>-<model>/`: raw output. Each scenario and run has a folder, written as soon as the run ends:
+  - `racm.xlsx`, `working-papers.xlsx` and `report.md`: the application's own exports, for the phases the run reached. Their approvals are the automated reviewer's.
+  - `scoring-sheet.xlsx`: one page to score the run by hand, one row per control and a few questions on the whole scenario. It does not show the harness's own scores, so they cannot steer the person.
+  - `run.json`: the RACM, working papers, final report, approval trail, evidence vault records, citation checks, mapping and scores. It also keeps what cannot be recovered later: the git commit, the generation records (models, temperature, prompt fingerprint), and for every crew attempt its outputs (rejected drafts included), QA verdict, code checks, linter results and one receipt per model call with the model name the provider returned.
+  - `vault/`: the evidence records.
+
+  The folder also holds `qa_seeding.json`. The two summary files are rewritten after each scenario, and say INCOMPLETE until everything has run, so an interruption keeps every scenario that finished.
 
 The runner refuses to start without a configured provider, when `DEMO_MODE` is on, or when a CI environment is detected (`CI`, `GITHUB_ACTIONS`, ...). It prints a clear message and exits with code 2. When a scenario run stops before Gate 3 or a QA-seed review crashes, the report and the console say INCOMPLETE and the exit code is 3.
 

@@ -26,7 +26,7 @@ from typing import Any
 
 import evals  # noqa: F401  (puts src/ on sys.path)
 from evals.aws_sim import simulated_account
-from evals.pipeline import _env, collect_evidence, expand_racm
+from evals.pipeline import _env, collect_evidence, expand_racm, model_calls
 from swarm.audit_flow import racm_test_plan
 
 THEME = "IAM and S3 baseline (QA seeding engagement)"
@@ -340,9 +340,8 @@ def real_reviewer() -> Reviewer:  # pragma: no cover - needs an LLM provider
             output_pydantic=QA_PushbackSchema,
             name="eval_qa_gate_task",
         )
-        result = Crew(
-            agents=[agent], tasks=[task], process=Process.sequential
-        ).kickoff()
+        crew = Crew(agents=[agent], tasks=[task], process=Process.sequential)
+        result = crew.kickoff()
         qa = result.tasks_output[0].pydantic if result.tasks_output else None
         usage = getattr(result, "token_usage", None)
         return {
@@ -350,6 +349,7 @@ def real_reviewer() -> Reviewer:  # pragma: no cover - needs an LLM provider
             "rejection_reason": getattr(qa, "rejection_reason", None),
             "unparseable": qa is None,
             "token_usage": usage.model_dump() if usage is not None else None,
+            "calls": model_calls(crew),
         }
 
     return review

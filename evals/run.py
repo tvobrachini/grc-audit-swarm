@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import subprocess  # nosec B404
 import sys
 from collections import Counter
 from datetime import UTC, datetime
@@ -33,6 +34,7 @@ from evals.answer_key import (
     load_answer_key,
     select_scenarios,
 )
+from evals.files import write_run_files
 from evals.pipeline import RealCrews, ReplayCrews, run_scenario, score_record
 from evals.qa_seeding import SEEDS, real_reviewer, replay_reviewer, run_qa_seeding
 from evals.report import aggregate, headline, incomplete, notable, render_markdown
@@ -141,6 +143,30 @@ def _output_paths(
     return out / f"{stem}.md", out / f"{stem}.json", out / stem
 
 
+def _write_json(path: Path, data: Any) -> None:
+    path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+
+
+def git_commit() -> str:
+    """The commit the harness runs from, marked when tracked files differ."""
+
+    def git(*args: str) -> str:
+        return subprocess.run(  # nosec B603 B607
+            ["git", "-C", str(Path(__file__).parent), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    try:
+        changed = git("status", "--porcelain", "--untracked-files=no")
+        return git("rev-parse", "HEAD") + (
+            " plus uncommitted changes" if changed else ""
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
 def evaluate(
     key: AnswerKey,
     scenarios: list[Scenario],
@@ -153,7 +179,11 @@ def evaluate(
     prices: tuple[float | None, float | None] = (None, None),
     models: tuple[str, str, str] | None = None,
 ) -> dict[str, Any]:
-    """Run, score and write the report. Returns the results dict."""
+    """Run, score and write the report. Returns the results dict.
+
+    Each run's files are written as soon as it ends, and the report after each
+    scenario, so an interruption keeps everything that finished.
+    """
     started = datetime.now(UTC)
     replay_runs: dict[str, list[dict[str, Any]]] = {}
     qa_decisions: dict[str, Any] = {}
@@ -174,8 +204,54 @@ def evaluate(
     md_path, json_path, raw_dir = _output_paths(out, provider, model, started)
     raw_dir.mkdir(parents=True, exist_ok=True)
 
+    meta = {
+        "harness_version": evals.HARNESS_VERSION,
+        "git_commit": git_commit(),
+        "mode": "replay" if replay is not None else "real",
+        "replay_fixture": str(replay) if replay is not None else None,
+        "provider": provider,
+        "model": model,
+        "qa_model": qa_model,
+        "runs": runs if replay is None else "per fixture",
+        "scenario_count": len(scenarios),
+        "scenarios": [s.id for s in scenarios],
+        "on_qa_reject": on_qa_reject,
+        "started": started.strftime("%Y-%m-%d %H:%M"),
+        "raw_dir": str(raw_dir.relative_to(out)),
+    }
     scenario_results: list[dict[str, Any]] = []
     all_kickoffs: list[dict[str, Any]] = []
+
+    def save(qa_result: dict[str, Any] | None, not_run: list[str]) -> dict[str, Any]:
+        """Write the summary of what has finished so far."""
+        results = {
+            "meta": meta,
+            "answer_key": {
+                "version": key.version,
+                "status": key.status,
+                "reviewed_by": key.reviewed_by,
+                "reviewed_on": key.reviewed_on,
+                "review_status": key.review_status(),
+            },
+            "incomplete": incomplete(
+                scenario_results, qa_result["scores"] if qa_result else None, not_run
+            ),
+            "aggregate": aggregate(scenario_results),
+            "scenarios": scenario_results,
+            "notable": notable(scenario_results),
+            "qa_seeding": (
+                {"scores": qa_result["scores"], "seeds": len(SEEDS)}
+                if qa_result
+                else None
+            ),
+            "usage": _usage(all_kickoffs, prices, meta["mode"]),
+            "outputs": {"markdown": str(md_path), "json": str(json_path)},
+        }
+        _write_json(json_path, results)
+        md_path.write_text(render_markdown(results), encoding="utf-8")
+        return results
+
+    not_run = [s.id for s in scenarios] + (["QA seeding"] if qa_seeding else [])
     for scenario in scenarios:
         canned = replay_runs.get(scenario.id)
         n_runs = len(canned) if canned is not None else runs
@@ -187,11 +263,21 @@ def evaluate(
             record = run_scenario(
                 scenario, i, crews, run_dir, on_qa_reject=on_qa_reject
             )
+            record["meta"] = meta
+            raw_file = run_dir / "run.json"
+            _write_json(raw_file, record)  # before anything else can fail
+            try:
+                write_run_files(record, scenario, run_dir)
+            except Exception as exc:  # reported; the other scenarios still run
+                logger.exception("Files of %s run %d not written", scenario.id, i)
+                record["pipeline"]["files_error"] = f"{type(exc).__name__}: {exc}"
             scored = score_record(record, key, scenario)
             record["scoring"] = scored
-            raw_file = run_dir / "run.json"
-            raw_file.write_text(
-                json.dumps(record, indent=2, default=str), encoding="utf-8"
+            _write_json(raw_file, record)
+            print(
+                f"{scenario.id} run {i}: {record['pipeline']['final_status']}. "
+                f"Files: {run_dir}",
+                flush=True,
             )
             all_kickoffs.extend(record.get("kickoffs") or [])
             run_results.append(
@@ -219,6 +305,8 @@ def evaluate(
                 ),
             }
         )
+        not_run.remove(scenario.id)
+        save(None, not_run)
 
     qa_result: dict[str, Any] | None = None
     if qa_seeding:
@@ -227,52 +315,12 @@ def evaluate(
         )
         qa_runs = 1 if replay is not None else runs
         qa_result = run_qa_seeding(reviewer, qa_runs, raw_dir)
-        (raw_dir / "qa_seeding.json").write_text(
-            json.dumps(qa_result, indent=2, default=str), encoding="utf-8"
-        )
+        _write_json(raw_dir / "qa_seeding.json", qa_result)
         all_kickoffs.extend(
             {"phase": "qa_seed", "token_usage": d.get("token_usage")}
             for d in qa_result["decisions"]
         )
-
-    usage = _usage(all_kickoffs, prices, "replay" if replay is not None else "real")
-    results = {
-        "meta": {
-            "harness_version": evals.HARNESS_VERSION,
-            "mode": "replay" if replay is not None else "real",
-            "replay_fixture": str(replay) if replay is not None else None,
-            "provider": provider,
-            "model": model,
-            "qa_model": qa_model,
-            "runs": runs if replay is None else "per fixture",
-            "scenario_count": len(scenarios),
-            "scenarios": [s.id for s in scenarios],
-            "on_qa_reject": on_qa_reject,
-            "started": started.strftime("%Y-%m-%d %H:%M"),
-            "raw_dir": str(raw_dir.relative_to(out)),
-        },
-        "answer_key": {
-            "version": key.version,
-            "status": key.status,
-            "reviewed_by": key.reviewed_by,
-            "reviewed_on": key.reviewed_on,
-            "review_status": key.review_status(),
-        },
-        "incomplete": incomplete(
-            scenario_results, qa_result["scores"] if qa_result else None
-        ),
-        "aggregate": aggregate(scenario_results),
-        "scenarios": scenario_results,
-        "notable": notable(scenario_results),
-        "qa_seeding": (
-            {"scores": qa_result["scores"], "seeds": len(SEEDS)} if qa_result else None
-        ),
-        "usage": usage,
-        "outputs": {"markdown": str(md_path), "json": str(json_path)},
-    }
-    json_path.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
-    md_path.write_text(render_markdown(results), encoding="utf-8")
-    return results
+    return save(qa_result, [])
 
 
 def _usage(

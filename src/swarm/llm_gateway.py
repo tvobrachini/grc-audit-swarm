@@ -188,6 +188,8 @@ class LLMCallReceipt:
     cost_usd: float
     latency_ms: float
     timestamp: str
+    served_model: str = ""  # model name in the provider's reply, if it gave one
+    tokens_estimated: bool = False  # the provider left out a token count
 
 
 _PROVIDER_CONFIG: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -398,8 +400,8 @@ class ZeroFrameworkLLMGateway:
         schema_hash = _sha256_text(schema_json)
 
         raw_json_str: str
-        in_tok = max(1, len(combined_prompt) // 4)
-        out_tok = 0
+        in_tok = out_tok = 0
+        served_model = ""
 
         if self._completion_fn is not None:
             result = self._completion_fn(
@@ -418,20 +420,20 @@ class ZeroFrameworkLLMGateway:
                 raw_json_str = str(result)
                 parsed = response_model.model_validate_json(raw_json_str)
         else:
-            raw_json_str, in_tok, out_tok = self._invoke_httpx(
+            raw_json_str, in_tok, out_tok, served_model = self._invoke_httpx(
                 spec=spec,
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 schema_json=schema_json,
-                default_in_tok=in_tok,
                 api_key=api_key,
                 base_url=base_url,
                 timeout=timeout,
             )
             parsed = response_model.model_validate_json(raw_json_str)
 
-        if out_tok == 0:
-            out_tok = max(1, len(raw_json_str) // 4)
+        tokens_estimated = not (in_tok and out_tok)
+        in_tok = in_tok or max(1, len(combined_prompt) // 4)
+        out_tok = out_tok or max(1, len(raw_json_str) // 4)
 
         latency_ms = round((time.monotonic() - t0) * 1000.0, 2)
         cost_usd = round(
@@ -457,6 +459,8 @@ class ZeroFrameworkLLMGateway:
             cost_usd=cost_usd,
             latency_ms=latency_ms,
             timestamp=datetime.datetime.now(datetime.UTC).isoformat(),
+            served_model=served_model,
+            tokens_estimated=tokens_estimated,
         )
         self.receipts.append(receipt)
         return parsed
@@ -468,11 +472,11 @@ class ZeroFrameworkLLMGateway:
         system_prompt: str,
         user_prompt: str,
         schema_json: str,
-        default_in_tok: int,
         api_key: str | None,
         base_url: str | None,
         timeout: float,
-    ) -> tuple[str, int, int]:
+    ) -> tuple[str, int, int, str]:
+        """(reply, input tokens, output tokens, served model); 0 or "" if not reported."""
         provider, model_name = _resolve_provider_and_model(spec.model_id)
         url = _resolve_endpoint_url(provider, base_url)
         resolved_key = _resolve_api_key(provider, api_key)
@@ -530,15 +534,11 @@ class ZeroFrameworkLLMGateway:
             raw_content: Any = "\n".join(text_parts) if text_parts else blocks
             raw_json_str = _extract_json_text(raw_content)
             usage = data.get("usage") or {}
-            in_tok = int(
-                usage.get("input_tokens")
-                or usage.get("prompt_tokens")
-                or default_in_tok
-            )
+            in_tok = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
             out_tok = int(
                 usage.get("output_tokens") or usage.get("completion_tokens") or 0
             )
-            return raw_json_str, in_tok, out_tok
+            return raw_json_str, in_tok, out_tok, str(data.get("model") or "")
 
         headers = {"content-type": "application/json"}
         if resolved_key:
@@ -578,9 +578,9 @@ class ZeroFrameworkLLMGateway:
         message = choices[0].get("message", {}) if choices else {}
         raw_json_str = _extract_json_text(message.get("content", ""))
         usage = data.get("usage") or {}
-        in_tok = int(usage.get("prompt_tokens") or default_in_tok)
+        in_tok = int(usage.get("prompt_tokens") or 0)
         out_tok = int(usage.get("completion_tokens") or 0)
-        return raw_json_str, in_tok, out_tok
+        return raw_json_str, in_tok, out_tok, str(data.get("model") or "")
 
 
 # 529 is Anthropic's "overloaded" status.
