@@ -95,13 +95,19 @@ def test_skip_aws_injects_papers_via_state_machine(run_monitor):
     flow = AuditFlow(initial_status="WAITING_HUMAN_GATE_1")
     flow.state.theme = "AWS S3"
     flow.state.racm_plan = make_racm()
+    extra = make_racm().risks[0].controls[0]
+    extra.control_id = "CTRL-02"
+    flow.state.racm_plan.risks[0].controls.append(extra)
     assert run_monitor.run_phase2(flow, skip_aws=True) is True
     # The injected mock evidence is in the vault, so Gate 2 can be approved.
     assert flow.unverified_evidence() == []
     assert flow.state.status == "WAITING_HUMAN_GATE_2"
     assert flow.machine.status.value == "WAITING_HUMAN_GATE_2"
     assert flow.state.working_papers is not None
-    assert flow.state.working_papers.findings[0].control_id == "CTRL-01"
+    assert [f.control_id for f in flow.state.working_papers.findings] == [
+        "CTRL-01",
+        "CTRL-02",
+    ]
 
 
 def test_missing_racm_reports_failure(run_monitor):

@@ -146,12 +146,43 @@ class TestApproveIdempotency:
         executor.submit.assert_not_called()
 
     def test_gate_3_twice_is_409(self, client, executor):
-        sid = _new_session("WAITING_HUMAN_GATE_3", report=True)
+        sid = _new_session("WAITING_HUMAN_GATE_3", papers=True, report=True)
         assert _approve(client, sid, gate=3).status_code == 200
         assert _approve(client, sid, gate=3).status_code == 409
         saved = session_manager.get_session(sid)
         assert saved["status"] == "COMPLETED"
         assert saved["state_snapshot"]["status"] == "COMPLETED"
+
+    def test_gate_3_lists_a_control_without_a_working_paper(self, client, executor):
+        sid = _new_session("WAITING_HUMAN_GATE_3", papers=True, report=True)
+        flow = get_flow(sid)
+        extra = make_racm().risks[0].controls[0]
+        extra.control_id = "CTRL-02"
+        flow.state.racm_plan.risks[0].controls.append(extra)
+        resp = _approve(client, sid, gate=3)
+        assert resp.status_code == 409
+        assert [
+            (m["subject_id"], m["required"]) for m in resp.json()["missing_decisions"]
+        ] == [("CTRL-02", ["scope_limitation"])]
+        assert flow.state.status == "WAITING_HUMAN_GATE_3"
+
+    def test_duplicate_findings_block_gate_2_and_the_override(self, client, executor):
+        for status in ("WAITING_HUMAN_GATE_2", "QA_REJECTED_PHASE_2"):
+            sid = _new_session(status, papers=True)
+            papers = get_flow(sid).state.working_papers
+            papers.findings.append(papers.findings[0])
+            if status == "WAITING_HUMAN_GATE_2":
+                resp = _approve(client, sid, gate=2)
+            else:
+                resp = client.post(
+                    f"/api/sessions/{sid}/qa-override",
+                    headers=AUTH,
+                    json={"phase": 2, "human_id": "alice", "reason": "Accept"},
+                )
+            assert resp.status_code == 409
+            assert "more than one finding" in resp.json()["detail"]
+            assert get_flow(sid).state.status == status
+        executor.submit.assert_not_called()
 
     def test_blank_approver_is_422(self, client, executor):
         sid = _new_session("WAITING_HUMAN_GATE_1")

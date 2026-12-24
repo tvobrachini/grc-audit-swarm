@@ -248,6 +248,15 @@ class TestDemoMethodology:
         assert DEMO_LABEL in evaluation.rationale
         assert "Scope limitations (not tested): CTRL-03" in report.detailed_report
 
+    def test_exception_without_the_preliminary_flag_is_evaluated(self):
+        """Gate 3 needs every Exception covered, whatever the flag says."""
+        papers = demo_working_papers("", racm_test_plan(demo_racm()))
+        finding = next(f for f in papers.findings if f.control_id == "CTRL-02")
+        finding.preliminary_deficiency = False
+        report = demo_final_report("S3", papers.model_dump_json())
+        [evaluation] = report.deficiency_evaluations
+        assert evaluation.related_findings == ["CTRL-02"]
+
     def test_icfr_scope_uses_icfr_scale(self, demo_env, no_real_crews):
         flow = AuditFlow()
         flow.state.theme = "SOX ITGC"
@@ -302,7 +311,7 @@ class TestFlow:
             "Gate 2 (Fieldwork)",
             "Gate 3 (Reporting)",
         ]
-        assert len(events) == 5 + 3 + 6
+        assert len(events) == 5 + 3 + 5
         assert flow.state.final_report is not None
         for crew in no_real_crews:
             crew.assert_not_called()

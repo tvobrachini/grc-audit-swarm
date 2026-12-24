@@ -63,9 +63,9 @@ def check_budget_safety():
         )
 
     except (ClientError, NoCredentialsError) as e:
-        print(f"Error connecting to AWS: {e}")
+        print(f"Error connecting to AWS: {_redact_account_ids(str(e))}")
     except Exception as e:  # noqa: BLE001
-        print(f"Unexpected error: {e}")
+        print(f"Unexpected error: {_redact_account_ids(str(e))}")
 
 
 if __name__ == "__main__":
