@@ -124,8 +124,11 @@ jobs:
         run: uv export --frozen --no-hashes --no-emit-project --format requirements-txt -o /tmp/requirements.txt
 
       - name: Dependency Vulnerability Scan (pip-audit)
+        # CVE-2026-137940 (pillow, via pdfplumber): a crash in ImageMath divide
+        # and modulo. Nothing here, in pdfplumber or in pdfminer uses ImageMath.
+        # No fixed release yet; remove the ignore once Pillow ships one.
         run: |
-          uvx pip-audit -r /tmp/requirements.txt --disable-pip --no-deps
+          uvx pip-audit -r /tmp/requirements.txt --disable-pip --no-deps --ignore-vuln CVE-2026-137940
 
   frontend:
     name: frontend

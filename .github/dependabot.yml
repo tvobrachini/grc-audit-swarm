@@ -9,11 +9,30 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # Listed by name (the dev group in pyproject.toml): the docs do not list
+      # uv as supporting `dependency-type` in groups.
+      python-dev:
+        patterns:
+          - "bandit"
+          - "jsonschema"
+          - "moto"
+          - "pre-commit"
+          - "pyright"
+          - "pytest"
+          - "pytest-*"
+          - "regex"
+          - "ruff"
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm" # Frontend (React) dependencies
     directory: "/frontend"
     schedule:
       interval: "weekly"
+    groups:
+      npm-minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
     ignore:
       # @types/node must match the Node.js major we run (24, see
       # frontend/Dockerfile and NODE_VERSION in ci.yml); bump it with Node.
@@ -28,6 +47,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      github-actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "docker" # Root Dockerfile base image
     directory: "/"
