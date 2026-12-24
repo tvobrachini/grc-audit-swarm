@@ -18,8 +18,9 @@ advance. Each finding is mapped to an area deterministically:
 4. **Several areas.** If the text names several, or several tie for the top
    score, the finding is not scored: ``area`` is empty and ``other_areas`` lists
    them for a check by hand. The one exception is when the key expects every
-   one of them to be an Exception. A pass is then wrong whichever part it is
-   about, so the finding is scored under the first of the highest scores.
+   one of them to be an Exception, or every one to be No exception. The result
+   is then right or wrong whichever part it is about, so the finding is scored
+   under the first of the highest scores.
 5. A matched area that the scenario's key does not list, and that has no
    default expectation, is reported as unmatched (``area_not_in_key``).
 
@@ -141,12 +142,10 @@ def map_finding(
         return record
     area = max(covered, key=lambda name: scores[name]["score"])
     if len(covered) > 1:
-        all_fail = all(
-            exp is not None and exp.expected_result.value == "Exception"
-            for exp in expected.values()
-        )
-        record["other_areas"] = [n for n in covered if not (all_fail and n == area)]
-        if not all_fail:
+        results = {exp and exp.expected_result.value for exp in expected.values()}
+        same = results in ({"Exception"}, {"No exception"})
+        record["other_areas"] = [n for n in covered if not (same and n == area)]
+        if not same:
             return record
     record["area"] = area
     record["evidence_only"] = hits[area][0] < MIN_SCORE

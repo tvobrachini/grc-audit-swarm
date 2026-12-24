@@ -149,9 +149,15 @@ def score_finding(
         score["citation_relevant"] = (
             citation.get("source") in key.areas[area].evidence_sources
         )
-    # A pass needs a verified quote from evidence that covers the control.
+    # A pass needs a verified quote from evidence that covers the control: every
+    # area of it, if it covers several.
+    covered = [area, *(o["area"] for o in score["other_areas"])]
     score["unsupported_pass"] = actual["result"] == NO_EXCEPTION and not (
-        expected != NOT_TESTED and score.get("citation_relevant")
+        expected != NOT_TESTED
+        and citation.get("verified")
+        and all(
+            citation.get("source") in key.areas[a].evidence_sources for a in covered
+        )
     )
     return score
 

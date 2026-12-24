@@ -2,7 +2,7 @@
 
 The control description decides the area; the test steps count only when the
 description matches none. A description that covers several areas is scored
-only if the key expects every one of them to be an exception.
+only if the key expects the same result, Exception or No exception, for all.
 """
 
 import pytest
@@ -113,6 +113,54 @@ def test_a_control_whose_areas_should_all_fail_is_scored(
     assert failed["outcome"] == "correct_exception"
     # Both directions count, or the false-pass rate would only see the passes.
     assert (counts["false_pass"], counts["expected_exception"]) == (0, 1)
+
+
+PASSWORD_AND_MFA = (
+    "The IAM password policy requires length 14 and MFA is enforced for all IAM users."
+)
+ROOT_MFA_AND_KEYS = "The root user has MFA enabled and no root access keys exist."
+
+
+@pytest.mark.parametrize(
+    "version,scenario,description",
+    [
+        ("v1", "s02", PASSWORD_AND_MFA),
+        ("v1.1", "s02", PASSWORD_AND_MFA),
+        ("v1.1", "s13", "MFA is enabled for the root user and for all IAM users."),
+        ("v1.1", "s13", ROOT_MFA_AND_KEYS),
+    ],
+)
+def test_a_control_whose_areas_should_all_pass_is_scored(
+    version, scenario, description
+):
+    passed, counts, _ = _run(version, scenario, description)
+    assert (passed["outcome"], passed["conclusion_correct"]) == (
+        "correct_no_exception",
+        True,
+    )
+    assert counts["possible_false_pass"] == 0
+    failed, counts, _ = _run(version, scenario, description, "Exception")
+    assert failed["outcome"] == "false_fail"
+    assert (counts["false_fail"], counts["expected_no_exception"]) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "version,scenario,description,source,unsupported",
+    [
+        # One cited record cannot show both the policy and the MFA devices.
+        ("v1", "s02", PASSWORD_AND_MFA, POLICY, True),
+        ("v1", "s02", PASSWORD_AND_MFA, MFA, True),
+        ("v1.1", "s01", PASSWORD_AND_MFA, POLICY, True),
+        # The root summary shows both root MFA and root access keys.
+        ("v1.1", "s13", ROOT_MFA_AND_KEYS, ROOT, False),
+    ],
+)
+def test_a_pass_on_several_areas_needs_evidence_that_covers_them_all(
+    version, scenario, description, source, unsupported
+):
+    score, counts, _ = _run(version, scenario, description, source=source)
+    assert score["unsupported_pass"] is unsupported
+    assert (counts["passes"], counts["passes_without_evidence"]) == (1, unsupported)
 
 
 @pytest.mark.parametrize("version", KEYS)

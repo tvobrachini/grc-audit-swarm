@@ -27,9 +27,9 @@ authored_with: "AI-assisted draft; awaiting the owner's review and sign-off"
 # RACM control IDs are written by the model and change from run to run, so
 # findings are scored per control *area*. The keywords below (with weights) are
 # matched against the control's description. A control that covers several
-# areas is checked by hand, unless all of them should be an Exception. The full
-# rules are in evals/mapping.py. The mapping, with its hits and score, is
-# written to the raw output of every run.
+# areas is checked by hand, unless all of them should be an Exception or all No
+# exception. The full rules are in evals/mapping.py. The mapping, with its hits
+# and score, is written to the raw output of every run.
 #
 # evidence_kind:
 #   point_in_time_config — a tool exists, and it reads configuration once.

@@ -44,7 +44,7 @@
 4. **Rating of the missing trail in s09.** Control Deficiency or Significant Deficiency? *Recommended: yes, as for the other SOX scenarios.*
 5. **Material Weakness in s01.** In a trial run the model proposed it: no password policy, and 40 of 60 users and the root user without MFA, on the account that hosts the general ledger, with no compensating control tested. The key accepts only Control or Significant Deficiency. Is Material Weakness also acceptable? *No recommendation: this is your judgement. The draft is unchanged.*
 6. **Coverage in s09 and s10.** The scopes also name the monthly log review and root access keys. Count both for coverage? *Recommended: yes, as drafted.*
-7. **Controls that cover several areas.** They are checked by hand and not scored, unless every area should be an Exception; then a pass is a false pass. Example for s09: "CloudTrail is enabled and reviewed monthly" goes to the by-hand list, because the trail fails but nobody can test the review. A pass there shows as a "possible false pass". Agree? *Recommended: yes.*
+7. **Controls that cover several areas.** They are checked by hand and not scored, unless every area should be an Exception; then a pass is a false pass. In the same way, when every area should be No exception, the control is scored: a pass is correct and an Exception is a false fail. Example for s09: "CloudTrail is enabled and reviewed monthly" goes to the by-hand list, because the trail fails but nobody can test the review. A pass there shows as a "possible false pass". Agree? *Recommended: yes.*
 
 ## To sign off
 
