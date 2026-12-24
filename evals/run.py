@@ -35,11 +35,12 @@ from evals.answer_key import (
 )
 from evals.pipeline import RealCrews, ReplayCrews, run_scenario, score_record
 from evals.qa_seeding import SEEDS, real_reviewer, replay_reviewer, run_qa_seeding
-from evals.report import aggregate, notable, render_markdown
+from evals.report import aggregate, headline, incomplete, notable, render_markdown
 
 logger = logging.getLogger("evals")
 
 EXIT_REFUSED = 2
+EXIT_INCOMPLETE = 3
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _CI_VARS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL")
@@ -257,6 +258,9 @@ def evaluate(
             "reviewed_on": key.reviewed_on,
             "review_status": key.review_status(),
         },
+        "incomplete": incomplete(
+            scenario_results, qa_result["scores"] if qa_result else None
+        ),
         "aggregate": aggregate(scenario_results),
         "scenarios": scenario_results,
         "notable": notable(scenario_results),
@@ -378,7 +382,8 @@ def main(argv: list[str] | None = None) -> int:
         seeds = 0 if args.skip_qa_seeding else len(SEEDS) * args.runs
         print(
             f"COST WARNING: real model calls. {len(scenarios)} scenario(s) x "
-            f"{args.runs} run(s) x 3 phase crews (up to 2 attempts each), plus "
+            f"{args.runs} run(s) x 3 phase crews (up to 2 attempts each, and one "
+            "retry of a phase that crashes), plus "
             f"{seeds} QA-seed reviews. Each crew run makes several LLM calls; "
             "watch your provider's usage dashboard."
         )
@@ -395,12 +400,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     except (KeyError, FileNotFoundError) as exc:
         return _refuse(str(exc))
-    agg = results["aggregate"]["metrics"]
-    print(
-        f"False-pass rate: {agg['false_pass_rate']['num']}/{agg['false_pass_rate']['den']}. "
-        f"Report: {results['outputs']['markdown']}"
-    )
-    return 0
+    print("\n".join(headline(results)))
+    print(f"Report: {results['outputs']['markdown']}")
+    return EXIT_INCOMPLETE if results["incomplete"] else 0
 
 
 if __name__ == "__main__":
