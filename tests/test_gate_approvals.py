@@ -7,6 +7,7 @@ completed before Gate 3 was recorded.
 """
 
 import base64
+import hashlib
 import json
 import os
 import uuid
@@ -21,7 +22,7 @@ from flow_builders import (  # type: ignore[import-not-found]
 from review_helpers import record_flow_decisions  # type: ignore[import-not-found]
 
 from api.exports import ExportContext, oscal_json, report_markdown
-from api.job_store import set_flow
+from api.job_store import remove_flow, set_flow
 from swarm import session_manager
 from swarm import trail as audit_trail
 from swarm.audit_flow import AuditFlow
@@ -36,6 +37,7 @@ GATE_1 = "Gate 1 (Planning)"
 GATE_2 = "Gate 2 (Fieldwork)"
 GATE_3 = "Gate 3 (Reporting)"
 CONCLUSION = "engagement_conclusion"
+EXPORTS = ("racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json")
 RESPONSE = {
     "text": "Agreed.",
     "agreement": "agree",
@@ -176,7 +178,7 @@ def test_completed_without_a_gate_3_approval_is_reported(key, anchored, build):
     assert "COMPLETED" in result["detail"] and GATE_3 in result["detail"]
     assert _get(sid, "/trail/verify").json()["status"] == "approval_missing"
     assert _get(sid).json()["trail_verification"]["status"] == "approval_missing"
-    for name in ("racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json"):
+    for name in EXPORTS:
         assert _get(sid, f"/export/{name}").status_code == 409
 
 
@@ -324,13 +326,122 @@ def test_a_changed_artifact_that_cannot_be_read_is_reported(key, field):
     broken = {**_dump(getattr(flow.state, field)), "theme": ["x"]}
     broken |= {"risks": "x", "findings": "x", "executive_summary": ["x"]}
     sid, flow = _edited_on_disk(flow, status="COMPLETED", **{field: broken})
+    remove_flow(sid)  # only readable audits are kept in memory
     assert flow.unreadable_artifacts == {field: broken}
     result = flow.verify_trail()
     assert result["status"] == "artifact_changed"
     assert _get(sid, "/trail/verify").json()["status"] == "artifact_changed"
-    for name in ("racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json"):
+    for name in EXPORTS:
         r = _get(sid, f"/export/{name}")
         assert r.status_code == 409 and "artifact_changed" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("old", [False, True], ids=["now", "before digests"])
+def test_exports_need_a_readable_plan(monkeypatch, old):
+    """Without it, none could name a control that has no working paper."""
+    from swarm.state import repository
+
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    if old:
+        _as_old(flow, OLD["before digests"])
+    sid, _ = _edited_on_disk(flow, status="COMPLETED")
+    remove_flow(sid)
+    for name in EXPORTS:
+        assert _get(sid, f"/export/{name}").status_code == 200
+    monkeypatch.setitem(repository._ARTIFACT_FIELDS, "racm_plan", WorkingPaperSchema)
+    expected = "legacy_unchained" if old else "ok"
+    assert _get(sid, "/trail/verify").json()["status"] == expected
+    for name in EXPORTS:
+        r = _get(sid, f"/export/{name}")
+        assert r.status_code == 409
+        assert "the stored plan (racm_plan) cannot be read" in r.json()["detail"]
+
+
+def test_an_audit_without_a_plan_is_exported():
+    flow = _at_gate_2()
+    flow.state.approval_trail, flow.state.review_decisions = [], []
+    sid, _ = _edited_on_disk(flow, status="WAITING_HUMAN_GATE_2", racm_plan=None)
+    remove_flow(sid)
+    assert _get(sid, "/export/working-papers.xlsx").status_code == 200
+
+
+def _entry_without_the_key(trail: list[dict[str, str]], alg: str) -> dict[str, str]:
+    """An entry that links to the trail, by someone who does not have the key."""
+    entry = {
+        "gate": "Note",
+        "human": "x",
+        "timestamp": "2026-12-25T10:00:00+00:00",
+        "action": "note",
+        "hash_alg": alg,
+        "prev_hash": trail[-1]["entry_hash"],
+    }
+    digest = hashlib.sha256(audit_trail.canonical_entry(entry)).hexdigest()
+    return {**entry, "entry_hash": digest}
+
+
+@pytest.mark.parametrize("edit", ["conclusion", "cut", "entry removed"])
+@pytest.mark.parametrize("alg", [audit_trail.ALG_PLAIN, audit_trail.ALG_KEYED])
+def test_an_entry_the_key_cannot_verify_hides_no_change(monkeypatch, alg, edit):
+    if alg == audit_trail.ALG_PLAIN:
+        monkeypatch.setenv("VAULT_ENCRYPTION_KEY", KEY)
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    _respond(flow)
+    state = json.loads(flow.state.model_dump_json())
+    trail, decisions = state["approval_trail"], state["review_decisions"]
+    if edit == "conclusion":
+        [conclusion] = [d for d in decisions if d["decision_type"] == CONCLUSION]
+        conclusion["values"]["conclusion"] = "Satisfactory"
+        expected = "artifact_changed"  # sealed by the Gate 3 approval
+    elif edit == "cut":
+        trail.pop(), decisions.pop()
+        expected = "anchor_mismatch"
+    else:
+        del trail[1]
+        expected = "broken"
+    trail.append(_entry_without_the_key(trail, alg))
+    sid, _ = _edited_on_disk(
+        flow, status="COMPLETED", approval_trail=trail, review_decisions=decisions
+    )
+    remove_flow(sid)
+    result = _get(sid, "/trail/verify").json()
+    assert result["status"] == expected
+    assert "intact" not in result["detail"]
+    for name in EXPORTS:
+        assert _get(sid, f"/export/{name}").status_code == 409
+
+
+def _edit_last_decision(flow: AuditFlow) -> None:
+    decisions = flow.state.review_decisions
+    decisions[-1] = decisions[-1].model_copy(update={"rationale": "edited"})
+
+
+def test_a_change_in_a_keyed_trail_is_found_without_the_key(monkeypatch):
+    """What only links entries or names a digest needs no key."""
+    monkeypatch.setenv("VAULT_ENCRYPTION_KEY", KEY)
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    monkeypatch.delenv("VAULT_ENCRYPTION_KEY")
+    assert flow.verify_trail()["status"] == "key_unavailable"
+    trail = flow.state.approval_trail
+    flow.state.approval_trail = trail[:2] + trail[3:]
+    assert flow.verify_trail()["status"] == "broken"
+    flow.state.approval_trail = trail
+    _edit_last_decision(flow)
+    assert flow.verify_trail()["status"] == "artifact_changed"
+    assert "intact" not in flow.verify_trail()["detail"]
+
+
+def test_a_changed_response_is_found_without_the_key(monkeypatch):
+    monkeypatch.setenv("VAULT_ENCRYPTION_KEY", KEY)
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    _respond(flow)
+    monkeypatch.delenv("VAULT_ENCRYPTION_KEY")
+    _edit_last_decision(flow)
+    result = flow.verify_trail()
+    assert result["status"] == "decision_changed" and "intact" not in result["detail"]
 
 
 def _respond(flow: AuditFlow) -> None:

@@ -57,6 +57,7 @@ What it does not detect on its own
       anchor. The anchor only helps if an editor cannot also rewrite the
       anchor file (ship it to separate storage for that);
     * with the unkeyed variant, an editor who recomputes the whole chain;
+    * an edited keyed entry when the key is not set (``key_unavailable``);
     * anything about *who* acted. Each entry written since ADR-012 carries
       ``identity_source``: ``declared`` (the name was typed by the caller)
       or ``authenticated`` (the name a reviewer token belongs to). The hash
@@ -270,6 +271,9 @@ def verify_trail(
 ) -> dict[str, Any]:
     """Recompute the chain and report the first problem found.
 
+    ``unkeyed`` and ``key_unavailable`` come last, after every check that needs
+    no key.
+
     Args:
         trail: the approval trail entries, oldest first.
         anchor: optional ``{"count": n, "head_hash": h}`` recorded elsewhere
@@ -361,6 +365,7 @@ def verify_trail(
 
     key = _trail_key()
     keyed_entries = 0
+    first_unverifiable: int | None = None  # keyed, but there is no key
     last_plain: int | None = None
     expected_prev: str | None = None
     for i in range(first, len(trail)):
@@ -380,28 +385,23 @@ def verify_trail(
 
         if not stored_hash or alg not in (ALG_KEYED, ALG_PLAIN):
             return broken("missing or unknown hash fields.")
-        if alg == ALG_KEYED and key is None:
+        unverifiable = alg == ALG_KEYED and key is None
+        if unverifiable and first_unverifiable is None:
             if missing:
                 return approval_missing()
-            return _result(
-                STATUS_KEY_UNAVAILABLE,
-                trail,
-                first_broken_index=None,
-                legacy_entries=first,
-                anchored=anchored,
-                detail=(
-                    f"Entry {i} is keyed (hmac-sha256) but VAULT_ENCRYPTION_KEY is "
-                    "not set, so the trail cannot be verified."
-                ),
-            )
+            first_unverifiable = i
         if expected_prev is None:
-            expected_prev = _legacy_seal(list(trail[:first]), alg, key)
+            expected_prev = (
+                str(entry.get("prev_hash", ""))
+                if unverifiable and first
+                else _legacy_seal(list(trail[:first]), alg, key)
+            )
         if not hmac.compare_digest(str(entry.get("prev_hash", "")), expected_prev):
             return broken(
                 "prev_hash does not match the previous entry "
                 "(an entry was removed, inserted or reordered before this one)."
             )
-        if not hmac.compare_digest(
+        if not unverifiable and not hmac.compare_digest(
             _digest(canonical_entry(entry), alg, key), str(stored_hash)
         ):
             return broken("content does not match its entry_hash (edited).")
@@ -440,13 +440,24 @@ def verify_trail(
                 ),
             )
 
-    all_keyed = keyed_entries == len(trail) - first
-    if key is not None and last_plain is not None:
+    # What the key cannot confirm is reported last: one such entry, which anyone
+    # can append, must not hide a change that is found without the key.
+    unconfirmed: dict[str, Any] | None = None
+    if first_unverifiable is not None:
+        unconfirmed = _result(
+            STATUS_KEY_UNAVAILABLE,
+            trail,
+            legacy_entries=first,
+            anchored=anchored,
+            detail=(
+                f"Entry {first_unverifiable} is keyed (hmac-sha256) but "
+                "VAULT_ENCRYPTION_KEY is not set, so the trail cannot be verified."
+            ),
+        )
+    elif key is not None and last_plain is not None:
         # Unkeyed entries not sealed by a later keyed entry: indistinguishable
         # from entries recomputed by someone without the key.
-        if missing:
-            return approval_missing()
-        return _result(
+        unconfirmed = _result(
             STATUS_UNKEYED,
             trail,
             legacy_entries=first,
@@ -457,7 +468,15 @@ def verify_trail(
                 "recomputed without it — they cannot be verified as untampered."
             ),
         )
+    if unconfirmed and missing:
+        return approval_missing()
 
+    all_keyed = not unconfirmed and keyed_entries == len(trail) - first
+    chain = (
+        "The key does not confirm the whole chain, and "
+        if unconfirmed
+        else "The chain is intact, but "
+    )
     decision_list = list(decisions) if decisions is not None else None
     changed = (
         changed_since_approval(trail, artifacts, decision_list)
@@ -477,9 +496,9 @@ def verify_trail(
             changed=changed,
             decisions_changed=decision_problems,
             detail=(
-                "The chain is intact, but these approved artifacts (or the "
-                "reviewer decisions sealed with them) no longer match the digest "
-                "recorded at approval: " + ", ".join(changed) + "."
+                chain + "these approved artifacts (or the reviewer decisions "
+                "sealed with them) no longer match the digest recorded at "
+                "approval: " + ", ".join(changed) + "."
             ),
         )
     if missing:
@@ -497,10 +516,14 @@ def verify_trail(
             anchored=anchored,
             decisions_changed=decision_problems,
             detail=(
-                "The chain is intact, but reviewer decisions do not match their "
-                "trail entries: " + "; ".join(decision_problems) + "."
+                chain
+                + "reviewer decisions do not match their trail entries: "
+                + "; ".join(decision_problems)
+                + "."
             ),
         )
+    if unconfirmed:
+        return unconfirmed
 
     note = (
         f" Entries 0-{first - 1} predate chaining; they are sealed from entry "

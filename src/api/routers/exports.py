@@ -10,7 +10,8 @@ shows a change (``broken``, ``truncated``, ``anchor_mismatch``,
 instead of a clean-looking export. Other statuses (``ok``, ``legacy_unchained``,
 ``unkeyed``, ``key_unavailable``) export, and the status is written into the
 report (a line under "Approval Trail") and the OSCAL document (a
-``trail-verification-status`` prop on each result).
+``trail-verification-status`` prop on each result). A stored plan that cannot
+be read gets 409 as well.
 """
 
 from typing import Any
@@ -69,6 +70,14 @@ def _load(session_id: str) -> tuple[AuditFlow, ExportContext, dict[str, Any]]:
                 )
             flow = loaded.flow
         verification = _verified_trail(session_id, flow)
+    if "racm_plan" in flow.unreadable_artifacts:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Export refused: the stored plan (racm_plan) cannot be read, so "
+                "controls without a working paper could not be reported."
+            ),
+        )
     ctx = ExportContext(
         session_id=session_id,
         session_name=str(data.get("name", session_id)),
