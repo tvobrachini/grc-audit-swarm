@@ -54,6 +54,16 @@ _MIN_QUOTE_LENGTH = 15
 # cannot be passed off as a result.
 WHOLE_LINES = "whole_lines"
 
+# Fields of an AWS record that name a resource.
+RESOURCE_NAME_KEYS = {"UserName", "Bucket", "Name", "KeyId", "DetectorId"}
+# Fields that, like a name or an ARN, say what was read and not what was found.
+_LABEL_KEYS = RESOURCE_NAME_KEYS | {"AccessKeyIdSuffix", "Region", "HomeRegion"}
+
+# One field per line, as ``swarm.tools.aws_checks.to_payload`` writes a record.
+_FIELD_RE = re.compile(r'\s*"(\w+)": ')
+_VERDICT_RE = re.compile(r'"Verdict": "(\w+)"')
+_PASSING_VERDICTS = {"PASS", "NOT_PUBLIC"}
+
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -247,6 +257,34 @@ def _quote_matches(quote: str, text: str, record: dict[str, Any]) -> bool:
     )
 
 
+def _only_names_a_resource(quote: str, payload: str) -> bool:
+    """Whether the quote, somewhere it occurs, shows only names, ARNs or ids.
+
+    Each line is read whole to tell which field a cut quote is from, but only
+    the quoted part of its value counts as shown.
+    """
+
+    def shows_a_value(start: int, end: int) -> bool:
+        pos = payload.rfind("\n", 0, start) + 1
+        while pos < end:
+            line_end = payload.find("\n", pos)
+            line_end = len(payload) if line_end == -1 else line_end
+            field = _FIELD_RE.match(payload, pos, line_end)
+            key = field[1] if field else ""
+            shown = payload[
+                max(start, field.end() if field else pos) : min(end, line_end)
+            ]
+            label = key in _LABEL_KEYS or key.lower().endswith("arn")
+            if not label and re.search(r"\w|\[\]", shown):
+                return True
+            pos = line_end + 1
+        return False
+
+    return not all(
+        shows_a_value(*m.span()) for m in re.finditer(re.escape(quote), payload)
+    )
+
+
 def _write_record_atomically(filepath: str, record: dict[str, Any]) -> None:
     """Write a vault record via a temp file in the same dir + os.replace, so a
     crash never leaves a truncated record behind."""
@@ -370,13 +408,27 @@ class EvidenceAssuranceProtocol:
         :func:`record_session_id`) is rejected. Unbound records (written
         before session binding) are still accepted.
         """
-        if not _UUID_RE.fullmatch(vault_id):
-            return False
-
         if not exact_quote_claim or not exact_quote_claim.strip():
             return False
         if len(" ".join(exact_quote_claim.split())) < _MIN_QUOTE_LENGTH:
             return False
+        verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
+        if verified is None:
+            return False
+        payload, evidence_record = verified
+        return any(
+            _quote_matches(exact_quote_claim, part, evidence_record)
+            for part in _quotable_parts(payload, evidence_record)
+        )
+
+    @staticmethod
+    def _verified_record(
+        vault_id: str, session_id: str | None
+    ) -> tuple[str, dict[str, Any]] | None:
+        """(decrypted payload, record) of a record whose digest still matches
+        and that is not bound to another session, else None."""
+        if not _UUID_RE.fullmatch(vault_id):
+            return None
 
         evidence_dir = EvidenceAssuranceProtocol._evidence_dir()
         filepath = os.path.join(evidence_dir, f"{vault_id}.json")
@@ -384,10 +436,10 @@ class EvidenceAssuranceProtocol:
         resolved = os.path.realpath(filepath)
         expected_dir = os.path.realpath(evidence_dir)
         if os.path.commonpath([expected_dir, resolved]) != expected_dir:
-            return False
+            return None
 
         if not os.path.exists(filepath):
-            return False
+            return None
 
         try:
             with open(filepath, "r", encoding="utf-8") as f:
@@ -397,7 +449,7 @@ class EvidenceAssuranceProtocol:
             if evidence_record.get("encrypted"):
                 fernet = _get_fernet()
                 if fernet is None:
-                    return False
+                    return None
                 payload = fernet.decrypt(payload.encode("ascii")).decode("utf-8")
 
             # Metadata (if any) was folded into the digest at registration
@@ -409,7 +461,7 @@ class EvidenceAssuranceProtocol:
             if "hmac_sha256" in evidence_record:
                 key_b64 = os.environ.get("VAULT_ENCRYPTION_KEY")
                 if not key_b64:
-                    return False
+                    return None
                 expected = _keyed_digest(digest_input, key_b64)
                 stored = evidence_record["hmac_sha256"]
             else:
@@ -418,7 +470,7 @@ class EvidenceAssuranceProtocol:
                 expected = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
                 stored = evidence_record["sha256"]
             if not hmac.compare_digest(expected, str(stored)):
-                return False
+                return None
 
             if session_id:
                 bound = record_session_id(evidence_record)
@@ -434,12 +486,9 @@ class EvidenceAssuranceProtocol:
                         vault_id,
                         session_id,
                     )
-                    return False
+                    return None
 
-            return any(
-                _quote_matches(exact_quote_claim, part, evidence_record)
-                for part in _quotable_parts(payload, evidence_record)
-            )
+            return payload, evidence_record
         except (
             KeyError,
             json.JSONDecodeError,
@@ -448,10 +497,8 @@ class EvidenceAssuranceProtocol:
             InvalidToken,
             RuntimeError,
         ) as exc:
-            logger.warning(
-                "verify_exact_quote failed for vault_id=%s: %s", vault_id, exc
-            )
-            return False
+            logger.warning("Vault record %s could not be verified: %s", vault_id, exc)
+            return None
 
     @staticmethod
     def migrate_legacy_digests() -> dict:
@@ -532,6 +579,9 @@ class EvidenceMeta:
 
     collected: str | None
     source: str
+    # complete | partial | failed, or None if the record does not say (a record
+    # from before this was stored, or one that no AWS tool wrote).
+    collection_status: str | None = None
 
 
 def _single_line(value: Any) -> str:
@@ -570,9 +620,12 @@ def vault_metadata(vault_id: str) -> EvidenceMeta | None:
         return None
     if not isinstance(record, dict):
         return None
+    metadata = record.get("metadata")
+    status = metadata.get("collection_status") if isinstance(metadata, dict) else None
     return EvidenceMeta(
         collected=_normalize_iso_utc(record.get("timestamp")),
         source=_single_line(record.get("mcp_source")),
+        collection_status=_single_line(status) or None,
     )
 
 
@@ -623,6 +676,62 @@ def unverified_findings(
         ):
             unverified.append(str(control_id))
     return unverified
+
+
+def unsupported_passes(
+    findings: Iterable[Any], *, session_id: str | None = None
+) -> dict[str, str]:
+    """Control IDs whose "No exception" the cited record cannot support -> why.
+
+    Only for quotes that verify (see :func:`unverified_findings` for the rest)
+    in records that say how complete their collection was.
+
+    * Anything but a complete collection supports a pass only if the quote
+      includes the record's Verdict and every Verdict in the record passes. The
+      tools reach a passing Verdict only from inputs that were read.
+    * In a complete one, the quote has to show more than which resource was read.
+
+    An Exception is never refused here: what was read is enough to show one.
+    """
+    unsupported: dict[str, str] = {}
+    for finding in findings:
+        if _normalised_label(getattr(finding, "result", None)) != "no exception":
+            continue
+        vault_id, quote = finding.vault_id_reference, finding.exact_quote_from_evidence
+        verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
+        if verified is None or not EvidenceAssuranceProtocol.verify_exact_quote(
+            vault_id, quote, session_id=session_id
+        ):
+            continue
+        payload, record = verified
+        status = (record.get("metadata") or {}).get("collection_status")
+        if status is None:
+            continue
+        if status != "complete":
+            decided = set(_VERDICT_RE.findall(payload)) <= _PASSING_VERDICTS
+            if not (decided and _VERDICT_RE.search(quote)):
+                unsupported[finding.control_id] = (
+                    f"a 'No exception' cites a record whose collection was {status}; "
+                    "only a quoted Verdict can support that, and only if every "
+                    "Verdict in the record passes"
+                )
+        elif _only_names_a_resource(quote, payload):
+            unsupported[finding.control_id] = (
+                "a 'No exception' quotes text that only names a resource and shows "
+                "no tested value"
+            )
+    return unsupported
+
+
+def incomplete_collections(findings: Iterable[Any]) -> dict[str, str]:
+    """Control IDs whose cited record was collected only in part, or not at
+    all -> the record's collection status. For display."""
+    statuses = {
+        f.control_id: meta.collection_status
+        for f in findings
+        if (meta := vault_metadata(f.vault_id_reference))
+    }
+    return {cid: s for cid, s in statuses.items() if s and s != "complete"}
 
 
 if __name__ == "__main__":

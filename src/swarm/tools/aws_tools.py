@@ -40,7 +40,8 @@ from swarm.tools.aws_checks import (
 _PARTIAL_NOTICE = (
     "Not quotable, because some reads failed: null or unknown values, error text, "
     "and the Summary, Reasons, Notes and any UNKNOWN Verdict. Quote only values "
-    "that were read; conclude 'Not tested' if they do not cover the control."
+    "that were read; conclude 'Not tested' if they do not cover the control. "
+    "'No exception' needs a quoted Verdict, and every Verdict here must pass."
 )
 
 
@@ -117,6 +118,7 @@ def _collect_and_register(
         tool_name, operation, region=region, caller_identity=caller_identity
     )
     nothing_usable = failed == [[1, 1 + raw_output.count("\n")]]
+    metadata["collection_status"] = "complete"
     if failed:
         metadata["collection_status"] = "failed" if nothing_usable else "partial"
         metadata["failed_lines"] = failed
