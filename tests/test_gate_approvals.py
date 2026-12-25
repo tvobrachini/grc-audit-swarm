@@ -26,6 +26,7 @@ from swarm import session_manager
 from swarm import trail as audit_trail
 from swarm.audit_flow import AuditFlow
 from swarm.review_policy import ReviewBlockedError, SegregationOfDutiesError
+from swarm.schema import WorkingPaperSchema
 from swarm.state.repository import FlowRepository
 
 AUTH = {"Authorization": "Bearer test-token"}
@@ -34,6 +35,7 @@ KEY = base64.urlsafe_b64encode(b"k" * 32).decode()
 GATE_1 = "Gate 1 (Planning)"
 GATE_2 = "Gate 2 (Fieldwork)"
 GATE_3 = "Gate 3 (Reporting)"
+CONCLUSION = "engagement_conclusion"
 
 
 @pytest.fixture(autouse=True)
@@ -191,12 +193,159 @@ def test_status_is_completed_only_once_the_approval_is_recorded(monkeypatch):
     append = audit_trail.append_entry
 
     def spy(trail, entry):
-        seen.append(flow.state.status)
+        seen.append((flow.state.status, flow.machine.status.value))
         return append(trail, entry)
 
     monkeypatch.setattr(audit_trail, "append_entry", spy)
     flow.finalize_audit(MANAGER)
-    assert seen == ["WAITING_HUMAN_GATE_3"] and flow.state.status == "COMPLETED"
+    assert seen == [("WAITING_HUMAN_GATE_3", "WAITING_HUMAN_GATE_3")]
+    assert flow.state.status == flow.machine.status.value == "COMPLETED"
+
+
+def test_an_approval_that_cannot_be_recorded_changes_nothing(monkeypatch):
+    flow = _at_gate_3()
+    before = flow.state.model_copy(deep=True)
+
+    def fails(trail, entry):
+        raise RuntimeError("not recorded")
+
+    with monkeypatch.context() as m:
+        m.setattr(audit_trail, "append_entry", fails)
+        with pytest.raises(RuntimeError, match="not recorded"):
+            flow.finalize_audit(MANAGER)
+    assert flow.state == before
+    assert flow.machine.status.value == "WAITING_HUMAN_GATE_3"
+    flow.finalize_audit(MANAGER)
+    assert flow.state.status == "COMPLETED"
+
+
+@pytest.mark.parametrize("now", ["key added", "key gone"])
+def test_a_trail_the_key_cannot_verify_still_needs_the_approvals(monkeypatch, now):
+    if now == "key gone":
+        monkeypatch.setenv("VAULT_ENCRYPTION_KEY", KEY)
+    skipped, approved = _at_gate_3(), _at_gate_3()
+    approved.finalize_audit(MANAGER)
+    if now == "key gone":
+        monkeypatch.delenv("VAULT_ENCRYPTION_KEY")
+    else:
+        monkeypatch.setenv("VAULT_ENCRYPTION_KEY", KEY)
+    sid, flow = _edited_on_disk(skipped, status="COMPLETED")
+    result = flow.verify_trail()
+    assert result["status"] == "approval_missing" and GATE_3 in result["detail"]
+    assert "intact" not in result["detail"]
+    assert _get(sid, "/export/report.md").status_code == 409
+    sid, flow = _edited_on_disk(approved, status="COMPLETED")
+    expected = "unkeyed" if now == "key added" else "key_unavailable"
+    assert flow.verify_trail()["status"] == expected
+    assert _get(sid, "/export/report.md").status_code == 200
+
+
+def _conclude(sid: str, flow: AuditFlow) -> None:
+    from api.main import app
+
+    [old] = [d for d in flow.state.review_decisions if d.decision_type == CONCLUSION]
+    r = TestClient(app).post(
+        f"/api/sessions/{sid}/decisions",
+        headers=AUTH,
+        json={
+            "decision_type": CONCLUSION,
+            "subject_id": "",
+            "decided_by": MANAGER,
+            "values": {"conclusion": "Unsatisfactory"},
+            "rationale": "Changed after the approval.",
+            "supersedes": old.decision_id,
+        },
+    )
+    assert r.status_code in (200, 201), r.text
+
+
+def test_a_conclusion_changed_after_gate_3_is_reported(key):
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    sid, flow = _edited_on_disk(flow, status="WAITING_HUMAN_GATE_3")
+    _conclude(sid, flow)
+    loaded = FlowRepository().load(sid)
+    assert loaded is not None
+    sid, flow = _edited_on_disk(loaded.flow, status="COMPLETED")
+    result = flow.verify_trail()
+    assert result["status"] == "approval_missing" and GATE_3 in result["detail"]
+    assert _get(sid, "/export/report.md").status_code == 409
+
+
+def test_a_follow_up_after_gate_3_keeps_the_approval(key):
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    _respond(flow)
+    assert flow.verify_trail()["status"] == "ok"
+    assert flow.approvals_in_force() == {1, 2, 3}
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["stored", "edited"])
+def test_an_unreadable_artifact_is_verified_as_stored(monkeypatch, edited):
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    sid = str(uuid.uuid4())
+    session_manager.save_session(sid, "S3 audit")
+    FlowRepository().save(sid, flow)
+    if edited:
+        data = session_manager._load()
+        data[sid]["state_snapshot"]["working_papers"] = {"findings": "not a list"}
+        session_manager._save(data)
+
+    def unreadable(raw):
+        return WorkingPaperSchema.model_validate({"findings": "not a list"})
+
+    from swarm.state import repository
+
+    monkeypatch.setitem(
+        repository._ARTIFACT_FIELDS,
+        "working_papers",
+        type("Unreadable", (), {"model_validate": staticmethod(unreadable)}),
+    )
+    loaded = FlowRepository().load(sid)
+    assert loaded is not None and loaded.skipped_fields == ["working_papers"]
+    status = "artifact_changed" if edited else "ok"
+    assert loaded.flow.verify_trail()["status"] == status
+    assert _get(sid, "/trail/verify").json()["status"] == status
+
+
+def _respond(flow: AuditFlow) -> None:
+    assert flow.state.final_report is not None
+    flow.record_decision(
+        decision_type="management_response",
+        subject_id=flow.state.final_report.deficiency_evaluations[0].deficiency_id,
+        decided_by=MANAGER,
+        values={
+            "text": "Agreed.",
+            "agreement": "agree",
+            "received_from": "Omar",
+            "received_on": "2026-01-05",
+            "action_owner_role": "Cloud lead",
+            "target_date": "2027-01-31",
+        },
+    )
+
+
+def test_completed_session_without_a_snapshot_is_reported():
+    sid = str(uuid.uuid4())
+    session_manager.save_session(sid, "S3 audit")
+    assert _get(sid, "/trail/verify").json()["status"] == "ok"
+    session_manager.update_session(sid, status="COMPLETED")
+    assert _get(sid, "/trail/verify").json()["status"] == "approval_missing"
+    assert _get(sid).json()["trail_verification"]["status"] == "approval_missing"
+
+
+@pytest.mark.parametrize("gate", [1, 2, 3])
+def test_an_approval_without_digest_needs_its_artifact(gate):
+    artifacts = _all(_at_gate_3())
+    trail = _bare(GATE_1, GATE_2, GATE_3)
+    assert audit_trail.approvals_in_force(trail, artifacts) == {1, 2, 3}
+    field = {1: "racm_plan", 2: "working_papers", 3: "final_report"}[gate]
+    artifacts[field] = None
+    in_force = audit_trail.approvals_in_force(trail, artifacts)
+    assert in_force == {1, 2, 3} - {gate}
+    result = audit_trail.verify_trail(trail, artifacts=artifacts, status="COMPLETED")
+    assert result["status"] == "approval_missing"
 
 
 def test_an_approval_after_the_report_approval_does_not_count():
@@ -207,6 +356,41 @@ def test_an_approval_after_the_report_approval_does_not_count():
         audit_trail.append_entry(flow.state.approval_trail, e)
     result = audit_trail.verify_trail(flow.state.approval_trail, artifacts=_all(flow))
     assert result["status"] == "approval_missing"
+
+
+def _oscal(flow: AuditFlow, approvals: frozenset[int]) -> dict:
+    s = flow.state
+    assert s.final_report and s.working_papers
+    ctx = ExportContext("s-1", "S3", s.status, approvals)
+    text = oscal_json(
+        s.final_report, s.working_papers, s.racm_plan, s.approval_trail, ctx
+    )
+    return json.loads(text)["assessment-results"]
+
+
+@pytest.mark.parametrize("status", ["COMPLETED", "WAITING_HUMAN_GATE_3"])
+@pytest.mark.parametrize("in_force", [True, False])
+def test_exports_agree_on_the_report_approval(status, in_force):
+    """An entry in the trail is not enough: the approval must be in force."""
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    flow.state.status = status
+    approvals = flow.approvals_in_force() if in_force else frozenset({1, 2})
+    approved = in_force and status == "COMPLETED"
+    doc = _oscal(flow, approvals)
+    states = {
+        p["value"]
+        for r in doc["results"][0]["risks"]
+        for p in r["props"]
+        if p["name"] == "classification-state"
+    }
+    assert states == {"approved-with-report" if approved else "draft"}
+    roles = {r["id"] for r in doc["metadata"]["roles"]}
+    assert ("content-approver" in roles) is approved
+    assert flow.state.final_report is not None
+    ctx = ExportContext("s-1", "S3", status, approvals)
+    text = report_markdown(flow.state.final_report, flow.state.approval_trail, ctx)
+    assert ("was approved at Gate 3 (see Approval Trail)" in text) is approved
 
 
 def _all(flow: AuditFlow) -> dict:
@@ -316,6 +500,52 @@ def test_audit_completed_before_gate_3_was_recorded(last):
     assert oscal.status_code == 200
     assert "No approval in force at Gate 3" in oscal.text
     assert "approved with the report" not in oscal.text
+
+
+@pytest.mark.parametrize("last", [(), (OLD_OVERRIDE,)], ids=["no gate 3", "override"])
+def test_old_completed_audit_with_a_follow_up_decision(key, last):
+    flow = _at_gate_3()
+    flow.state.review_decisions = []
+    flow.state.review_decisions_required = False
+    flow.state.approval_trail = _bare(GATE_1, GATE_2, *last)
+    sid, flow = _edited_on_disk(flow, status="COMPLETED")
+    _respond(flow)
+    result = flow.verify_trail()
+    assert result["status"] == "ok"  # as before: sealed from the response on
+    assert "No approval of Gate 3 (Reporting) is recorded" in result["detail"]
+    for name in ("racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json"):
+        assert _get(sid, f"/export/{name}").status_code == 200
+    text = _get(sid, "/export/report.md").text
+    assert "Report status: No approval in force at Gate 3" in text
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "artifact",
+        "artifact_digest",
+        "decisions_digest",
+        "identity_source",
+        "generation_run_id",
+    ],
+)
+def test_a_field_of_a_later_version_shows_the_trail_is_not_old(field):
+    flow = _at_gate_3()
+    trail = _bare(GATE_1, GATE_2)
+    trail[0][field] = (
+        audit_trail.artifact_digest(flow.state.racm_plan)
+        if field == "artifact_digest"
+        else "x"
+    )
+    result = audit_trail.verify_trail(trail, artifacts=_all(flow), status="COMPLETED")
+    assert result["status"] == "approval_missing"
+
+
+def test_an_old_completed_audit_has_a_report():
+    artifacts = {**_all(_at_gate_3()), "final_report": None}
+    trail = _bare(GATE_1, GATE_2)
+    result = audit_trail.verify_trail(trail, artifacts=artifacts, status="COMPLETED")
+    assert result["status"] == "approval_missing"
 
 
 @pytest.mark.parametrize(

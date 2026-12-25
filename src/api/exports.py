@@ -85,6 +85,10 @@ class ExportContext:
     # Gates with an approval in force (swarm.trail.approvals_in_force).
     approvals: frozenset[int] = frozenset()
 
+    @property
+    def report_approved(self) -> bool:
+        return self.status == "COMPLETED" and 3 in self.approvals
+
     def artifact_state(self, phase: int) -> str:
         """Human-readable review state of the phase-``phase`` artifact."""
         status = self.status
@@ -536,7 +540,7 @@ def _proposed_deficiency_section(
     report: FinalReportSchema, ctx: ExportContext
 ) -> list[str]:
     scale = _one_line(report.deficiency_scale) or "not stated"
-    if 3 in ctx.approvals:
+    if ctx.report_approved:
         note = (
             "Engagement-level evaluation proposed by the reporting crew; the "
             "report containing it was approved at Gate 3 (see Approval Trail)."
@@ -958,6 +962,7 @@ def oscal_json(
         session_name=ctx.session_name,
         session_status=ctx.status,
         report_state=ctx.artifact_state(3),
+        report_approved=ctx.report_approved,
         theme=theme,
         report=report,
         papers=papers,

@@ -21,8 +21,12 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **Completed audits need the Gate 3 approval**
 - Trail verification reports an audit whose stored status is `COMPLETED` as `approval_missing`, and refuses its exports, unless the trail holds approvals of all three gates that match the current artifacts. Editing the status to `COMPLETED` used to verify as `ok`.
-- Versions before 2026-09-17 completed an audit without recording Gate 3, and a QA override in the old Streamlit UI could do so until 2026-09-25. Those audits stay `legacy_unchained` and still export; the verification detail says that no Gate 3 approval is recorded.
-- Exports state "Approved at Gate n" only for an approval in the trail, otherwise "No approval in force at Gate n". Before, the text followed the status alone.
+- Versions before 2026-09-17 completed an audit without recording Gate 3, and a QA override in the old Streamlit UI could do so until 2026-09-25. Those audits keep their status and still export; the verification detail says that no Gate 3 approval is recorded.
+- The rule also holds for a trail that the signing key cannot verify (`unkeyed`, `key_unavailable`), which used to export. An audit approved before the key was set still exports.
+- A conclusion or classification changed after the Gate 3 approval, by setting the status back in the sessions file, is reported as `approval_missing`.
+- An approval that cannot be recorded leaves the audit at its gate.
+- Exports state "Approved at Gate n" only for an approval in the trail, otherwise "No approval in force at Gate n". Before, the text followed the status alone. The same goes for the OSCAL report approver and for the plan and working papers in the UI.
+- Exports verify stored artifacts that this version cannot read as they are stored, so such an audit is no longer refused as changed.
 
 **Fieldwork at Gate 3**
 - At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.

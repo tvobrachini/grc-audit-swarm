@@ -57,6 +57,8 @@ def _session(status: str, *, racm=None, papers=None, report=None, cache=True) ->
     sid = str(uuid.uuid4())
     flow = AuditFlow(initial_status=status)
     flow.state.theme = "S3"
+    if report:  # it rests on both, and so do their approvals
+        racm, papers = racm or make_racm(), papers or make_papers()
     flow.state.racm_plan = racm
     flow.state.working_papers = papers
     flow.state.final_report = report
@@ -322,7 +324,10 @@ class TestReportExport:
         snapshot = data["state_snapshot"]
         snapshot["working_papers"] = {"findings": "not a list"}
         session_manager.update_session(sid, state_snapshot=snapshot)
+        verified = client.get(f"/api/sessions/{sid}/trail/verify", headers=AUTH)
+        assert verified.json()["status"] == "legacy_unchained"
         body = client.get(f"/api/sessions/{sid}/export/report.md", headers=AUTH).text
+        assert "Trail verification at export: legacy_unchained" in body
         assert (
             f"{UNVERIFIED_QUOTES}\n\nThe working papers could not be read, so no "
             "evidence quote was checked.\n" in body
@@ -389,6 +394,10 @@ def _chained_session(*, cache: bool = True) -> tuple[str, AuditFlow]:
     flow.state.working_papers = make_papers()
     flow.state.final_report = demo_final_report("S3")
     gates = ("Gate 1 (Planning)", "Gate 2 (Fieldwork)", "Gate 3 (Reporting)")
+    report = {
+        "artifact": "final_report",
+        "artifact_digest": artifact_digest(flow.state.final_report),
+    }
     for i, gate in enumerate(gates, 1):
         append_entry(
             flow.state.approval_trail,
@@ -397,6 +406,7 @@ def _chained_session(*, cache: bool = True) -> tuple[str, AuditFlow]:
                 "human": "alice",
                 "timestamp": f"2026-01-0{i}T00:00:00+00:00",
                 "action": "gate_approval",
+                **(report if i == 3 else {}),
             },
         )
     session_manager.save_session(sid, "S3 audit", "ctx")
@@ -474,17 +484,6 @@ class TestTrailVerificationAtExport:
 
     def test_approved_artifact_changed_refuses_export(self, client):
         sid, flow = _chained_session()
-        append_entry(
-            flow.state.approval_trail,
-            {
-                "gate": "Gate 3 (Reporting)",
-                "human": "bob",
-                "timestamp": "2026-01-04T00:00:00+00:00",
-                "action": "gate_approval",
-                "artifact": "final_report",
-                "artifact_digest": artifact_digest(flow.state.final_report),
-            },
-        )
         ok = client.get(f"/api/sessions/{sid}/export/report.md", headers=AUTH)
         assert ok.status_code == 200
         flow.state.final_report = make_report()

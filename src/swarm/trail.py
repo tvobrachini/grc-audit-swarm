@@ -41,12 +41,12 @@ Approvals a report rests on
     The same holds for an audit whose stored status is COMPLETED, which also
     needs the approval of Gate 3. Versions before 2026-09-17 completed an
     audit without recording one, and so did a QA override in the Streamlit UI
-    until 2026-09-25. Their entries have neither an ``action`` nor hashes, and
-    such a trail stays ``legacy_unchained``.
+    until 2026-09-25. Such a trail verifies as if Gate 3 had been recorded,
+    and the detail says that it was not (:func:`_predates_gate_3`).
 
 What it does not detect on its own
-    * a missing Gate 3 approval in a trail of entries without ``action`` and
-      hashes and without an anchor: it looks like one of those old audits;
+    * a missing Gate 3 approval in a trail stripped to the fields of those old
+      audits and without an anchor: it looks like one of them;
     * removal of entries from the *end* of the trail, or of the whole trail
       (the remaining chain is still valid) — unless the head is anchored
       elsewhere: :func:`verify_trail` accepts an ``anchor`` (entry count and
@@ -75,7 +75,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from swarm.evidence import derive_labelled_key
-from swarm.review_policy import GATE_LABELS, approved_gate
+from swarm.review_policy import (
+    DECISION_RECORDABLE_STATUSES,
+    GATE_LABELS,
+    approved_gate,
+)
 
 TRAIL_KEY_LABEL = b"grc-audit-swarm/approval-trail/hmac-sha256/v1"
 GENESIS_HASH = "0" * 64
@@ -304,7 +308,7 @@ def verify_trail(
         or any(approved_gate(e) == 3 for e in trail)
     ):
         missing = missing_approvals(trail, artifacts, 4 if completed else 3)
-        if missing == [GATE_LABELS[3]] and _predates_gate_3(trail):
+        if missing == [GATE_LABELS[3]] and _predates_gate_3(trail, artifacts):
             missing = []
             gate_3_note = (
                 f" No approval of {GATE_LABELS[3]} is recorded: early versions "
@@ -317,6 +321,16 @@ def verify_trail(
         + ", ".join(missing)
         + "."
     )
+
+    def approval_missing(prefix: str = "", **fields: Any) -> dict[str, Any]:
+        return _result(
+            STATUS_APPROVAL_MISSING,
+            trail,
+            legacy_entries=len(trail) if first is None else first,
+            anchored=anchored,
+            detail=prefix + missing_detail,
+            **fields,
+        )
 
     if first is None:
         if anchored:
@@ -332,12 +346,7 @@ def verify_trail(
                 ),
             )
         if missing:
-            return _result(
-                STATUS_APPROVAL_MISSING,
-                trail,
-                legacy_entries=len(trail),
-                detail=missing_detail,
-            )
+            return approval_missing()
         if not trail:
             return _result(STATUS_OK, trail, detail="No trail entries yet.")
         return _result(
@@ -372,6 +381,8 @@ def verify_trail(
         if not stored_hash or alg not in (ALG_KEYED, ALG_PLAIN):
             return broken("missing or unknown hash fields.")
         if alg == ALG_KEYED and key is None:
+            if missing:
+                return approval_missing()
             return _result(
                 STATUS_KEY_UNAVAILABLE,
                 trail,
@@ -380,7 +391,7 @@ def verify_trail(
                 anchored=anchored,
                 detail=(
                     f"Entry {i} is keyed (hmac-sha256) but VAULT_ENCRYPTION_KEY is "
-                    "not set, so the trail cannot be verified."
+                    "not set, so the trail cannot be verified." + gate_3_note
                 ),
             )
         if expected_prev is None:
@@ -433,6 +444,8 @@ def verify_trail(
     if key is not None and last_plain is not None:
         # Unkeyed entries not sealed by a later keyed entry: indistinguishable
         # from entries recomputed by someone without the key.
+        if missing:
+            return approval_missing()
         return _result(
             STATUS_UNKEYED,
             trail,
@@ -442,6 +455,7 @@ def verify_trail(
                 f"Entries from index {last_plain} carry an unkeyed sha256 chain "
                 "although a key is configured: they may predate the key, or were "
                 "recomputed without it — they cannot be verified as untampered."
+                + gate_3_note
             ),
         )
 
@@ -470,14 +484,10 @@ def verify_trail(
             ),
         )
     if missing:
-        return _result(
-            STATUS_APPROVAL_MISSING,
-            trail,
-            legacy_entries=first,
+        return approval_missing(
+            "The chain is intact. ",
             keyed=all_keyed,
-            anchored=anchored,
             decisions_changed=decision_problems,
-            detail="The chain is intact. " + missing_detail,
         )
     if decision_problems:
         return _result(
@@ -510,6 +520,7 @@ def verify_trail(
             + ("" if anchored else "; head not anchored")
             + "."
             + note
+            + gate_3_note
         ),
     )
 
@@ -541,10 +552,35 @@ def cancelled_approvals(trail: Sequence[Mapping[str, Any]]) -> set[int]:
     return cancelled
 
 
-def _predates_gate_3(trail: Sequence[Mapping[str, Any]]) -> bool:
-    """Whether the trail can come from a version that completed audits without
-    recording Gate 3. None of those wrote an ``action`` or hashes."""
-    return not any("action" in e or _is_chained(e) for e in trail)
+# Every field that the versions which completed audits without recording Gate 3
+# wrote into an entry (``justification``: a Streamlit QA override).
+_FIELDS_BEFORE_GATE_3 = frozenset({"gate", "human", "timestamp", "justification"})
+
+
+def _predates_gate_3(
+    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any]
+) -> bool:
+    """Whether a version that completed audits without recording Gate 3 can have
+    written the trail. Decisions recorded later on the completed audit may
+    follow its entries."""
+    first = next((i for i, e in enumerate(trail) if _is_chained(e)), len(trail))
+    return (
+        artifacts.get("final_report") is not None
+        and all(
+            e.keys() <= _FIELDS_BEFORE_GATE_3 and approved_gate(e) != 3
+            for e in trail[:first]
+        )
+        and all(
+            e.get("action") == "review_decision" and _after_completion(e)
+            for e in trail[first:]
+        )
+    )
+
+
+def _after_completion(decision: Mapping[str, Any]) -> bool:
+    """Whether a decision entry is of a type a COMPLETED audit still takes."""
+    decision_type = str(decision.get("decision_type", ""))
+    return "COMPLETED" in DECISION_RECORDABLE_STATUSES.get(decision_type, ())
 
 
 def approvals_in_force(
@@ -553,8 +589,10 @@ def approvals_in_force(
     """Numbers of the gates with an approval in force.
 
     An approval is in force if it is not cancelled and its digest matches the
-    current artifact; an old approval has no digest and counts by its label.
-    One recorded after the report was approved does not count.
+    current artifact; an old approval has no digest and counts by its label if
+    the artifact exists. One recorded after the report was approved does not
+    count, and neither does that of the report once a decision follows that a
+    COMPLETED audit does not take.
     """
     cancelled = cancelled_approvals(trail)
     in_force: set[int] = set()
@@ -562,10 +600,16 @@ def approvals_in_force(
         approved = approved_gate(e)
         if approved is None or i in cancelled:
             continue
+        artifact = artifacts.get(_FIELDS[approved])
         digest = e.get("artifact_digest")
-        if not digest or digest == artifact_digest(artifacts.get(_FIELDS[approved])):
+        if artifact is not None and (not digest or digest == artifact_digest(artifact)):
             in_force.add(approved)
         if approved == 3:
+            if any(
+                x.get("action") == "review_decision" and not _after_completion(x)
+                for x in trail[i + 1 :]
+            ):
+                in_force.discard(3)
             break
     return frozenset(in_force)
 
