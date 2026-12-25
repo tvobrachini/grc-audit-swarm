@@ -1063,6 +1063,29 @@ def _post(c, sid, **body):
     return c.post(f"/api/sessions/{sid}/decisions", headers=AUTH, json=body)
 
 
+def test_api_names_the_deficiency_a_conclusion_contradicts(client):
+    flow = _at_gate_3()
+    values = {"classification": "High", "magnitude": "High"}
+    _decide(flow, "classify", "DEF-01", values=values, rationale="r")
+    _decide(
+        flow,
+        "engagement_conclusion",
+        "",
+        values={"conclusion": "Satisfactory"},
+        rationale="ok",
+    )
+    sid = str(uuid.uuid4())
+    session_manager.save_session(sid, "S3 audit")
+    FlowRepository().save(sid, flow)
+    r = client.patch(
+        f"/api/sessions/{sid}/approve",
+        headers=AUTH,
+        json={"gate_number": 3, "human_id": MANAGER},
+    )
+    assert r.status_code == 409
+    assert "contradicts the classification of DEF-01 (High)" in r.json()["detail"]
+
+
 def test_api_decision_lifecycle(client):
     c = client
     sid = _new_session(c)
