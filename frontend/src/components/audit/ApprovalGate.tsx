@@ -48,16 +48,18 @@ export function ApprovalGate({ session }: Props) {
 
 /** What the gate will refuse without. Mirrors AuditFlow._check_review_decisions:
  * an audit that needs no decisions still has to report, as a scope limitation,
- * a RACM control without a working paper. */
+ * a RACM control without a working paper, and to correct a recorded conclusion
+ * that contradicts a classification. */
 function missingDecisions({ effective }: SessionDetail, gate: number) {
   const missing = effective?.missing_for_gate[String(gate)];
   if (!effective || effective.decisions_required) return missing;
   return missing?.filter(
     (m) =>
-      m.required.includes("scope_limitation") &&
-      effective.findings.some(
-        (f) => f.control_id === m.subject_id && f.has_working_paper === false
-      )
+      (m.subject_type === "engagement" && effective.engagement_conclusion) ||
+      (m.required.includes("scope_limitation") &&
+        effective.findings.some(
+          (f) => f.control_id === m.subject_id && f.has_working_paper === false
+        ))
   );
 }
 

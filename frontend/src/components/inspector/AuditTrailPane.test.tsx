@@ -186,11 +186,16 @@ describe("AuditTrailPane", () => {
           action: "qa_override",
           missing_findings: raw,
           unverified_controls: raw,
+          unsupported_passes: raw,
         },
       ],
     });
     render(<AuditTrailPane session={session} />);
-    for (const label of ["Controls without a working paper accepted:", "Unverified controls accepted:"]) {
+    for (const label of [
+      "Controls without a working paper accepted:",
+      "Unverified controls accepted:",
+      "Passes accepted without supporting evidence:",
+    ]) {
       expect(screen.getByText(label).parentElement).toHaveTextContent(`${label} ${shown}`);
     }
   });

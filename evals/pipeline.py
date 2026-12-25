@@ -77,8 +77,9 @@ AUTOMATED_CLASSIFY = (
     "model's evaluation is what the harness scores."
 )
 AUTOMATED_SCOPE_LIMITATION = (
-    f"{_AUTOMATED}: the draft concluded this key control Not tested; recorded "
-    "as a scope limitation only so Gate 3 can be approved."
+    f"{_AUTOMATED}: the draft concluded this key control, or its design or "
+    "operation, Not tested; recorded as a scope limitation only so Gate 3 can be "
+    "approved."
 )
 AUTOMATED_CONCLUSION = (
     f"{_AUTOMATED}: set mechanically (Needs improvement if the draft has any "
@@ -622,6 +623,11 @@ def run_scenario(
         record["accepted_controls"] = sorted(
             flow._accepted_by_override("unverified_controls")
         )
+        record["unsupported_passes"] = flow.unsupported_passes()
+        record["accepted_passes"] = sorted(
+            flow._accepted_by_override("unsupported_passes")
+        )
+        record["incomplete_collections"] = flow.incomplete_collections()
         record["generation_runs"] = _dumps(state.generation_runs)
         record["kickoffs"] = list(getattr(crews, "kickoffs", []))
         record["citations"] = [

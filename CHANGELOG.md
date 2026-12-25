@@ -4,6 +4,20 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Consistent conclusions at Gate 3**
+- Gate 3 refuses the engagement conclusion "Satisfactory" while the classification of record of any deficiency is Material Weakness or, on the risk rating scale, High. The refusal names the deficiency. It checks the decisions in force at approval, so a classification raised after the conclusion was recorded counts too. No other combination is restricted.
+- The engagement conclusion form no longer preselects "Satisfactory". Nothing is selected, and saving needs a choice.
+- A control with an effective design whose operation was not tested is shown as "No exception (design only; operation not tested)", and one with effective operation whose design was not tested as "No exception (operation only; design not tested)", in the sign-off table of `report.md`, the spreadsheets, the OSCAL finding title and the findings board. The stored result and the OSCAL `result` prop stay "No exception".
+- Gate 3 needs a scope limitation for a key control tested for design or operation only, as for one not tested at all. An Exception still needs none: it is reported as a deficiency. Audits already completed verify and export as before.
+
+**Partial evidence**
+- A "No exception" is refused when any read behind the AWS record it cites failed. Before, a finding could pass on `"Bucket": "acme-payroll-2026"` when every other S3 read was denied. Correct passes are refused too, such as "a compliant trail exists" when another trail could not be read: collect again with the permission, conclude "Not tested", or override. Exceptions are not affected.
+- It is also refused when its quote shows no tested value (only a name, an ARN, an ID, a region or a tool's fixed note), or contains a verdict other than PASS or NOT_PUBLIC.
+- The crew gets one retry with the reason. After that the fieldwork is QA-rejected. A supervisor's override records these controls in their own trail field, `unsupported_passes`, and does not waive the check that the quote verifies.
+- Gate 2 applies the same check to the conclusion of record, so a pass that a reviewer withdrew does not block. Audits already waiting at Gate 2 with such a pass are refused there until the fieldwork is returned for rework or a reviewer's challenge withdraws the pass.
+- AWS evidence records now also say when their collection was complete. Records without a collection status (older records, scanner imports, demo data) are treated as before.
+- Partial and failed collection is shown on the findings board, in the weak-evidence summary at Gate 3, in `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json`. `report.md` lists passes without supporting evidence in their own section. `POST /api/evidence/verify` returns `collection_status` and `pass_objection` when there is one.
+
 **Evaluation answer key v1.1.0**
 - `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. The owner signed it off on 2026-12-25 (`answer_key.v1.1.signoff.md`) and it is now the default. v1.0.0 is unchanged and can still be selected with `--answer-key`.
 - In s01 the key accepts Material Weakness when one evaluation covers both the password policy and user MFA, and the report lists it for a check by hand. For either one alone it is still wrong.

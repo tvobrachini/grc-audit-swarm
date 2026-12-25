@@ -209,9 +209,14 @@ GATE_3_CLASSIFY_EVERY_DEFICIENCY = True
 GATE_3_ENGAGEMENT_CONCLUSION = True
 # Scale of the engagement conclusion (values of schema.EngagementRating).
 ENGAGEMENT_CONCLUSION_SCALE = ("Satisfactory", "Needs improvement", "Unsatisfactory")
-# A key control left "Not tested" must be reported as a scope limitation
-# before Gate 3 (the only alternative, extending testing, means returning
-# Fieldwork for rework, from Gate 2 or from Gate 3).
+# The most severe classification of each scale (schema.SCALE_CLASSIFICATIONS).
+# "Satisfactory" cannot stand beside one at Gate 3; which conclusion fits the
+# levels between is the reviewer's judgement.
+MOST_SEVERE_CLASSIFICATIONS = frozenset({"Material Weakness", "High"})
+# A key control left "Not tested", or without an exception but tested for design
+# or operation only, must be reported as a scope limitation before Gate 3 (the
+# only alternative, extending testing, means returning Fieldwork for rework,
+# from Gate 2 or from Gate 3).
 GATE_3_SCOPE_LIMITATION_FOR_UNTESTED_KEY_CONTROLS = True
 
 # Default 10: renderers show the AI draft next to the conclusion of record
@@ -257,6 +262,15 @@ def conclusion_change_allowed(draft: str, new: str) -> bool:
     return new == CONCLUSION_DOWNGRADE_TARGET and draft in CONCLUSION_DOWNGRADE_FROM
 
 
+def conclusion_contradicts(conclusion: str | None, classification: str) -> bool:
+    """Whether the engagement conclusion cannot stand beside a deficiency of
+    this classification."""
+    return (
+        conclusion == ENGAGEMENT_CONCLUSION_SCALE[0]
+        and classification in MOST_SEVERE_CLASSIFICATIONS
+    )
+
+
 def finding_needs_review(result: str | None, key_control: bool | None) -> bool:
     """Whether a finding needs a sign-off or challenge before Gate 2."""
     return (GATE_2_REVIEW_EXCEPTIONS and result == "Exception") or bool(
@@ -264,10 +278,42 @@ def finding_needs_review(result: str | None, key_control: bool | None) -> bool:
     )
 
 
+def untested_part(
+    result: str | None, tod_conclusion: str | None, toe_conclusion: str | None
+) -> str:
+    """What "No exception" leaves out ("" if nothing): it can rest on the design
+    or on the operation alone."""
+    if result != "No exception":
+        return ""
+    if toe_conclusion == "Not tested":
+        return "design only; operation not tested"
+    if tod_conclusion == "Not tested":
+        return "operation only; design not tested"
+    return ""
+
+
+def result_text(result: str, tod_conclusion: str, toe_conclusion: str) -> str:
+    """The result as shown to people; the stored value does not change."""
+    part = untested_part(result, tod_conclusion, toe_conclusion)
+    return f"{result} ({part})" if part else result
+
+
+def scope_limitation_allowed(
+    result: str | None, tod_conclusion: str | None, toe_conclusion: str | None
+) -> bool:
+    """Whether a finding leaves something untested to report. An exception does
+    not: it is reported as a deficiency."""
+    return result == "Not tested" or bool(
+        untested_part(result, tod_conclusion, toe_conclusion)
+    )
+
+
 def finding_needs_scope_limitation(
     effective_result: str | None,
     key_control: bool | None,
     has_working_paper: bool = True,
+    tod_conclusion: str | None = None,
+    toe_conclusion: str | None = None,
 ) -> bool:
     """Whether a finding needs a scope-limitation decision before Gate 3.
 
@@ -277,7 +323,7 @@ def finding_needs_scope_limitation(
     return not has_working_paper or bool(
         GATE_3_SCOPE_LIMITATION_FOR_UNTESTED_KEY_CONTROLS
         and key_control
-        and effective_result == "Not tested"
+        and scope_limitation_allowed(effective_result, tod_conclusion, toe_conclusion)
     )
 
 

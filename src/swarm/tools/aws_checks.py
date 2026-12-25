@@ -39,7 +39,7 @@ from typing import Any
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError, OperationNotPageableError
 
-from swarm.evidence import _redact_account_ids
+from swarm.evidence import RESOURCE_NAME_KEYS, _redact_account_ids
 
 logger = logging.getLogger(__name__)
 
@@ -96,9 +96,6 @@ def _error_code(exc: ClientError) -> str:
     return str(exc.response.get("Error", {}).get("Code", ""))
 
 
-# Fields that name a resource. A resource may be called "unknown".
-_NAME_KEYS = {"UserName", "Bucket", "Name", "KeyId", "DetectorId"}
-
 # Fields this module computes from the other values beside them.
 _COMPUTED_KEYS = {"Summary", "Reasons", "Notes"}
 
@@ -145,7 +142,7 @@ def _holds_items(value: Any) -> bool:
 
 
 def _is_unread(key: str, value: Any) -> bool:
-    if key in _NAME_KEYS:
+    if key in RESOURCE_NAME_KEYS:  # a resource may be called "unknown"
         return False
     if value is None or str(value).lower() == "unknown":
         return True

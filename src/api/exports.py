@@ -38,10 +38,12 @@ from swarm.review_decisions import (
     DecisionContext,
     DecisionRef,
     EffectiveView,
+    FindingConclusions,
     FindingView,
     with_missing_findings,
 )
 from swarm.schema import (
+    AuditFindingSchema,
     FinalReportSchema,
     ReviewDecision,
     RiskControlMatrixSchema,
@@ -240,6 +242,7 @@ WORKING_PAPER_HEADERS = [
     "Evidence Quote",
     "Vault ID",
     "Quote Verified in Vault",
+    "Evidence Collection",
     "Legacy Severity",
     "Reviewer Decision",
     "Reviewed By (declared)",
@@ -296,6 +299,12 @@ def decided_by_text(ref: DecisionRef) -> str:
     )
 
 
+def _result_text(f: AuditFindingSchema | FindingConclusions) -> str:
+    return review_policy.result_text(
+        _text(f.result), _text(f.tod_conclusion), _text(f.toe_conclusion)
+    )
+
+
 def _draft_text(view: FindingView) -> str:
     if not (view.differs_from_draft and review_policy.SHOW_AI_DRAFT_WHEN_DIFFERENT):
         return ""
@@ -328,7 +337,7 @@ def working_papers_xlsx(
     view: EffectiveView | None = None,
     racm: RiskControlMatrixSchema | None = None,
 ) -> bytes:
-    from swarm.evidence import EvidenceAssuranceProtocol
+    from swarm.evidence import EvidenceAssuranceProtocol, collection_status
 
     papers = with_missing_findings(papers, racm)
     wb = Workbook()
@@ -363,7 +372,7 @@ def working_papers_xlsx(
                 _text(f.toe_basis),
                 _text(f.items_tested),
                 _text(f.exceptions_noted),
-                record.result if record else _text(f.result),
+                _result_text(record or f),
                 _yes_no(
                     record.preliminary_deficiency
                     if record
@@ -373,6 +382,9 @@ def working_papers_xlsx(
                 f.exact_quote_from_evidence,
                 f.vault_id_reference,
                 verified_text,
+                _text(
+                    collection_status(f.vault_id_reference, session_id=ctx.session_id)
+                ),
                 _text(f.legacy_severity),
                 _REVIEW_STATUS_TEXT[fv.review_status] if fv else "Not reviewed",
                 (
@@ -396,6 +408,9 @@ def working_papers_xlsx(
         "must appear verbatim in the stored evidence, must not rest on a "
         "failed read, must be whole lines for scanner records, and the "
         "record's digest must match.",
+        "Evidence Collection is partial if some of the reads behind the cited "
+        "record failed, and failed if nothing in it can be used as evidence. It "
+        "is empty for a record that does not say or does not verify.",
         "Preliminary Deficiency is a fieldwork flag only. Deficiencies are "
         "classified at engagement level in the report's deficiency evaluation.",
         "ToD / ToE / Result show the conclusion of record: the AI draft, unless "
@@ -439,7 +454,7 @@ def working_papers_xlsx(
                     _text(f.exceptions_noted),
                     record.tod_conclusion if record else _text(f.tod_conclusion),
                     record.toe_conclusion if record else _text(f.toe_conclusion),
-                    record.result if record else _text(f.result),
+                    _result_text(record or f),
                 ]
             )
         _write_sheet(wb, "RACM Crosswalk", RACM_CROSSWALK_HEADERS, crosswalk_rows)
@@ -624,7 +639,7 @@ def _finding_review_section(view: EffectiveView) -> list[str]:
     ]
     for f in view.findings:
         ref = f.review
-        result = f.effective.result
+        result = _result_text(f.effective)
         if f.differs_from_draft and review_policy.SHOW_AI_DRAFT_WHEN_DIFFERENT:
             result += f" (AI draft: {f.draft.result}; ToD {f.draft.tod_conclusion}, "
             result += f"ToE {f.draft.toe_conclusion})"
@@ -689,6 +704,37 @@ def _unverified_quotes_section(
             if cid in accepted:
                 text += "; it was accepted by QA override (see Approval Trail)"
             text += "."
+        lines.append(sanitize_report(f"- **{_one_line(cid)}** — {text}"))
+    lines.append("")
+    return lines
+
+
+def _unsupported_passes_section(
+    unsupported: Mapping[str, str], accepted: Collection[str]
+) -> list[str]:
+    """One line per control whose "No exception" the evidence cannot support."""
+    if not unsupported:
+        return []
+    lines = ["## Passes Without Supporting Evidence", ""]
+    for cid, reason in unsupported.items():
+        if cid in accepted:
+            reason += "; it was accepted by QA override (see Approval Trail)"
+        lines.append(sanitize_report(f"- **{_one_line(cid)}** — {reason}."))
+    lines.append("")
+    return lines
+
+
+def _incomplete_collections_section(collections: Mapping[str, str]) -> list[str]:
+    """One line per control whose cited record was not collected in full."""
+    if not collections:
+        return []
+    lines = ["## Partial or Failed Evidence Collection", ""]
+    for cid, status in collections.items():
+        text = (
+            "failed: nothing in the cited record can be used as evidence."
+            if status == "failed"
+            else f"{status}: some of the reads behind the cited record failed."
+        )
         lines.append(sanitize_report(f"- **{_one_line(cid)}** — {text}"))
     lines.append("")
     return lines
@@ -886,10 +932,16 @@ def report_markdown(
     *,
     unverified: Collection[str] | None = (),
     accepted: Collection[str] = (),
+    unsupported: Mapping[str, str] | None = None,
+    accepted_passes: Collection[str] = (),
+    collections: Mapping[str, str] | None = None,
 ) -> str:
     """``unverified``: controls whose quote does not verify now, or None if the
     working papers could not be read. ``accepted``: controls whose unverified
-    quote an override accepted."""
+    quote an override accepted. ``unsupported``: controls whose evidence cannot
+    support their "No exception", with the reason; ``accepted_passes``: those an
+    override accepted. ``collections``: controls whose cited record was not
+    collected in full, with its status."""
     exec_summary_heading = (
         "## Executive Summary (AI-drafted summary)"
         if _has_reviewer_decisions(view)
@@ -914,6 +966,8 @@ def report_markdown(
         *_deficiency_section(report, ctx, view),
         *(_findings_detail_section(view) if view else []),
         *_unverified_quotes_section(unverified, accepted),
+        *_unsupported_passes_section(unsupported or {}, accepted_passes),
+        *_incomplete_collections_section(collections or {}),
         *(_finding_review_section(view) if view else []),
         "## Approval Trail",
         "",
@@ -954,7 +1008,7 @@ def oscal_json(
     approval trail; it validates against NIST's official OSCAL
     assessment-results JSON schema (see tests/test_oscal_ar.py).
     """
-    from swarm.evidence import EvidenceAssuranceProtocol
+    from swarm.evidence import EvidenceAssuranceProtocol, collection_status
     from swarm.oscal_ar import build_assessment_results
 
     document = build_assessment_results(
@@ -975,6 +1029,7 @@ def oscal_json(
         verify_quote=lambda vid, quote: EvidenceAssuranceProtocol.verify_exact_quote(
             vid, quote, session_id=ctx.session_id
         ),
+        collection_status=lambda vid: collection_status(vid, session_id=ctx.session_id),
         trail_verification=trail_verification,
     )
     return json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")

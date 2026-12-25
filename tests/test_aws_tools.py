@@ -667,7 +667,7 @@ class TestFailedReads:
         client = _fake_client({"list_users": {"Users": []}})
         output, record = _run("list_iam_users_with_mfa", client, tmp_path, monkeypatch)
         assert output.startswith(f"Vault ID: {record['vault_id']}\nRaw Output: {{")
-        assert "collection_status" not in record["metadata"]
+        assert record["metadata"]["collection_status"] == "complete"
 
     def test_field_that_aws_omits_does_not_make_the_record_partial(
         self, tmp_path, monkeypatch
@@ -677,7 +677,7 @@ class TestFailedReads:
             get_detector=[{"Status": "ENABLED"}],
         )
         _, record = _run("get_guardduty_detectors", client, tmp_path, monkeypatch)
-        assert "collection_status" not in record["metadata"]
+        assert record["metadata"]["collection_status"] == "complete"
         assert "FindingPublishingFrequency" not in record["raw_payload"]
         assert _verifies(record, '"enabled_detectors": 1')
 
@@ -695,5 +695,5 @@ class TestFailedReads:
         client = _fake_client({"list_keys": {"Keys": []}})
         output, record = _run("get_kms_key_rotation", client, tmp_path, monkeypatch)
         assert output.startswith("Vault ID: ")
-        assert "collection_status" not in record["metadata"]
+        assert record["metadata"]["collection_status"] == "complete"
         assert _verifies(record, "symmetric KMS keys found in sa-east-1")

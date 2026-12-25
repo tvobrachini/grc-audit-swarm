@@ -65,7 +65,7 @@ from swarm.review_decisions import (
     FindingView,
     with_missing_findings,
 )
-from swarm.review_policy import approved_gate
+from swarm.review_policy import approved_gate, result_text
 from swarm.schema import (
     AuditFindingSchema,
     DesignConclusion,
@@ -290,6 +290,7 @@ class _OscalBuildContext:
     prepared_by: str
     markup: Callable[[str], str]
     verify_quote: Callable[[str, str], bool] | None
+    collection_status: Callable[[str], str | None] | None
     evidence_lookup: Callable[[str], EvidenceMeta | None]
     view: EffectiveView | None
     decisions: Sequence[Any]
@@ -849,6 +850,12 @@ def _build_observations_and_findings(
                     "props": _props(
                         ("vault-id", vid),
                         ("quote-verified-in-vault", _yes_no(verified)),
+                        (
+                            "evidence-collection-status",
+                            ctx.collection_status(vid)
+                            if ctx.collection_status
+                            else None,
+                        ),
                     ),
                 }
             ]
@@ -868,9 +875,15 @@ def _build_observations_and_findings(
                 "Design and implementation only: operating effectiveness over "
                 "the period was not tested."
             )
+        elif satisfied and tod == DesignConclusion.NOT_TESTED:
+            status["remarks"] = ctx.markup(
+                "Operating effectiveness only: the design was not tested."
+            )
         finding: dict[str, Any] = {
             "uuid": element_uuid(ctx.sid, "finding", key),
-            "title": ctx.markup(f"{_line(f.control_id)}: {result_of_record}"),
+            "title": ctx.markup(
+                f"{_line(f.control_id)}: {result_text(result_of_record, tod, toe)}"
+            ),
             "description": ctx.markup(f.test_conclusion),
             "props": _props(
                 ("result", result_of_record),
@@ -1003,6 +1016,10 @@ def _build_assessment_log(
                 ("qa_rejection_reason", "QA rejection overridden"),
                 ("previous_status", "Previous status"),
                 ("unverified_controls", "Unverified controls accepted"),
+                (
+                    "unsupported_passes",
+                    "Passes accepted without supporting evidence",
+                ),
                 ("missing_findings", "Controls without a working paper accepted"),
             )
             if _line(e.get(k))
@@ -1116,6 +1133,7 @@ def build_assessment_results(
     prepared_by: str = "",
     markup: Callable[[str], str] = lambda s: s,
     verify_quote: Callable[[str, str], bool] | None = None,
+    collection_status: Callable[[str], str | None] | None = None,
     evidence_lookup: Callable[[str], EvidenceMeta | None] = vault_metadata,
     view: EffectiveView | None = None,
     decisions: Sequence[Any] = (),
@@ -1126,7 +1144,8 @@ def build_assessment_results(
     ``markup`` is applied to every Markdown (markup-line / markup-multiline)
     field; the API passes its image-stripping sanitiser. ``verify_quote``
     re-checks each cited quote against the vault, as the working-papers
-    export does. ``view`` is the session's effective view (AI drafts plus
+    export does; ``collection_status`` tells how much of a cited record was
+    collected. ``view`` is the session's effective view (AI drafts plus
     active reviewer decisions); ``decisions`` are all recorded decisions,
     folded into the document version. ``trail_verification``, when provided
     (e.g. the dict returned by :func:`swarm.trail.verify_trail`), attaches a
@@ -1171,6 +1190,7 @@ def build_assessment_results(
         prepared_by=prepared_by,
         markup=markup,
         verify_quote=verify_quote,
+        collection_status=collection_status,
         evidence_lookup=evidence_lookup,
         view=view,
         decisions=decisions,
