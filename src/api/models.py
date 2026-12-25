@@ -149,6 +149,9 @@ class GenerationRunSummary(BaseModel):
     ended_at: str | None = None
     attempts: int = 0
     demo_mode: bool = False
+    # Empty / None: the run was recorded before these fields existed.
+    evidence_source: str = ""
+    client_evidence_allowed: bool | None = None
     outcome: str = "running"
     drafter_family: str = ""
     qa_family: str = ""

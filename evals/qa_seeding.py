@@ -317,6 +317,7 @@ def replay_reviewer(decisions: dict[str, Any]) -> Reviewer:
 
 def real_reviewer() -> Reviewer:  # pragma: no cover - needs an LLM provider
     """The Fieldwork QA agent on the configured QA model."""
+    from swarm.client_evidence import EvidenceSource, prompts_hold
     from swarm.crews._compat import Agent, Crew, Process, Task
     from swarm.crews.fieldwork_crew import FieldworkCrew
     from swarm.llm_factory import get_qa_llm
@@ -349,7 +350,8 @@ def real_reviewer() -> Reviewer:  # pragma: no cover - needs an LLM provider
             name="eval_qa_gate_task",
         )
         crew = Crew(agents=[agent], tasks=[task], process=Process.sequential)
-        result = crew.kickoff()
+        with prompts_hold(EvidenceSource.SIMULATED):  # collected by run_qa_seeding
+            result = crew.kickoff()
         qa = result.tasks_output[0].pydantic if result.tasks_output else None
         return {
             "approved": getattr(qa, "approved", None),

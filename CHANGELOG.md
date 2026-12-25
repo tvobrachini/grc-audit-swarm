@@ -4,6 +4,12 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Client evidence and models**
+- Evidence from a real AWS account or a scanner file goes to a model only with `ALLOW_CLIENT_EVIDENCE_TO_LLM=1`. Without it, Fieldwork stops in `ERROR_PHASE_2` before AWS or the file is read, and Reporting on such evidence stops too. The gateway checks again before every request. This applies to local models as well.
+- Demo mode, the AWS emulator and the evaluation harness need no setting. AWS counts as simulated only if every service uses one local endpoint that reports the account ID of moto or LocalStack.
+- An audit whose fieldwork was done before this version has no recorded evidence source, so its Reporting phase needs the setting, also when the emulator was used.
+- The generation record and the approval trail hold the evidence source and whether the setting was on, and the trail also names the QA model.
+
 **Choice of the drafting provider**
 - `LLM_PROVIDER` names the provider that drafts. With more than one provider configured and no `LLM_PROVIDER`, a phase or an evaluation stops with an error that lists them. Before, `OLLAMA_MODEL`, `NVIDIA_API_KEY` or `OPENROUTER_API_KEY` silently replaced Gemini. A setup with one provider works as before.
 

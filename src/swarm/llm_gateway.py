@@ -35,6 +35,7 @@ from urllib.parse import quote, unquote
 import httpx
 from pydantic import BaseModel
 
+from swarm.client_evidence import refuse_client_evidence
 from swarm.model_routing import (
     ModelSpec,
     accepts_temperature,
@@ -624,7 +625,10 @@ def _post_with_retry(
 
     Read timeouts and errors while reading the response are not retried: the provider may
     already have run, and billed, the call.
+
+    Every request to a model leaves here, so this is the last check for client evidence.
     """
+    refuse_client_evidence()
     try:
         host = httpx.URL(url).host
     except httpx.InvalidURL:

@@ -7,6 +7,11 @@ from typing import Any
 
 from swarm import linters
 from swarm import trail as audit_trail
+from swarm.client_evidence import (
+    EvidenceSource,
+    collected_evidence_source,
+    prompts_hold,
+)
 from swarm.crews.fieldwork_crew import FieldworkCrew
 from swarm.crews.planning_crew import PlanningCrew
 from swarm.crews.reporting_crew import ReportingCrew, assemble_final_report
@@ -14,6 +19,7 @@ from swarm.crews.result_adapter import CrewResultAdapter
 from swarm.demo import (
     DemoCrew,
     demo_mode_enabled,
+    demo_mode_requested,
     demo_reject_phase,
 )
 from swarm.evidence import (
@@ -78,6 +84,9 @@ from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat
 )
 
 logger = logging.getLogger(__name__)
+
+# Once in an audit, evidence from these sources counts for the rest of it.
+_STICKY_SOURCES = (EvidenceSource.CLIENT, EvidenceSource.UNKNOWN)
 
 __all__ = [
     "AuditFlow",
@@ -326,8 +335,28 @@ class AuditFlow:
     def _start_generation_run(self, phase: int) -> GenerationRun:
         """Begin recording generation provenance for one phase run."""
         run = start_generation_run(phase, self._skill_context)
+        run.evidence_source = self._evidence_source(phase)
         self.state.generation_runs.append(run)
         return run
+
+    def _evidence_source(self, phase: int) -> EvidenceSource | str:
+        """Where the evidence in this phase's prompts comes from (ADR-014).
+
+        Reporting works on the papers in state, so what the environment points
+        to now says nothing about them. Client evidence stays client evidence
+        for the rest of the audit: review feedback can quote it in a re-run
+        against the emulator.
+        """
+        if demo_mode_requested():
+            return EvidenceSource.DEMO
+        if phase == 1:
+            return EvidenceSource.NONE
+        held = self.state.evidence_source
+        if not held and self.state.working_papers is not None:
+            held = EvidenceSource.UNKNOWN
+        if phase == 3 or held in _STICKY_SOURCES:
+            return held
+        return collected_evidence_source()
 
     def _latest_run_for_phase(self, phase: int) -> GenerationRun | None:
         return latest_run_for_phase(self.state.generation_runs, phase)
@@ -1154,7 +1183,10 @@ class AuditFlow:
             run = "crew" if attempt == 1 else "crew retry"
             try:
                 enforce_cross_family()
-                result = build_crew().kickoff(inputs=inputs)
+                with prompts_hold(gen_run.evidence_source):
+                    result = build_crew().kickoff(inputs=inputs)
+                if phase == 2 and self.state.evidence_source not in _STICKY_SOURCES:
+                    self.state.evidence_source = gen_run.evidence_source
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic
                 artifact = artifact_from(adapter)

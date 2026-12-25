@@ -52,6 +52,14 @@ def _complete(flow: AuditFlow, phase: int, field: str, artifact) -> None:
     flow._commit_status()
 
 
+def test_mock_papers_of_skip_aws_may_go_to_a_model(run_monitor):
+    flow = _flow()
+    flow.begin_phase_1()
+    _complete(flow, 1, "racm_plan", make_racm())
+    assert run_monitor.run_phase2(flow, skip_aws=True) is True
+    assert flow.state.evidence_source == "simulated"
+
+
 def test_full_run_prints_model_artifacts(run_monitor, capsys):
     flow = _flow()
 

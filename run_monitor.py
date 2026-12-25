@@ -181,6 +181,7 @@ def run_phase2(flow, skip_aws: bool) -> bool:
                 for control in risk.controls
             ],
         )
+        flow.state.evidence_source = "simulated"  # the mock text above
         # Drive the real state machine (begin_phase_2 stamps the trail too) so
         # downstream gate checks (e.g. generate_reporting) see a consistent state.
         flow.begin_phase_2(MONITOR_IN_CHARGE)

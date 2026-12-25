@@ -117,6 +117,7 @@ def _run(model: _Model, monkeypatch) -> AuditFlow:
     record = EvidenceAssuranceProtocol.register_evidence(quote, "test_fixture")
     flow = AuditFlow(initial_status="RUNNING_PHASE_3")
     flow.state.theme = "AWS S3"
+    flow.state.evidence_source = "simulated"  # made up, so it may go to a model
     flow.state.racm_plan = make_racm()
     flow.state.working_papers = WorkingPaperSchema(
         theme="AWS S3",

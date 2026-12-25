@@ -56,7 +56,7 @@ Open http://localhost:5173. In this mode the live agent-activity feed returns 40
 
 Optional demo settings: `DEMO_QA_REJECT_PHASE=1|2|3` makes the demo QA reviewer reject that phase until a person retries it, so the retry and override paths can be tried. `DEMO_STEP_DELAY` sets the pause between demo steps in seconds (default 0.4, capped at 5).
 
-To run a real audit, set one LLM provider (see [Configuration](docs/CONFIGURATION.md); with several set, name one in `LLM_PROVIDER`) and, for live evidence, AWS credentials with the read-only policy in [Security and data handling](docs/SECURITY-AND-DATA.md). Leave `DEMO_MODE` unset.
+To run a real audit, set one LLM provider (see [Configuration](docs/CONFIGURATION.md); with several set, name one in `LLM_PROVIDER`) and, for live evidence, AWS credentials with the read-only policy in [Security and data handling](docs/SECURITY-AND-DATA.md). Leave `DEMO_MODE` unset. Evidence from a real AWS account goes to a model only if you set `ALLOW_CLIENT_EVIDENCE_TO_LLM=1`; without it, Fieldwork stops before AWS is read (see [Client evidence and models](docs/SECURITY-AND-DATA.md#client-evidence-and-models)).
 
 ### Try with the local AWS emulator (no AWS account)
 
@@ -70,7 +70,7 @@ uv run python scripts/seed_aws_emulator.py
 uv run python scripts/seed_aws_emulator.py --profile hardened
 ```
 
-The emulator overlay points the API container at `AWS_ENDPOINT_URL=http://moto:5000` with dummy credentials, so no real AWS account is touched.
+The emulator overlay points the API container at `AWS_ENDPOINT_URL=http://moto:5000` with dummy credentials, so no real AWS account is touched and `ALLOW_CLIENT_EVIDENCE_TO_LLM` is not needed.
 
 ---
 

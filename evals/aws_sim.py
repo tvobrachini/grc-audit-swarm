@@ -11,7 +11,8 @@ workarounds (see that module's docstring for the details):
   real AWS).
 
 The context manager also pins fake AWS credentials and removes AWS_PROFILE,
-so an evaluation run can never reach a real AWS account.
+so an evaluation run can never reach a real AWS account. The evidence is
+declared simulated, so it may go to a model (``swarm.client_evidence``).
 """
 
 from __future__ import annotations
@@ -175,13 +176,14 @@ def simulated_account(aws: dict[str, Any]) -> Iterator[dict[str, Any]]:
             "moto is required for the evaluation harness: run `uv sync` "
             "(it is in the dev dependency group)."
         ) from exc
+    from swarm.client_evidence import EvidenceSource, prompts_hold
     from swarm.tools import aws_tools
 
     saved = {k: os.environ.get(k) for k in [*_FAKE_AWS_ENV, "AWS_PROFILE"]}
     os.environ.update(_FAKE_AWS_ENV)
     os.environ.pop("AWS_PROFILE", None)
     try:
-        with mock_aws():
+        with mock_aws(), prompts_hold(EvidenceSource.SIMULATED):
             env: dict[str, Any] = {
                 s: boto3.client(s) for s in ("iam", "s3", "s3control", "sts")
             }

@@ -198,6 +198,7 @@ def make_flow(phase: int) -> AuditFlow:
         flow.state.racm_plan = make_racm()
     if phase >= 3:
         flow.state.working_papers = make_papers()
+        flow.state.evidence_source = "simulated"  # made up, so it may go to a model
     return flow
 
 
