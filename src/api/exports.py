@@ -724,6 +724,17 @@ def _incomplete_collections_section(collections: Mapping[str, str]) -> list[str]
     return lines
 
 
+def _evidence_file_section(ctx: ExportContext) -> list[str]:
+    return [
+        "## Evidence Records",
+        "",
+        "The text and digest of every record the findings cite are in a separate "
+        f"file, `{export_filename(ctx, 'evidence', 'zip')}` "
+        f"(`GET /api/sessions/{ctx.session_id}/export/evidence.zip`).",
+        "",
+    ]
+
+
 _WRITEUP_PARTS = ("criteria", "condition", "cause", "effect", "recommendation")
 _AGREEMENT_TEXT = {
     "agree": "Management agrees",
@@ -919,13 +930,15 @@ def report_markdown(
     unsupported: Mapping[str, str] | None = None,
     accepted_passes: Collection[str] = (),
     collections: Mapping[str, str] | None = None,
+    cites_evidence: bool = False,
 ) -> str:
     """``unverified``: controls whose quote does not verify now, or None if the
     working papers could not be read. ``accepted``: controls whose unverified
     quote an override accepted. ``unsupported``: controls whose evidence cannot
     support their "No exception", with the reason; ``accepted_passes``: those an
     override accepted. ``collections``: controls whose cited record was not
-    collected in full, with its status."""
+    collected in full, with its status. ``cites_evidence``: the findings cite
+    vault records, which the evidence export holds."""
     exec_summary_heading = (
         "## Executive Summary (AI-drafted summary)"
         if _has_reviewer_decisions(view)
@@ -952,6 +965,7 @@ def report_markdown(
         *_unverified_quotes_section(unverified, accepted),
         *_unsupported_passes_section(unsupported or {}, accepted_passes),
         *_incomplete_collections_section(collections or {}),
+        *(_evidence_file_section(ctx) if cites_evidence else []),
         *(_finding_review_section(view) if view else []),
         "## Approval Trail",
         "",

@@ -4,6 +4,11 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Evidence records**
+- `GET /api/sessions/{id}/evidence/{vault_id}` returns one evidence record of an audit: its text as stored, source, operation, region, collection time, caller, collection status, the lines that rest on a failed read, the digest and whether it verifies now, and the findings that cite it with the lines of their quotes. An unknown ID, a malformed ID and a record of another audit get the same 404. A record that does not verify is returned without its text, with the reason.
+- `GET /api/sessions/{id}/export/evidence.zip` holds every record that a finding cites: `evidence.md` with the fields above and how to recompute the digests, and one text file per record. Records that are missing or do not verify are listed. It follows the same trail checks as the other exports. `report.md` and `oscal.json` point to it.
+- A stored record with a field of the wrong type no longer makes the quote check fail with a 500. It does not verify.
+
 **Partial evidence**
 - A "No exception" is refused when any read behind the AWS record it cites failed. Before, a finding could pass on `"Bucket": "acme-payroll-2026"` when every other S3 read was denied. Correct passes are refused too, such as "a compliant trail exists" when another trail could not be read: collect again with the permission, conclude "Not tested", or override. Exceptions are not affected.
 - It is also refused when its quote shows no tested value (only a name, an ARN, an ID, a region or a tool's fixed note), or contains a verdict other than PASS or NOT_PUBLIC.

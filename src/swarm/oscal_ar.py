@@ -361,7 +361,8 @@ def _build_resources(
                 "description": ctx.markup(
                     "Raw evidence collected by a read-only tool and stored in "
                     "the project's evidence vault with an integrity digest. "
-                    "The payload is not embedded in this document."
+                    "The payload is not embedded in this document; the linked "
+                    "evidence export has it."
                     if meta
                     else "The working paper cites this vault ID, but no such "
                     "record was found in the evidence vault at export time."
@@ -373,6 +374,18 @@ def _build_resources(
                     ("vault-record-found", _yes_no(meta is not None)),
                 ),
             }
+            | (
+                {
+                    "rlinks": [
+                        {
+                            "href": f"/api/sessions/{ctx.sid}/export/evidence.zip",
+                            "media-type": "application/zip",
+                        }
+                    ]
+                }
+                if meta
+                else {}
+            )
         )
     evidence_times = sorted(
         (m.collected for m in evidence_meta.values() if m and m.collected),

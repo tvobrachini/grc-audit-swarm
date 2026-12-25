@@ -274,6 +274,40 @@ class VerifyEvidenceRequest(BaseModel):
     session_id: str | None = None
 
 
+class EvidenceCitation(BaseModel):
+    """A finding that cites the record. ``quote_lines``: the [first, last] lines
+    of each place that supports its quote; empty if the quote does not verify."""
+
+    control_id: str
+    quote: str
+    quote_lines: list[tuple[int, int]]
+
+    _surrogates = field_validator("*", mode="before")(replace_surrogates)
+
+
+class EvidenceRecord(BaseModel):
+    """One vault record of an audit. ``problem`` says why it does not verify
+    now; ``text`` is then null. ``failed_lines``: [first, last] lines of the text
+    that rest on a failed read and are not evidence."""
+
+    vault_id: str
+    verified: bool
+    problem: str | None
+    text: str | None
+    source: str | None
+    operation: str | None
+    region: str | None
+    collected_at: str | None
+    caller_identity: str | None
+    collection_status: str | None
+    failed_lines: list[tuple[int, int]]
+    digest: str | None
+    digest_algorithm: str
+    citations: list[EvidenceCitation]
+
+    _surrogates = field_validator("*", mode="before")(replace_surrogates)
+
+
 def _phase_from_status(status: str) -> int:
     if "1" in status:
         return 1
