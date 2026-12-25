@@ -26,20 +26,52 @@ interface Mark {
   closes: boolean;
 }
 
+/** Match wanted inside text, anchoring to the end (or start) when the quote
+ * carried a line break there. Falls back to indexOf for synthetic/whole-line ranges. */
+function findInRange(
+  text: string,
+  wanted: string,
+  from: number,
+  startsWithBreak: boolean,
+  trail: string
+): number {
+  if (wanted && trail) {
+    // text is joined with "\n", so a "\r" before the split "\n" stays on text.
+    const cr = trail.startsWith("\r") && text.endsWith("\r") ? "\r" : "";
+    const endAt = text.length - cr.length;
+    const at = endAt - wanted.length;
+    if (at >= from && (!startsWithBreak || at === 0) && text.slice(at, endAt) === wanted) {
+      return at;
+    }
+  }
+  if (wanted && startsWithBreak && from === 0 && text.startsWith(wanted)) {
+    return 0;
+  }
+  return text.indexOf(wanted, from);
+}
+
 /** The part of each line to highlight, by line number. A scanner record accepts
  * whole lines whatever the spaces around them; those are highlighted whole. */
 function quoteMarks(lines: string[], quote: string, places: LineRange[]): Map<number, Mark[]> {
   const marks = new Map<number, Mark[]>();
   // As in _quote_lines (src/swarm/evidence.py): a line break at an end is no line.
+  const startsWithBreak = /^[\r\n]/.test(quote);
+  const trail = quote.match(/[\r\n]+$/)?.[0] ?? "";
   const wanted = quote.replace(/^[\r\n]+|[\r\n]+$/g, "");
-  let from = 0;
-  places.forEach(([first, last], i) => {
+  let cursorLine = 0;
+  let cursorCol = 0;
+  places.forEach(([first, last]) => {
     const text = lines.slice(first - 1, last).join("\n");
-    if (places[i - 1]?.[0] !== first) from = 0;
-    const found = text.indexOf(wanted, from);
+    const from = first === cursorLine ? cursorCol : 0;
+    const found = findInRange(text, wanted, from, startsWithBreak, trail);
     const start = found < 0 ? 0 : found;
     const end = found < 0 ? text.length : found + wanted.length;
-    from = end;
+    if (found >= 0) {
+      let lastOffset = 0;
+      for (let n = first; n < last; n++) lastOffset += lines[n - 1].length + 1;
+      cursorLine = last;
+      cursorCol = Math.max(end - lastOffset, 0);
+    }
     let offset = 0;
     for (let n = first; n <= last; n++) {
       const length = lines[n - 1].length;
@@ -53,6 +85,22 @@ function quoteMarks(lines: string[], quote: string, places: LineRange[]): Map<nu
       offset += length + 1;
     }
   });
+  for (const [n, lineMarks] of marks) {
+    if (lineMarks.length < 2) continue;
+    lineMarks.sort((a, b) => a.start - b.start || a.end - b.end);
+    const merged: Mark[] = [{ ...lineMarks[0] }];
+    for (const next of lineMarks.slice(1)) {
+      const cur = merged[merged.length - 1];
+      if (next.start < cur.end || (next.start === cur.start && next.end === cur.end)) {
+        cur.end = Math.max(cur.end, next.end);
+        cur.opens = cur.opens || next.opens;
+        cur.closes = cur.closes || next.closes;
+      } else {
+        merged.push({ ...next });
+      }
+    }
+    marks.set(n, merged);
+  }
   return marks;
 }
 
@@ -73,17 +121,17 @@ function Lines({
     const line = lines[n - 1];
     const parts: ReactNode[] = [];
     let pos = 0;
-    for (const { start, end, opens, closes } of marks.get(n) ?? []) {
+    (marks.get(n) ?? []).forEach(({ start, end, opens, closes }, i) => {
       parts.push(
         line.slice(pos, start),
-        <mark key={start} className="bg-violet-500/40 text-white underline">
+        <mark key={`${start}-${end}-${i}`} className="bg-violet-500/40 text-white underline">
           {opens && <span className="sr-only select-none">(quote starts: </span>}
           {line.slice(start, end)}
           {closes && <span className="sr-only select-none"> quote ends)</span>}
         </mark>
       );
       pos = end;
-    }
+    });
     rows.push(
       <div key={n} data-line={n} className="evidence-line">
         {parts.length > 0 ? [...parts, line.slice(pos)] : line}

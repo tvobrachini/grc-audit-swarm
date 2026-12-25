@@ -18,9 +18,13 @@ interface Props {
  * record (POST /api/evidence/verify). Shares its query cache with the
  * findings board badges. */
 export function EvidenceVaultPane({ session }: Props) {
-  const findings = (
-    (session.working_papers as { findings?: VaultFinding[] } | null)?.findings ?? []
-  ).filter((f) => f.vault_id_reference);
+  const stored = (session.working_papers as { findings?: unknown } | null)?.findings;
+  const findings = Array.isArray(stored)
+    ? stored.filter(
+        (f): f is VaultFinding =>
+          f !== null && typeof f === "object" && Boolean((f as VaultFinding).vault_id_reference)
+      )
+    : [];
 
   if (findings.length === 0) {
     return (

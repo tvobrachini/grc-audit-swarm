@@ -160,6 +160,57 @@ describe("evidence record", () => {
     expect(dialog.querySelector("mark")!.nextSibling).toHaveTextContent(",");
   });
 
+  it.each([
+    ["LF", "", "\n"],
+    ["CRLF", "\r", "\r\n"],
+  ])(
+    "highlights the line-ending match when the quote ends with %s",
+    async (_label, cr, eol) => {
+      const line = `  "Verdict": "PUBLIC", "Verdict": "PUBLIC"${cr}`;
+      const quote = `${QUOTE}${eol}`;
+      getRecord.mockResolvedValue(
+        record({
+          text: `${line}\nother`,
+          failed_lines: [],
+          citations: [{ control_id: "CTRL-001", quote, quote_lines: [[1, 1]] }],
+        })
+      );
+      const { dialog } = await open(quote);
+      await within(dialog).findByText(/Quote cited by CTRL-001: line 1/);
+      const marks = dialog.querySelectorAll("mark");
+      expect(marks).toHaveLength(1);
+      expect(marks[0].previousSibling?.textContent).toBe('  "Verdict": "PUBLIC", ');
+      expect(marks[0].textContent).toBe(`(quote starts: ${QUOTE} quote ends)`);
+      expect(marks[0].nextSibling?.textContent ?? "").toBe(cr);
+      expect(dialog.querySelector('[data-line="1"]')?.textContent).toBe(
+        `  "Verdict": "PUBLIC", (quote starts: ${QUOTE} quote ends)${cr}`
+      );
+    }
+  );
+
+  it("does not duplicate text or React keys when WHOLE_LINES matches overlap", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const text = ["  [FAIL] check", "  [FAIL] check", "  [FAIL] check"].join("\n");
+      const quote = "[FAIL] check\n[FAIL] check";
+      getRecord.mockResolvedValue(
+        record({
+          text,
+          failed_lines: [],
+          citations: [{ control_id: "CTRL-001", quote, quote_lines: [[1, 2], [2, 3]] }],
+        })
+      );
+      const { dialog } = await open(quote);
+      await within(dialog).findByText(/lines 1-2, 2-3/);
+      const line2 = dialog.querySelector('[data-line="2"]')!;
+      expect(line2.querySelectorAll("mark")).toHaveLength(1);
+      expect(line2.textContent).toBe("(quote starts:   [FAIL] check quote ends)");
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it("marks the lines that rest on a failed read in words", async () => {
     const { dialog } = await open();
     const failed = await within(dialog).findByRole("group", {
@@ -308,6 +359,17 @@ describe("where the record can be opened", () => {
       />
     );
     expect(screen.queryByRole("button", { name: "Open evidence record" })).toBeNull();
+  });
+
+  it("shows empty state in the vault pane when working_papers.findings is not an array", () => {
+    renderWithClient(
+      <EvidenceVaultPane
+        session={{ ...session(), working_papers: { findings: "not-a-list" } }}
+      />
+    );
+    expect(
+      screen.getByText("Evidence records appear here once fieldwork has produced working papers.")
+    ).toBeVisible();
   });
 });
 
