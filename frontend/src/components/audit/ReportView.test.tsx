@@ -4,6 +4,7 @@ import {
   makeDecision,
   makeDeficiencyView,
   makeEffective,
+  makeFindingView,
   makeSession,
   renderWithClient,
 } from "@/test/testUtils";
@@ -51,6 +52,35 @@ describe("ReportView", () => {
     expect(screen.getByText("Significant Deficiency")).toBeInTheDocument();
     expect(screen.getByText(/One quarter of the review was not performed/)).toBeInTheDocument();
     expect(screen.getByText(/reviewer's classification/)).toBeInTheDocument();
+  });
+
+  it("asks for a scope limitation on a control tested for design or operation only", () => {
+    const view = (control_id: string, toe_conclusion: string, tod_conclusion = "Effective") => {
+      const conclusions = {
+        tod_conclusion,
+        toe_conclusion,
+        result: "No exception",
+        preliminary_deficiency: false,
+      };
+      return makeFindingView({ control_id, draft: conclusions, effective: conclusions });
+    };
+    const session = makeSession({
+      status: "WAITING_HUMAN_GATE_3",
+      phase: 3,
+      final_report: { executive_summary: "Summary." },
+      effective: makeEffective({
+        findings: [
+          view("CTRL-01", "Not tested"),
+          view("CTRL-02", "Effective"),
+          view("CTRL-03", "Effective", "Not tested"),
+        ],
+      }),
+    });
+    renderWithClient(<ReportView session={session} />);
+    expect(document.getElementById("decision-finding-CTRL-01")).toBeInTheDocument();
+    expect(document.getElementById("decision-finding-CTRL-02")).not.toBeInTheDocument();
+    expect(document.getElementById("decision-finding-CTRL-03")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /record scope limitation/i })).toHaveLength(2);
   });
 
   it("renders nothing about deficiencies when there are none", () => {

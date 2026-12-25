@@ -248,6 +248,30 @@ describe("FindingDecisions actions follow the gate", () => {
     expect(screen.queryByRole("button", { name: /Challenge/ })).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["Effective", "Not tested", "No exception", 1],
+    ["Effective", "Effective", "No exception", 0],
+    ["Ineffective", "Not tested", "Exception", 0],
+  ])("ToD %s, ToE %s, %s: scope limitation offered %i time(s)", (tod, toe, result, times) => {
+    const conclusions = {
+      tod_conclusion: tod,
+      toe_conclusion: toe,
+      result,
+      preliminary_deficiency: false,
+    };
+    renderWithClient(
+      <FindingDecisions
+        session={makeSession({
+          status: "WAITING_HUMAN_GATE_3",
+          phase: 3,
+          effective: effectiveWith({ draft: conclusions, effective: conclusions }),
+        })}
+        controlId="CTRL-001"
+      />
+    );
+    expect(screen.queryAllByRole("button", { name: /Record scope limitation/ })).toHaveLength(times);
+  });
+
   it("closes an open scope limitation form once Gate 3 is approved", async () => {
     const user = userEvent.setup();
     const client = newTestQueryClient();

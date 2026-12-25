@@ -651,6 +651,37 @@ class TestReviewerSeesIt:
         assert "Passes accepted without supporting evidence: CTRL-01" in log
         assert "Unverified controls accepted" not in log
 
+    def test_design_only_pass_shows_both_gaps(self, client):
+        """What was not tested and what could not be read are separate gaps."""
+        decision = {
+            "decision_type": "sign_off",
+            "subject_id": "CTRL-01",
+            "decided_by": "Reviewer",
+        }
+        papers = _papers(_denied_account(), NAME_ONLY)
+        sid = self._session(papers, overridden=True, decision=decision)
+        url = f"/api/sessions/{sid}/export"
+        shown = "No exception (design only; operation not tested)"
+
+        book = load_workbook(
+            io.BytesIO(client.get(f"{url}/working-papers.xlsx").content)
+        )
+        header, row = list(book["Findings"].iter_rows(values_only=True))[:2]
+        cells = dict(zip(header, row))
+        assert (cells["Result"], cells["Evidence Collection"]) == (shown, "partial")
+
+        text = client.get(f"{url}/report.md").text
+        assert f"| CTRL-01 | {shown} | Signed off" in text
+        assert "## Passes Without Supporting Evidence\n\n- **CTRL-01**" in text
+        assert "- **CTRL-01** — partial" in text
+
+        oscal = client.get(f"{url}/oscal.json").json()["assessment-results"]
+        [result] = oscal["results"]
+        assert result["findings"][0]["title"] == f"CTRL-01: {shown}"
+        evidence = result["observations"][0]["relevant-evidence"][0]
+        props = {p["name"]: p["value"] for p in evidence["props"]}
+        assert props["evidence-collection-status"] == "partial"
+
     def test_report_lists_partial_evidence_of_any_finding(self, client):
         papers = _papers(_denied_account(), NAME_ONLY, tod="Not tested")
         text = client.get(f"/api/sessions/{self._session(papers)}/export/report.md")
