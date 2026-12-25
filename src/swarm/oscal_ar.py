@@ -291,6 +291,7 @@ class _OscalBuildContext:
     markup: Callable[[str], str]
     verify_quote: Callable[[str, str], bool] | None
     collection_status: Callable[[str], str | None] | None
+    text_exported: Callable[[str], bool] | None
     evidence_lookup: Callable[[str], EvidenceMeta | None]
     view: EffectiveView | None
     decisions: Sequence[Any]
@@ -354,6 +355,7 @@ def _build_resources(
         meta = ctx.evidence_lookup(vid)
         evidence_meta[vid] = meta
         evidence_uuid[vid] = element_uuid(ctx.sid, "evidence", vid)
+        exported = ctx.text_exported and ctx.text_exported(f.vault_id_reference)
         resources.append(
             {
                 "uuid": evidence_uuid[vid],
@@ -361,7 +363,8 @@ def _build_resources(
                 "description": ctx.markup(
                     "Raw evidence collected by a read-only tool and stored in "
                     "the project's evidence vault with an integrity digest. "
-                    "The payload is not embedded in this document."
+                    "The payload is not embedded in this document"
+                    + ("; the linked evidence export has it." if exported else ".")
                     if meta
                     else "The working paper cites this vault ID, but no such "
                     "record was found in the evidence vault at export time."
@@ -373,6 +376,18 @@ def _build_resources(
                     ("vault-record-found", _yes_no(meta is not None)),
                 ),
             }
+            | (
+                {
+                    "rlinks": [
+                        {
+                            "href": f"/api/sessions/{ctx.sid}/export/evidence.zip",
+                            "media-type": "application/zip",
+                        }
+                    ]
+                }
+                if exported
+                else {}
+            )
         )
     evidence_times = sorted(
         (m.collected for m in evidence_meta.values() if m and m.collected),
@@ -1134,6 +1149,7 @@ def build_assessment_results(
     markup: Callable[[str], str] = lambda s: s,
     verify_quote: Callable[[str, str], bool] | None = None,
     collection_status: Callable[[str], str | None] | None = None,
+    text_exported: Callable[[str], bool] | None = None,
     evidence_lookup: Callable[[str], EvidenceMeta | None] = vault_metadata,
     view: EffectiveView | None = None,
     decisions: Sequence[Any] = (),
@@ -1145,7 +1161,8 @@ def build_assessment_results(
     field; the API passes its image-stripping sanitiser. ``verify_quote``
     re-checks each cited quote against the vault, as the working-papers
     export does; ``collection_status`` tells how much of a cited record was
-    collected. ``view`` is the session's effective view (AI drafts plus
+    collected, and ``text_exported`` whether the evidence export has its text.
+    ``view`` is the session's effective view (AI drafts plus
     active reviewer decisions); ``decisions`` are all recorded decisions,
     folded into the document version. ``trail_verification``, when provided
     (e.g. the dict returned by :func:`swarm.trail.verify_trail`), attaches a
@@ -1191,6 +1208,7 @@ def build_assessment_results(
         markup=markup,
         verify_quote=verify_quote,
         collection_status=collection_status,
+        text_exported=text_exported,
         evidence_lookup=evidence_lookup,
         view=view,
         decisions=decisions,

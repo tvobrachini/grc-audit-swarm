@@ -180,6 +180,13 @@ def _sanitize_metadata(value: Any) -> Any:
     return value
 
 
+def canonical_metadata(metadata: Any) -> str:
+    """The JSON text of a record's metadata that its digest covers."""
+    return json.dumps(
+        metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+
+
 def _digest_input(payload: str, metadata: dict[str, Any] | None) -> str:
     """Text whose hash is the record's integrity digest.
 
@@ -192,10 +199,7 @@ def _digest_input(payload: str, metadata: dict[str, Any] | None) -> str:
     """
     if not metadata:
         return payload
-    canonical_metadata = json.dumps(
-        metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    )
-    return payload + "\x00" + canonical_metadata
+    return payload + "\x00" + canonical_metadata(metadata)
 
 
 def record_session_id(record: dict[str, Any]) -> str | None:
@@ -216,51 +220,87 @@ def record_session_id(record: dict[str, Any]) -> str | None:
     return str(sid) if sid else None
 
 
-def _quotable_parts(payload: str, record: dict[str, Any]) -> list[str]:
-    """The payload without the lines that rest on a failed read.
+def _bound_elsewhere(record: dict[str, Any], session_id: str) -> bool:
+    """Whether the record is bound to another session than this one."""
+    bound = record_session_id(record)
+    # An id stored under metadata.parameters went through account id redaction,
+    # so compare its redacted form too.
+    return bound not in (None, session_id, _redact_account_ids(session_id))
 
-    ``metadata.failed_lines`` (1-based [first, last] ranges, written by
-    ``swarm.tools.aws_tools``) marks an error message or an unknown result: it
-    shows that a read was attempted, not what it would have returned. A marker
-    that is not a list of ascending line ranges, or metadata that is not an
-    object, leaves nothing quotable. Records without metadata have no marker.
+
+def _failed_ranges(payload: str, record: dict[str, Any]) -> list[list[int]]:
+    """The lines that rest on a failed read, as 1-based [first, last] ranges.
+
+    ``metadata.failed_lines`` (written by ``swarm.tools.aws_tools``) marks an
+    error message or an unknown result: it shows that a read was attempted, not
+    what it would have returned. A marker that is not a list of ascending line
+    ranges, or metadata that is not an object, marks the whole record. Records
+    without metadata have no marker.
     """
+    height = payload.count("\n") + 1
+    everything = [[1, height]]
     metadata = record.get("metadata")
     if metadata is None:
-        metadata = {}
-    lines = payload.split("\n")
-    parts, start = [], 0
+        return []
+    failed = (
+        metadata.get("failed_lines", []) if isinstance(metadata, dict) else everything
+    )
+    if not isinstance(failed, list):
+        return everything
+    end = 0
     try:
-        failed = metadata.get("failed_lines", [])
-        if not isinstance(failed, list):
-            return []
         for first, last in failed:
             if type(first) is not int or type(last) is not int:
-                return []
-            if not start < first <= last <= len(lines):
-                return []
-            parts.append("\n".join(lines[start : first - 1]))
-            start = last
-    except (AttributeError, TypeError, ValueError):
-        return []
-    parts.append("\n".join(lines[start:]))
+                return everything
+            if not end < first <= last <= height:
+                return everything
+            end = last
+    except (TypeError, ValueError):
+        return everything
+    return failed
+
+
+def _quotable_parts(payload: str, record: dict[str, Any]) -> list[tuple[int, str]]:
+    """The payload without the lines that rest on a failed read: each part with
+    the number of lines before it."""
+    lines = payload.split("\n")
+    parts, start = [], 0
+    for first, last in _failed_ranges(payload, record):
+        parts.append((start, "\n".join(lines[start : first - 1])))
+        start = last
+    parts.append((start, "\n".join(lines[start:])))
     return parts
 
 
-def _quote_matches(quote: str, text: str, record: dict[str, Any]) -> bool:
-    """Whether ``text`` contains the quote, under the record's quote rule."""
-    rule = (record.get("metadata") or {}).get("quote_rule")
-    if rule is None:
-        return quote in text
-    if rule != WHOLE_LINES:
-        return False
-    # Whitespace at the ends of a line (indentation, a CR) does not matter.
-    lines = [line.strip() for line in text.split("\n")]
-    wanted = [line.strip() for line in quote.strip().split("\n")]
-    return any(
-        lines[i : i + len(wanted)] == wanted
-        for i in range(len(lines) - len(wanted) + 1)
-    )
+def _quote_lines(quote: str, payload: str, record: dict[str, Any]) -> list[list[int]]:
+    """[first, last] lines of each place that has the quote and can be quoted,
+    under the record's quote rule."""
+    if len(" ".join(quote.split())) < _MIN_QUOTE_LENGTH:
+        return []
+    # Metadata that is not an object leaves nothing quotable (_failed_ranges).
+    metadata = record.get("metadata")
+    rule = metadata.get("quote_rule") if isinstance(metadata, dict) else None
+    # A line break at an end of the quote is not a line of it.
+    lead = len(quote) - len(quote.lstrip("\r\n"))
+    height = quote.strip("\r\n").count("\n")
+    places = []
+    for start, part in _quotable_parts(payload, record):
+        if rule is None:
+            line, pos = start + 1, 0
+            for match in re.finditer(re.escape(quote), part):
+                line += part.count("\n", pos, match.start() + lead)
+                pos = match.start() + lead
+                places.append([line, line + height])
+        elif rule == WHOLE_LINES:
+            # Whitespace at the ends of a line (indentation, a CR) does not matter.
+            lines = [line.strip() for line in part.split("\n")]
+            wanted = [line.strip() for line in quote.strip().split("\n")]
+            places += [
+                [start + i + 1, start + i + len(wanted)]
+                for i in range(len(lines) - len(wanted) + 1)
+                if lines[i : i + len(wanted)] == wanted
+            ]
+    return places
 
 
 def _quoted_fields(quote: str, payload: str) -> Iterable[list[tuple[str, str, str]]]:
@@ -308,6 +348,26 @@ def _write_record_atomically(filepath: str, record: dict[str, Any]) -> None:
     finally:
         if tmp_path and os.path.exists(tmp_path):
             os.remove(tmp_path)
+
+
+def _stored_record(vault_id: str) -> dict[str, Any] | None:
+    """The record as it is in its file, not verified. None if there is none, {}
+    if it cannot be read."""
+    if not _UUID_RE.fullmatch(vault_id or ""):
+        return None
+    base = os.path.realpath(EvidenceAssuranceProtocol._evidence_dir())
+    path = os.path.normpath(os.path.realpath(os.path.join(base, f"{vault_id}.json")))
+    if not path.startswith(base + os.sep):
+        return None
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            record = json.load(f)
+    except (OSError, ValueError, RecursionError) as exc:
+        logger.warning("Vault record %s could not be read: %s", vault_id, exc)
+        return {}
+    return record if isinstance(record, dict) else {}
 
 
 class EvidenceAssuranceProtocol:
@@ -406,25 +466,20 @@ class EvidenceAssuranceProtocol:
         conclusion drawn from them is right.
 
         Lines marked as resting on a failed read are not evidence: a quote
-        that touches one is rejected (see :func:`_quotable_parts`). A record
+        that touches one is rejected (see :func:`_failed_ranges`). A record
         of scanner findings only accepts whole lines (see ``WHOLE_LINES``).
 
         With ``session_id``, a record bound to a different session (see
         :func:`record_session_id`) is rejected. Unbound records (written
         before session binding) are still accepted.
         """
-        if not exact_quote_claim or not exact_quote_claim.strip():
-            return False
-        if len(" ".join(exact_quote_claim.split())) < _MIN_QUOTE_LENGTH:
+        if not exact_quote_claim:
             return False
         verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
         if verified is None:
             return False
         payload, evidence_record = verified
-        return any(
-            _quote_matches(exact_quote_claim, part, evidence_record)
-            for part in _quotable_parts(payload, evidence_record)
-        )
+        return bool(_quote_lines(exact_quote_claim, payload, evidence_record))
 
     @staticmethod
     def _verified_record(
@@ -432,24 +487,11 @@ class EvidenceAssuranceProtocol:
     ) -> tuple[str, dict[str, Any]] | None:
         """(decrypted payload, record) of a record whose digest still matches
         and that is not bound to another session, else None."""
-        if not _UUID_RE.fullmatch(vault_id):
-            return None
-
-        evidence_dir = EvidenceAssuranceProtocol._evidence_dir()
-        filepath = os.path.join(evidence_dir, f"{vault_id}.json")
-
-        resolved = os.path.realpath(filepath)
-        expected_dir = os.path.realpath(evidence_dir)
-        if os.path.commonpath([expected_dir, resolved]) != expected_dir:
-            return None
-
-        if not os.path.exists(filepath):
+        evidence_record = _stored_record(vault_id)
+        if not evidence_record:
             return None
 
         try:
-            with open(filepath, "r", encoding="utf-8") as f:
-                evidence_record = json.load(f)
-
             payload = evidence_record["raw_payload"]
             if evidence_record.get("encrypted"):
                 fernet = _get_fernet()
@@ -477,27 +519,20 @@ class EvidenceAssuranceProtocol:
             if not hmac.compare_digest(expected, str(stored)):
                 return None
 
-            if session_id:
-                bound = record_session_id(evidence_record)
-                # An id stored under metadata.parameters went through account
-                # id redaction, so compare its redacted form too.
-                if bound and bound not in (
+            if session_id and _bound_elsewhere(evidence_record, session_id):
+                logger.warning(
+                    "Vault record %s belongs to another session; not "
+                    "accepted as evidence for session %s",
+                    vault_id,
                     session_id,
-                    _redact_account_ids(session_id),
-                ):
-                    logger.warning(
-                        "Vault record %s belongs to another session; not "
-                        "accepted as evidence for session %s",
-                        vault_id,
-                        session_id,
-                    )
-                    return None
+                )
+                return None
 
             return payload, evidence_record
         except (
             KeyError,
-            json.JSONDecodeError,
-            OSError,
+            TypeError,  # a field that does not hold text
+            AttributeError,
             ValueError,
             InvalidToken,
             RuntimeError,
@@ -609,22 +644,92 @@ def vault_metadata(vault_id: str) -> EvidenceMeta | None:
     Never returns payload or digest: exports and linters cite evidence metadata
     without loading raw payloads.
     """
-    if not _UUID_RE.fullmatch(vault_id or ""):
-        return None
-    base = os.path.realpath(EvidenceAssuranceProtocol._evidence_dir())
-    path = os.path.realpath(os.path.join(base, f"{vault_id}.json"))
-    if os.path.commonpath([base, path]) != base:
-        return None
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            record = json.load(f)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(record, dict):
+    record = _stored_record(vault_id)
+    if not record:
         return None
     return EvidenceMeta(
         collected=_normalize_iso_utc(record.get("timestamp")),
         source=_single_line(record.get("mcp_source")),
+    )
+
+
+@dataclass(frozen=True)
+class EvidenceView:
+    """One vault record for a reader. ``problem`` says why it does not verify
+    now; then ``text`` is None and the other fields are what the file says."""
+
+    vault_id: str
+    problem: str | None
+    text: str | None
+    source: str | None
+    operation: str | None
+    region: str | None
+    collected_at: str | None
+    caller_identity: str | None
+    collection_status: str | None
+    failed_lines: list[list[int]]
+    digest: str | None
+    digest_algorithm: str
+    record: dict[str, Any]
+
+    @property
+    def verified(self) -> bool:
+        return self.problem is None
+
+    def quote_lines(self, quote: str) -> list[list[int]]:
+        """[first, last] lines of each place that supports the quote; none if
+        the quote does not verify."""
+        return [] if self.text is None else _quote_lines(quote, self.text, self.record)
+
+
+def _why_unverified(record: dict[str, Any]) -> str:
+    if not record:
+        return "the stored record cannot be read"
+    keyed = bool(record.get("encrypted")) or "hmac_sha256" in record
+    if keyed and not os.environ.get("VAULT_ENCRYPTION_KEY"):
+        return "VAULT_ENCRYPTION_KEY is not set, and the record needs it"
+    if keyed:
+        return (
+            "it cannot be decrypted with this VAULT_ENCRYPTION_KEY, or its digest "
+            "is missing or does not match its content"
+        )
+    return "its digest is missing or does not match its content"
+
+
+def read_evidence(
+    vault_id: str, *, session_id: str, cited: bool
+) -> EvidenceView | None:
+    """A record of this audit, or None: an unknown or malformed ID, or a record
+    of another audit. An older record that names no audit, and one that cannot be
+    read, are the audit's only if one of its findings cites them (``cited``)."""
+    record = _stored_record(vault_id)
+    if record is None or _bound_elsewhere(record, session_id):
+        return None
+    if record_session_id(record) is None and not cited:
+        return None
+    verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
+    text, record = verified or (None, record)
+    stored = record.get("metadata")
+    metadata = stored if isinstance(stored, dict) else {}
+    keyed = "hmac_sha256" in record
+
+    def shown(value: Any) -> str | None:
+        return _single_line(value) or None
+
+    return EvidenceView(
+        vault_id=vault_id,
+        problem=None if verified else _why_unverified(record),
+        text=text,
+        source=shown(record.get("mcp_source")),
+        operation=shown(metadata.get("operation")),
+        region=shown(metadata.get("region")),
+        collected_at=_normalize_iso_utc(record.get("timestamp")),
+        caller_identity=shown(metadata.get("caller_identity")),
+        collection_status=shown(metadata.get("collection_status")),
+        failed_lines=[] if text is None else _failed_ranges(text, record),
+        digest=shown(record.get("hmac_sha256" if keyed else "sha256")),
+        digest_algorithm="hmac-sha256" if keyed else "sha256",
+        record=record,
     )
 
 

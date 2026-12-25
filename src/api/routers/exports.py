@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
+from api.evidence_export import evidence_zip
 from api.exports import (
     XLSX_MEDIA_TYPE,
     ExportContext,
@@ -135,6 +136,7 @@ def export_report(session_id: str) -> Response:
     report = flow.state.final_report
     if report is None:
         raise _missing("Final report")
+    papers = flow.state.working_papers
     body = report_markdown(
         report,
         flow.state.approval_trail,
@@ -146,6 +148,9 @@ def export_report(session_id: str) -> Response:
         unsupported=flow.unsupported_passes(),
         accepted_passes=flow._accepted_by_override("unsupported_passes"),
         collections=flow.incomplete_collections(),
+        cites_evidence=any(
+            f.vault_id_reference for f in getattr(papers, "findings", [])
+        ),
     ).encode("utf-8")
     return _download(
         body, "text/markdown; charset=utf-8", export_filename(ctx, "report", "md")
@@ -179,4 +184,17 @@ def export_oscal(session_id: str) -> Response:
         body,
         "application/json",
         export_filename(ctx, "oscal-sar", "json"),
+    )
+
+
+@router.get("/{session_id}/export/evidence.zip")
+def export_evidence(session_id: str) -> Response:
+    flow, ctx, verification = _load(session_id)
+    papers = flow.state.working_papers
+    if papers is None:
+        raise _missing("Working papers")
+    return _download(
+        evidence_zip(papers, ctx, flow.state.racm_plan, verification),
+        "application/zip",
+        export_filename(ctx, "evidence", "zip"),
     )

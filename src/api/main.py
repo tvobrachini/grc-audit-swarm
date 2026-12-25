@@ -163,6 +163,12 @@ app.include_router(
     dependencies=_api_auth,
 )
 app.include_router(
+    evidence.session_router,
+    prefix="/api/sessions",
+    tags=["evidence"],
+    dependencies=_api_auth,
+)
+app.include_router(
     imports.router,
     prefix="/api/sessions",
     tags=["imports"],
