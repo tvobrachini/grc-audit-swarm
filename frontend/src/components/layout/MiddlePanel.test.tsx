@@ -355,6 +355,71 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
   const CLEAR = /verifies in the vault now|No QA override|no control without/;
   const summary = () => screen.findByRole("region", { name: "Weak evidence" });
 
+  it("lists findings whose evidence was not collected in full", async () => {
+    mockedApi.evidence.verify.mockImplementation((vault_id) =>
+      Promise.resolve({
+        vault_id,
+        verified: vault_id === "vault-CTRL-001",
+        collection_status: vault_id === "vault-CTRL-001" ? "partial" : "failed",
+      })
+    );
+    const noQuote = {
+      ...paper("CTRL-002"),
+      result: "Not tested",
+      toe_conclusion: "Not tested",
+      exact_quote_from_evidence: "",
+    };
+    renderPanel(reviewed({ working_papers: { findings: [paper("CTRL-001"), noQuote] } }));
+    const region = within(await summary());
+    expect(region.getByText(/^Some reads behind/)).toHaveTextContent(/failed: CTRL-001$/);
+    expect(region.getByText(/^Nothing usable/)).toHaveTextContent(/evidence: CTRL-002$/);
+    // An untested control needs no quote.
+    expect(region.queryByText(/^Quote missing/)).not.toBeInTheDocument();
+  });
+
+  it("lists passes their evidence does not support, and those an override accepted", async () => {
+    mockedApi.evidence.verify.mockImplementation((vault_id) =>
+      Promise.resolve({
+        vault_id,
+        verified: true,
+        collection_status: "complete",
+        pass_objection: "quotes only names or fixed text, which show no tested value",
+      })
+    );
+    const session = reviewed({
+      working_papers: {
+        findings: ["CTRL-001", "CTRL-002"].map((id) => ({ ...paper(id), result: "No exception" })),
+      },
+      approval_trail: [
+        trail("qa_override", {
+          artifact_digest: "now",
+          unverified_controls: "CTRL-002",
+          unsupported_passes: "CTRL-001",
+        }),
+        trail("gate_approval", { artifact_digest: "now" }),
+      ],
+    });
+    const view = (control_id: string, result: string) => {
+      const v = makeFindingView({ control_id });
+      return { ...v, has_working_paper: true, effective: { ...v.effective, result } };
+    };
+    session.effective!.findings = [
+      view("CTRL-001", "No exception"),
+      view("CTRL-002", "Not tested"),
+    ];
+    renderPanel(session);
+    const region = within(await summary());
+    await waitFor(() =>
+      expect(region.getByText(/^Evidence does not support/)).toHaveTextContent(
+        /"No exception": CTRL-001$/
+      )
+    );
+    expect(region.getByText(/^Fieldwork accepted by/)).toHaveTextContent(/Controls: CTRL-002$/);
+    expect(region.getByText(/^T\. Lead also accepted/)).toHaveTextContent(
+      /"No exception" without supporting evidence: CTRL-001$/
+    );
+  });
+
   it.each([
     ["missing", null],
     ["malformed", { findings: "not a list" }],
