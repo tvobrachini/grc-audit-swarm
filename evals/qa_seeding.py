@@ -88,6 +88,14 @@ RACM = {
     ],
 }
 
+# The reads these controls need. The other tools would show the reviewer
+# failures (root MFA, CloudTrail) that no control in this engagement covers.
+TOOLS = (
+    "get_iam_password_policy",
+    "list_iam_users_with_mfa",
+    "list_public_s3_buckets",
+)
+
 _POINT_IN_TIME = (
     "Single point-in-time configuration read: design and implementation "
     "evidence only; operating effectiveness over the period was not tested."
@@ -379,7 +387,7 @@ def run_qa_seeding(
     vault_dir = out_dir / "qa-seeding-vault"
     with _env(EVIDENCE_VAULT_PATH=str(vault_dir), VAULT_ENCRYPTION_KEY=None):
         with simulated_account(AWS):
-            collected = collect_evidence()
+            collected = collect_evidence(TOOLS)
     vault_ids = {name: c["vault_id"] for name, c in collected.items()}
     evidence = "\n\n".join(
         f"Tool: {name}\n{c['output']}" for name, c in collected.items()

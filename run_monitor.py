@@ -62,6 +62,7 @@ def check_env():
     llm_keys = [
         "OLLAMA_MODEL",
         "NVIDIA_API_KEY",
+        "OPENROUTER_API_KEY",
         "GEMINI_API_KEY",
         "OPENAI_API_KEY",
         "GROQ_API_KEY",
@@ -69,6 +70,7 @@ def check_env():
     keys_to_check = [
         "OLLAMA_MODEL",
         "NVIDIA_API_KEY",
+        "OPENROUTER_API_KEY",
         "GEMINI_API_KEY",
         "GROQ_API_KEY",
         "OPENAI_API_KEY",

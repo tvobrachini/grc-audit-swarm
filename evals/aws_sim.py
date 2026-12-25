@@ -8,7 +8,10 @@ workarounds (see that module's docstring for the details):
   value the scenario declares AWS would return;
 * moto accepts public ACLs / policies that Block Public Access would reject,
   so BPA is applied after the ACLs and policies (the order that also works on
-  real AWS).
+  real AWS);
+* moto reports root user MFA as off and has no call that turns it on, so a
+  scenario that declares ``root_mfa: true`` gets an IAM client wrapped to
+  answer that one GetAccountSummary field.
 
 The context manager also pins fake AWS credentials and removes AWS_PROFILE,
 so an evaluation run can never reach a real AWS account. The evidence is
@@ -87,6 +90,20 @@ class PolicyStatusProxy:
         return {"PolicyStatus": {"IsPublic": bool(self._declared.get(Bucket, False))}}
 
 
+class RootMfaProxy:
+    """IAM client proxy reporting MFA as enabled for the root user."""
+
+    def __init__(self, client: Any):
+        self._client = client
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    def get_account_summary(self) -> dict:
+        summary = self._client.get_account_summary()["SummaryMap"]
+        return {"SummaryMap": {**summary, "AccountMFAEnabled": 1}}
+
+
 def mfa_less_indexes(count: int, without_mfa: int) -> set[int]:
     """Indexes of the users planted without MFA, spread evenly."""
     if without_mfa <= 0:
@@ -143,9 +160,33 @@ def _plant_bucket(env: dict[str, Any], spec: dict[str, Any]) -> None:
         )
 
 
+def _plant_trail(cloudtrail: Any, spec: dict[str, Any]) -> None:
+    """A multi-region trail with validation, logging all management events."""
+    name = spec["name"]
+    cloudtrail.create_trail(
+        Name=name,
+        S3BucketName=spec["bucket"],
+        IsMultiRegionTrail=True,
+        EnableLogFileValidation=True,
+    )
+    cloudtrail.put_event_selectors(
+        TrailName=name,
+        EventSelectors=[{"ReadWriteType": "All", "IncludeManagementEvents": True}],
+    )
+    cloudtrail.start_logging(Name=name)
+
+
 def plant(env: dict[str, Any], aws: dict[str, Any]) -> dict[str, bool]:
     """Seed the account; return bucket -> IsPublic for GetBucketPolicyStatus."""
-    unknown = set(aws) - {"password_policy", "users", "buckets", "account_bpa"}
+    unknown = set(aws) - {
+        "password_policy",
+        "users",
+        "buckets",
+        "account_bpa",
+        "root_mfa",
+        "trail",
+        "guardduty",
+    }
     if unknown:
         raise ValueError(f"unknown aws plant keys: {sorted(unknown)}")
     if aws.get("password_policy"):
@@ -162,6 +203,10 @@ def plant(env: dict[str, Any], aws: dict[str, Any]) -> dict[str, bool]:
             AccountId=env["account_id"],
             PublicAccessBlockConfiguration=dict(aws["account_bpa"]),
         )
+    if aws.get("trail"):
+        _plant_trail(boto3.client("cloudtrail"), dict(aws["trail"]))
+    if aws.get("guardduty"):
+        boto3.client("guardduty").create_detector(Enable=True)
     return declared
 
 
@@ -194,6 +239,8 @@ def simulated_account(aws: dict[str, Any]) -> Iterator[dict[str, Any]]:
                 client = boto3.client(service)
                 if service == "s3":
                     return PolicyStatusProxy(client, declared)
+                if service == "iam" and aws.get("root_mfa"):
+                    return RootMfaProxy(client)
                 return client
 
             with patch.object(aws_tools, "_boto_client", side_effect=client_for):
