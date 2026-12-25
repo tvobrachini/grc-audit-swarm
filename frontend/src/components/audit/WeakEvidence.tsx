@@ -82,27 +82,31 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
           id,
           // Through the badges' cache entries, so both show the same answer.
           // null: the check itself failed.
-          verified: await qc
+          ...(await qc
             .fetchQuery({
               queryKey: ["verify", session.session_id, vaultId, quote],
               queryFn: () => api.evidence.verify(vaultId, quote, session.session_id),
             })
             .then(
-              (r) => r.verified,
-              () => null
-            ),
+              (r) => ({ verified: r.verified, collection: r.collection_status }),
+              () => ({ verified: null, collection: undefined })
+            )),
         }))
       ),
   });
 
   const idsWhere = (verified: boolean | null) =>
     (checks ?? []).filter((c) => c.verified === verified).map((c) => c.id);
+  const collectedAs = (status: string) =>
+    (checks ?? []).filter((c) => c.collection === status).map((c) => c.id);
   const overrides = fieldworkOverrides(session.approval_trail);
   const noPaper = findings ? controlsWithoutPaper(session) : [];
 
   const rows: { label: string; ids: string[] }[] = [
     { label: "Quote missing or does not verify in the vault now:", ids: idsWhere(false) },
     { label: "Quote could not be checked now:", ids: idsWhere(null) },
+    { label: "Some reads behind the cited evidence failed:", ids: collectedAs("partial") },
+    { label: "Nothing usable was read for the cited evidence:", ids: collectedAs("failed") },
     { label: "No working paper:", ids: noPaper ?? [] },
   ].filter((row) => row.ids.length > 0);
   if (!findings) {

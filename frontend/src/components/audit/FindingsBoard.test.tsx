@@ -3,6 +3,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { renderWithClient, makeSession, newTestQueryClient } from "@/test/testUtils";
+import { api } from "@/api/client";
 import { FindingsBoard } from "./FindingsBoard";
 
 vi.mock("@/api/client", async () => {
@@ -49,6 +50,32 @@ describe("FindingsBoard", () => {
     expect(screen.getByText(/Full population inspected for the period/)).toBeInTheDocument();
     expect(screen.getByText("25")).toBeInTheDocument();
     expect(screen.getAllByText("0").length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["partial", "Partial collection: some reads failed"],
+    ["failed", "Failed collection: nothing usable was read"],
+    ["complete", null],
+    [undefined, null],
+  ])("shows a %s collection next to the quote's badge", async (collection_status, badge) => {
+    vi.mocked(api.evidence.verify).mockResolvedValueOnce({
+      vault_id: "v1",
+      verified: true,
+      collection_status,
+    });
+    const finding = {
+      control_id: "CTRL-001",
+      vault_id_reference: "vault-1",
+      exact_quote_from_evidence: '"MFA_Enabled": "No"',
+      tod_conclusion: "Ineffective",
+      toe_conclusion: "Not tested",
+      result: "Exception",
+      test_conclusion: "One user has no MFA.",
+    };
+    renderWithClient(<FindingsBoard session={sessionWithFindings([finding])} />);
+    expect(await screen.findByText("Quote verified in vault")).toBeInTheDocument();
+    if (badge) expect(screen.getByText(badge)).toBeInTheDocument();
+    else expect(screen.queryByText(/collection/)).not.toBeInTheDocument();
   });
 
   it("renders a 'Not tested' finding without a vault reference sensibly", () => {

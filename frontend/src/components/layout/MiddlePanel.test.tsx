@@ -355,6 +355,20 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
   const CLEAR = /verifies in the vault now|No QA override|no control without/;
   const summary = () => screen.findByRole("region", { name: "Weak evidence" });
 
+  it("lists findings whose evidence was not collected in full", async () => {
+    mockedApi.evidence.verify.mockImplementation((vault_id) =>
+      Promise.resolve({
+        vault_id,
+        verified: vault_id === "vault-CTRL-001",
+        collection_status: vault_id === "vault-CTRL-001" ? "partial" : "failed",
+      })
+    );
+    renderPanel(reviewed());
+    const region = within(await summary());
+    expect(region.getByText(/^Some reads behind/)).toHaveTextContent(/failed: CTRL-001$/);
+    expect(region.getByText(/^Nothing usable/)).toHaveTextContent(/evidence: CTRL-002$/);
+  });
+
   it.each([
     ["missing", null],
     ["malformed", { findings: "not a list" }],

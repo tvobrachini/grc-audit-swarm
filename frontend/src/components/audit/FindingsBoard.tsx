@@ -84,14 +84,26 @@ function VaultBadge({ finding, sessionId }: { finding: AuditFinding; sessionId: 
     );
   }
   if (!data) return null;
-  return data.verified ? (
-    <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-[11px] text-green-400">
-      Quote verified in vault
-    </span>
-  ) : (
-    <span className="rounded bg-red-900/30 px-1.5 py-0.5 text-[11px] text-red-400">
-      Quote not verified
-    </span>
+  const collection = data.collection_status;
+  return (
+    <>
+      {data.verified ? (
+        <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-[11px] text-green-400">
+          Quote verified in vault
+        </span>
+      ) : (
+        <span className="rounded bg-red-900/30 px-1.5 py-0.5 text-[11px] text-red-400">
+          Quote not verified
+        </span>
+      )}
+      {(collection === "partial" || collection === "failed") && (
+        <span className="rounded bg-amber-900/30 px-1.5 py-0.5 text-[11px] text-amber-400">
+          {collection === "partial"
+            ? "Partial collection: some reads failed"
+            : "Failed collection: nothing usable was read"}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -254,7 +266,7 @@ function FindingCard({
           />
 
           {finding.vault_id_reference ? (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] text-[var(--color-text-muted)]">Vault ID:</span>
               <span className="font-mono text-[11px] text-violet-400">
                 {finding.vault_id_reference}

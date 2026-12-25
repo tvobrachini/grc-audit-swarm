@@ -247,6 +247,14 @@ export interface AppConfig {
   reviewer_tokens?: boolean;
 }
 
+export interface EvidenceCheck {
+  vault_id: string;
+  verified: boolean;
+  /** How much of the record's collection succeeded: complete | partial |
+   * failed. Absent for a record that does not say. */
+  collection_status?: string;
+}
+
 export interface AuditEvent {
   type: string;
   status?: string;
@@ -487,7 +495,7 @@ export const api = {
   },
   evidence: {
     verify: (vault_id: string, exact_quote: string, session_id?: string) =>
-      request<{ vault_id: string; verified: boolean }>("/api/evidence/verify", {
+      request<EvidenceCheck>("/api/evidence/verify", {
         method: "POST",
         body: JSON.stringify({ vault_id, exact_quote, session_id }),
       }),
