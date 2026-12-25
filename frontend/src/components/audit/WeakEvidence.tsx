@@ -9,13 +9,13 @@ interface CitedFinding {
   result?: string | null;
 }
 
-/** Findings that must have a quote in the vault. Mirrors unverified_findings
- * (src/swarm/evidence.py): only an untested control may go without one. */
-function citedFindings(findings: CitedFinding[]): CitedFinding[] {
-  return findings.filter(
-    (f) =>
-      f.exact_quote_from_evidence?.trim() ||
-      (f.result !== "Not tested" && f.toe_conclusion !== "Not tested")
+/** Whether the finding must have a quote in the vault. Mirrors
+ * unverified_findings (src/swarm/evidence.py): only an untested control may go
+ * without one. */
+function needsQuote(f: CitedFinding): boolean {
+  return (
+    !!f.exact_quote_from_evidence?.trim() ||
+    (f.result !== "Not tested" && f.toe_conclusion !== "Not tested")
   );
 }
 
@@ -69,40 +69,61 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
   // Papers that no longer fit the schema arrive as they were stored, or not at all.
   const stored = (session.working_papers as { findings?: unknown } | null)?.findings;
   const findings = Array.isArray(stored) ? (stored as CitedFinding[]) : null;
-  const cited = citedFindings(findings ?? []).map((f) => ({
-    id: f.control_id,
-    vaultId: f.vault_id_reference ?? "",
-    quote: f.exact_quote_from_evidence ?? "",
-  }));
+  const views = new Map((session.effective?.findings ?? []).map((f) => [f.control_id, f]));
+  const cited = (findings ?? [])
+    .filter((f) => needsQuote(f) || f.vault_id_reference)
+    .map((f) => ({
+      id: f.control_id,
+      vaultId: f.vault_id_reference ?? "",
+      quote: f.exact_quote_from_evidence ?? "",
+      needsQuote: needsQuote(f),
+      passes: (views.get(f.control_id)?.effective.result ?? f.result) === "No exception",
+    }));
   const { data: checks } = useQuery({
     queryKey: ["verify-all", session.session_id, cited],
     queryFn: () =>
       Promise.all(
-        cited.map(async ({ id, vaultId, quote }) => ({
-          id,
+        cited.map(async ({ vaultId, quote, ...finding }) => ({
+          ...finding,
           // Through the badges' cache entries, so both show the same answer.
           // null: the check itself failed.
-          verified: await qc
+          ...(await qc
             .fetchQuery({
               queryKey: ["verify", session.session_id, vaultId, quote],
               queryFn: () => api.evidence.verify(vaultId, quote, session.session_id),
             })
             .then(
-              (r) => r.verified,
-              () => null
-            ),
+              (r) => ({
+                verified: r.verified,
+                collection: r.collection_status,
+                objection: r.pass_objection,
+              }),
+              () => ({ verified: null, collection: undefined, objection: undefined })
+            )),
         }))
       ),
   });
 
-  const idsWhere = (verified: boolean | null) =>
-    (checks ?? []).filter((c) => c.verified === verified).map((c) => c.id);
+  const idsWhere = (test: (check: NonNullable<typeof checks>[number]) => boolean) =>
+    (checks ?? []).filter(test).map((c) => c.id);
   const overrides = fieldworkOverrides(session.approval_trail);
   const noPaper = findings ? controlsWithoutPaper(session) : [];
 
   const rows: { label: string; ids: string[] }[] = [
-    { label: "Quote missing or does not verify in the vault now:", ids: idsWhere(false) },
-    { label: "Quote could not be checked now:", ids: idsWhere(null) },
+    { label: "Quote missing or does not verify in the vault now:", ids: idsWhere((c) => c.verified === false && c.needsQuote) },
+    { label: "Quote could not be checked now:", ids: idsWhere((c) => c.verified === null) },
+    {
+      label: 'Evidence does not support "No exception":',
+      ids: idsWhere((c) => c.passes && !!c.objection),
+    },
+    {
+      label: "Some reads behind the cited evidence failed:",
+      ids: idsWhere((c) => c.collection === "partial"),
+    },
+    {
+      label: "Nothing usable was read for the cited evidence:",
+      ids: idsWhere((c) => c.collection === "failed"),
+    },
     { label: "No working paper:", ids: noPaper ?? [] },
   ].filter((row) => row.ids.length > 0);
   if (!findings) {
@@ -128,11 +149,18 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
         (ids.length > 0 ? " Controls:" : ""),
       ids,
     });
+    const passes = splitIds(entry.unsupported_passes);
+    if (passes.length > 0) {
+      rows.push({
+        label: `${entry.human} also accepted "No exception" without supporting evidence:`,
+        ids: passes,
+      });
+    }
   }
 
   if (rows.length === 0) {
     const quotes =
-      cited.length > 0
+      cited.some((f) => f.needsQuote)
         ? "Every evidence quote verifies in the vault now."
         : "No finding has an evidence quote to check.";
     return (

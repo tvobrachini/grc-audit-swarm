@@ -1,0 +1,711 @@
+"""A denied read never supports "No exception" (ADR-002).
+
+The AWS account is simulated with moto; selected calls are then denied, and the
+findings go through the real tools, vault, QA retry path and Gate 2.
+"""
+
+import io
+import json
+import os
+import re
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+from botocore.exceptions import ClientError
+from fastapi.testclient import TestClient
+from flow_builders import (
+    APPROVED,
+    approve_earlier_gates,
+    crew_result,
+    make_flow,
+    make_racm,
+    make_report,
+    run_phase,
+)
+from openpyxl import load_workbook
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from evals.aws_sim import simulated_account
+from swarm.audit_flow import AuditFlow, UnverifiedEvidenceError
+from swarm.evidence import (
+    EvidenceAssuranceProtocol,
+    collection_status,
+    incomplete_collections,
+    unsupported_passes,
+    unverified_findings,
+)
+from swarm.schema import AuditFindingSchema, WorkingPaperSchema
+from swarm.tools import aws_tools
+from swarm.tools.aws_checks import BPA_FLAGS
+from swarm.trail import verify_trail
+
+SID = "5f0c1c1e-0000-4000-8000-000000000001"
+GATE_2 = "WAITING_HUMAN_GATE_2"
+BUCKET = "acme-payroll-2026"
+NAME_ONLY = f'"Bucket": "{BUCKET}"'
+# Denied operation -> the one resource it is denied for, or None for all.
+S3_READS = {
+    "get_public_access_block": None,
+    "get_bucket_policy_status": None,
+    "get_bucket_acl": None,
+}
+
+
+class _Denying:
+    """boto3 client (or paginator) that refuses the ``denied`` calls."""
+
+    def __init__(self, client, denied):
+        self._client, self._denied = client, denied
+
+    def __getattr__(self, name):
+        call = getattr(self._client, name)
+        if name == "get_paginator":
+            return lambda op: _Denying(
+                call(op), {"paginate": self._denied[op]} if op in self._denied else {}
+            )
+        if name not in self._denied:
+            return call
+
+        def refuse(**kwargs):
+            if self._denied[name] in (None, *kwargs.values()):
+                error = {"Code": "AccessDenied", "Message": "not authorized"}
+                raise ClientError({"Error": error}, name)
+            return call(**kwargs)
+
+        return refuse
+
+
+def _record_path(record):
+    return f"{EvidenceAssuranceProtocol._evidence_dir()}/{record['vault_id']}.json"
+
+
+def _collect(tool, aws, denied=None):
+    """Run one tool against a simulated account; return its vault record.
+
+    ``denied``: service -> refused calls (see ``_Denying``).
+    """
+    with simulated_account(aws):
+        real = aws_tools._boto_client
+        with patch.object(
+            aws_tools,
+            "_boto_client",
+            side_effect=lambda s: _Denying(real(s), (denied or {}).get(s, {})),
+        ):
+            output = getattr(aws_tools, tool).run("")
+    vault_id = output.split("Vault ID: ")[1].split("\n")[0]
+    with open(_record_path({"vault_id": vault_id}), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _buckets(*names):
+    return {"buckets": [{"name": n} for n in names]}
+
+
+def _denied_account():
+    """The readiness review's case: only the bucket list could be read."""
+    return _collect(
+        "list_public_s3_buckets",
+        _buckets(BUCKET),
+        {"s3": S3_READS, "s3control": S3_READS},
+    )
+
+
+def _papers(record, quote, tod="Effective", toe="Not tested"):
+    return WorkingPaperSchema(
+        theme="AWS S3",
+        findings=[
+            AuditFindingSchema(
+                control_id="CTRL-01",
+                vault_id_reference=record["vault_id"],
+                exact_quote_from_evidence=quote,
+                tod_conclusion=tod,
+                toe_conclusion=toe,
+                test_conclusion="Tested.",
+            )
+        ],
+    )
+
+
+def _gate_2_flow(papers, status=GATE_2):
+    flow = AuditFlow(initial_status=status)
+    flow.state.racm_plan = make_racm()
+    flow.state.working_papers = papers
+    approve_earlier_gates(flow, 2)
+    return flow
+
+
+def _refusal(record, quote, **conclusions):
+    """Why Gate 2 refuses a finding with this quote, or "" if it is approved.
+
+    The quote itself is always in the record and verifies.
+    """
+    assert EvidenceAssuranceProtocol.verify_exact_quote(record["vault_id"], quote)
+    flow = _gate_2_flow(_papers(record, quote, **conclusions))
+    try:
+        flow.begin_phase_3("Reviewer")
+    except UnverifiedEvidenceError as exc:
+        assert flow.state.status == GATE_2
+        return str(exc)
+    assert flow.state.status == "RUNNING_PHASE_3"
+    return ""
+
+
+class TestPassOnAPartialRecord:
+    def test_review_case_is_refused_and_the_crew_told_why(self):
+        record = _denied_account()
+        assert record["metadata"]["collection_status"] == "partial"
+        papers = _papers(record, NAME_ONLY)
+        flow = make_flow(2)
+        crew, _ = run_phase(flow, 2, [crew_result(2, APPROVED, papers)] * 2)
+        assert crew.kickoff.call_count == 2
+        assert flow.state.status == "QA_REJECTED_PHASE_2"
+        feedback = crew.kickoff.call_args_list[1].kwargs["inputs"]["qa_feedback"]
+        for text in (feedback, flow.state.qa_rejection_reason):
+            assert "CTRL-01" in text
+            assert "partial" in text
+            assert "conclude 'Not tested', or 'Exception'" in text
+            # Naming the Verdict only taught the model to quote that instead.
+            assert "Verdict" not in text
+
+    def test_crew_can_correct_itself_before_a_human_sees_it(self):
+        record = _denied_account()
+        not_tested = _papers(record, NAME_ONLY, tod="Not tested")
+        flow = make_flow(2)
+        run_phase(
+            flow,
+            2,
+            [
+                crew_result(2, APPROVED, _papers(record, NAME_ONLY)),
+                crew_result(2, APPROVED, not_tested),
+            ],
+        )
+        assert flow.state.status == "WAITING_HUMAN_GATE_2"
+
+    def test_gate_2_refuses_it_too(self):
+        assert "CTRL-01" in _refusal(_denied_account(), NAME_ONLY)
+
+    def _overridden(self, papers):
+        flow = make_flow(2)
+        approve_earlier_gates(flow, 2)
+        run_phase(flow, 2, [crew_result(2, APPROVED, papers)] * 2)
+        flow.override_qa_rejection(2, "Supervisor", "Read in the console")
+        return flow
+
+    def test_override_is_recorded_and_lets_the_gate_be_approved(self):
+        flow = self._overridden(_papers(_denied_account(), NAME_ONLY))
+        entry = flow.state.approval_trail[-1]
+        assert entry["unsupported_passes"] == "CTRL-01"
+        assert "unverified_controls" not in entry
+        assert "partial" in entry["qa_rejection_reason"]
+        dossier = flow.state.current_human_dossier
+        assert "without evidence that supports it for: CTRL-01" in dossier
+        assert "unverified evidence" not in dossier
+        assert verify_trail(flow.state.approval_trail)["status"] != "broken"
+        flow.begin_phase_3("Reviewer")
+        assert flow.state.status == "RUNNING_PHASE_3"
+
+    @pytest.mark.parametrize("change", ["deleted", "altered"])
+    def test_override_of_the_pass_does_not_waive_the_quote_check(self, change):
+        record = _denied_account()
+        flow = self._overridden(_papers(record, NAME_ONLY))
+        path = Path(_record_path(record))
+        if change == "deleted":
+            path.unlink()
+        else:
+            path.write_text(json.dumps(record | {"mcp_source": "x", "sha256": "0"}))
+        with pytest.raises(UnverifiedEvidenceError, match="do not verify"):
+            flow.begin_phase_3("Reviewer")
+
+    def test_override_of_the_quote_does_not_waive_the_pass_check(self):
+        record = _denied_account()
+        path = Path(_record_path(record))
+        away = path.rename(path.with_suffix(".away"))
+        flow = self._overridden(_papers(record, NAME_ONLY))
+        entry = flow.state.approval_trail[-1]
+        assert entry["unverified_controls"] == "CTRL-01"
+        assert "unsupported_passes" not in entry
+        assert "unverified evidence for: CTRL-01" in flow.state.current_human_dossier
+        away.rename(path)
+        with pytest.raises(UnverifiedEvidenceError, match="partial"):
+            flow.begin_phase_3("Reviewer")
+
+    def test_wrong_quote_from_a_partial_record_fails_both_checks(self):
+        papers = _papers(_denied_account(), '"Bucket": "not-in-the-record"')
+        entry = self._overridden(papers).state.approval_trail[-1]
+        assert entry["unverified_controls"] == "CTRL-01"
+        assert entry["unsupported_passes"] == "CTRL-01"
+
+    def test_pass_that_a_reviewer_withdrew_does_not_block_gate_2(self):
+        flow = _gate_2_flow(_papers(_denied_account(), NAME_ONLY))
+        flow.record_decision(
+            decision_type="challenge",
+            subject_id="CTRL-01",
+            decided_by="Reviewer",
+            values={"tod_conclusion": "Not tested"},
+            rationale="The reads were denied.",
+        )
+        flow.begin_phase_3("Reviewer")
+        assert flow.state.status == "RUNNING_PHASE_3"
+
+    def test_challenge_that_leaves_the_pass_does_not_lift_the_check(self):
+        flow = _gate_2_flow(_papers(_denied_account(), NAME_ONLY))
+        flow.record_decision(
+            decision_type="challenge",
+            subject_id="CTRL-01",
+            decided_by="Reviewer",
+            rationale="Thin.",
+        )
+        with pytest.raises(UnverifiedEvidenceError, match="partial"):
+            flow.begin_phase_3("Reviewer")
+
+    @pytest.mark.parametrize(
+        "quote", ['"Verdict": "NOT_PUBLIC"', '"PolicyIsPublic": false']
+    )
+    def test_values_that_were_read_do_not_support_a_pass_either(self, quote):
+        # The policy and the ACL decide the verdict; the account-level Block
+        # Public Access that the control is about was denied.
+        record = _collect(
+            "list_public_s3_buckets", _buckets(BUCKET), {"s3control": S3_READS}
+        )
+        assert record["metadata"]["collection_status"] == "partial"
+        assert "partial" in _refusal(record, quote)
+
+    def test_one_undecided_bucket_leaves_the_others_without_a_pass(self):
+        record = _collect(
+            "list_public_s3_buckets",
+            _buckets(BUCKET, "acme-web"),
+            {"s3": {"get_bucket_acl": "acme-web"}},
+        )
+        assert '"Verdict": "UNKNOWN"' in record["raw_payload"]
+        assert "partial" in _refusal(record, '"Verdict": "NOT_PUBLIC"')
+
+    def test_record_without_a_verdict_never_supports_a_pass(self):
+        aws = {"users": {"count": 3, "without_mfa": 0}}
+        denied = {"iam": {"list_mfa_devices": "user-00"}}
+        record = _collect("list_iam_users_with_mfa", aws, denied)
+        assert "partial" in _refusal(record, '"MFA_Enabled": "Yes"')
+
+    @pytest.mark.parametrize(
+        "conclusions",
+        [{"tod": "Ineffective"}, {"toe": "Exceptions noted"}],
+        ids=str,
+    )
+    def test_exception_on_a_partial_record_is_not_blocked(self, conclusions):
+        aws = {"users": {"count": 3, "without_mfa": 3}}
+        denied = {"iam": {"list_mfa_devices": "user-00"}}
+        record = _collect("list_iam_users_with_mfa", aws, denied)
+        assert record["metadata"]["collection_status"] == "partial"
+        assert _refusal(record, '"MFA_Enabled": "No"', **conclusions) == ""
+
+
+class _Account:
+    """boto3 stand-in for an account where every tool finds nothing wrong, with
+    two of each resource. Logs each call; refuses those in ``denied``."""
+
+    READS = {
+        "get_account_password_policy": {
+            "PasswordPolicy": {"MinimumPasswordLength": 14}
+        },
+        "get_account_summary": {
+            "SummaryMap": {"AccountMFAEnabled": 1, "AccountAccessKeysPresent": 0}
+        },
+        "list_users": {"Users": [{"UserName": "ann"}, {"UserName": "bob"}]},
+        "list_mfa_devices": {"MFADevices": [{"SerialNumber": "mfa"}]},
+        "list_access_keys": {
+            "AccessKeyMetadata": [
+                {
+                    "AccessKeyId": "AKIAEXAMPLE",
+                    "Status": "Active",
+                    "CreateDate": datetime.now(UTC),
+                }
+            ]
+        },
+        "list_buckets": {"Buckets": [{"Name": "payroll"}, {"Name": "website"}]},
+        "get_public_access_block": {
+            "PublicAccessBlockConfiguration": dict.fromkeys(BPA_FLAGS, True)
+        },
+        "get_bucket_policy_status": {"PolicyStatus": {"IsPublic": False}},
+        "get_bucket_acl": {"Grants": []},
+        "get_caller_identity": {"Account": "1", "Arn": "arn:aws:iam::1:user/auditor"},
+        "describe_trails": {
+            "trailList": [
+                {
+                    "Name": name,
+                    "TrailARN": f"arn:aws:cloudtrail:::trail/{name}",
+                    "HomeRegion": "sa-east-1",
+                    "IsMultiRegionTrail": True,
+                    "LogFileValidationEnabled": True,
+                }
+                for name in ("main", "second")
+            ]
+        },
+        "get_trail_status": {"IsLogging": True},
+        "get_event_selectors": {
+            "EventSelectors": [
+                {"ReadWriteType": "All", "IncludeManagementEvents": True}
+            ]
+        },
+        "list_keys": {"Keys": [{"KeyId": "key-1"}, {"KeyId": "key-2"}]},
+        "describe_key": {
+            "KeyMetadata": {"KeyManager": "CUSTOMER", "KeyState": "Enabled"}
+        },
+        "get_key_rotation_status": {"KeyRotationEnabled": True},
+        "list_detectors": {"DetectorIds": ["detector-1", "detector-2"]},
+        "get_detector": {"Status": "ENABLED"},
+        "list_analyzers": {
+            "analyzers": [
+                {"name": n, "arn": f"arn:{n}", "type": "ACCOUNT", "status": "ACTIVE"}
+                for n in ("one", "two")
+            ]
+        },
+        "list_findings": {"findings": []},
+    }
+
+    def __init__(self, denied=()):
+        self.meta = SimpleNamespace(region_name="sa-east-1")
+        self.denied, self.calls = denied, []
+
+    def _read(self, operation, kwargs):
+        call = (operation, *(str(v) for v in kwargs.values() if isinstance(v, str)))
+        self.calls.append(call)
+        if call in self.denied or operation in self.denied:
+            error = {"Code": "AccessDenied", "Message": "not authorized"}
+            raise ClientError({"Error": error}, operation)
+        return self.READS[operation]
+
+    def get_paginator(self, operation):
+        return SimpleNamespace(paginate=lambda **kw: [self._read(operation, kw)])
+
+    def __getattr__(self, operation):
+        if operation not in self.READS:
+            raise AttributeError(operation)
+        return lambda **kw: self._read(operation, kw)
+
+
+def test_no_denied_read_supports_a_pass_in_any_tool():
+    """Deny each call a tool makes, for one resource and for all of them, and
+    try every line of the record as the quote of a "No exception"."""
+    accepted, tried = [], 0
+    for tool in aws_tools._test_tools:
+        healthy = _Account()
+        with patch.object(aws_tools, "_boto_client", return_value=healthy):
+            output = tool.run("")
+        assert output.startswith("Vault ID: "), tool.name
+        denials = {*healthy.calls, *(call[0] for call in healthy.calls)}
+        for denied in denials:
+            tried += 1
+            with patch.object(
+                aws_tools, "_boto_client", return_value=_Account({denied})
+            ):
+                output = tool.run("")
+            (vault_id,) = re.findall(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-\w{12}", output)
+            record = {"vault_id": vault_id}
+            payload = json.loads(Path(_record_path(record)).read_text())["raw_payload"]
+            findings = [
+                f
+                for line in {payload, *payload.split("\n")}
+                for f in _papers(record, line).findings
+            ]
+            if not all(
+                unverified_findings([f]) or unsupported_passes([f]) for f in findings
+            ):
+                accepted.append((tool.name, denied))
+    assert tried >= 40
+    assert accepted == []
+
+
+class TestQuoteOnACompleteRecord:
+    @pytest.mark.parametrize(
+        "quote",
+        [
+            NAME_ONLY,
+            BUCKET,
+            "Covers bucket policies",
+            f'{{\n      {NAME_ONLY},\n      "Verdict": "',
+            '"CallerIdentityArn": "arn:aws:sts::',
+        ],
+    )
+    def test_without_a_tested_value_is_refused(self, quote):
+        record = _collect("list_public_s3_buckets", _buckets(BUCKET))
+        assert record["metadata"]["collection_status"] == "complete"
+        assert "no tested value" in _refusal(record, quote)
+
+    @pytest.mark.parametrize(
+        "quote",
+        [
+            '"Verdict": "NOT_PUBLIC"',
+            f'{NAME_ONLY},\n      "Verdict": "NOT_PUBLIC"',
+            '"PublicAclGrants": []',
+        ],
+    )
+    def test_any_value_beside_the_name_is_enough(self, quote):
+        record = _collect("list_public_s3_buckets", _buckets(BUCKET))
+        assert _refusal(record, quote) == ""
+
+    @pytest.mark.parametrize(
+        ("tool", "client", "quote"),
+        [
+            ("list_iam_users_with_mfa", {}, "The AWS account root user is not"),
+            ("get_kms_key_rotation", {}, "Only region sa-east-1 was read"),
+            ("get_access_key_age", {}, '"MaxAgeThresholdDays": 90'),
+        ],
+    )
+    def test_fixed_text_of_a_tool_is_refused(self, tool, client, quote):
+        assert "no tested value" in _refusal(self._record(tool, client), quote)
+
+    @pytest.mark.parametrize(
+        ("tool", "reads", "quote", "verdict"),
+        [
+            ("get_kms_key_rotation", {"list_keys": {"Keys": []}}, None, "UNKNOWN"),
+            (
+                "get_root_account_summary",
+                {"get_account_summary": {"SummaryMap": {"AccountMFAEnabled": 1}}},
+                None,
+                "PASS",
+            ),
+            ("get_root_account_summary", {"get_account_summary": {}}, None, "FAIL"),
+            (
+                "get_root_account_summary",
+                {"get_account_summary": {}},
+                'dict": "FAIL",\n  "Reasons',
+                "FAIL",
+            ),
+            (
+                "list_public_s3_buckets",
+                {
+                    "get_bucket_policy_status": {"PolicyStatus": {"IsPublic": True}},
+                    "get_public_access_block": {},
+                },
+                None,
+                "PUBLIC",
+            ),
+        ],
+    )
+    def test_verdict_that_does_not_pass_is_refused(self, tool, reads, quote, verdict):
+        record = self._record(tool, reads)
+        refusal = _refusal(record, quote or f'"Verdict": "{verdict}"')
+        if verdict == "PASS":
+            assert refusal == ""
+        else:
+            assert f"the Verdict {verdict}" in refusal
+
+    def _record(self, tool, reads):
+        account = _Account()
+        account.READS = account.READS | reads
+        with patch.object(aws_tools, "_boto_client", return_value=account):
+            output = getattr(aws_tools, tool).run("")
+        record = json.loads(Path(_record_path({"vault_id": output[10:46]})).read_text())
+        assert record["metadata"]["collection_status"] == "complete"
+        return record
+
+    def test_exception_may_quote_only_the_name(self):
+        record = _collect("list_public_s3_buckets", _buckets(BUCKET))
+        assert _refusal(record, NAME_ONLY, tod="Ineffective") == ""
+
+    def test_encrypted_record(self, monkeypatch):
+        from cryptography.fernet import Fernet
+
+        monkeypatch.setenv("VAULT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+        record = _collect("list_public_s3_buckets", _buckets(BUCKET))
+        assert BUCKET not in record["raw_payload"]
+        assert "no tested value" in _refusal(record, NAME_ONLY)
+        assert _refusal(record, '"Verdict": "NOT_PUBLIC"') == ""
+
+
+@pytest.mark.parametrize("metadata", [None, {"tool": "list_public_s3_buckets"}])
+def test_record_without_collection_status_is_treated_as_before(metadata):
+    payload = json.dumps({"Bucket": BUCKET, "Verdict": "UNKNOWN"}, indent=2)
+    record = EvidenceAssuranceProtocol.register_evidence(
+        payload, "aws.s3.list_public_buckets", metadata=metadata
+    )
+    assert _refusal(record, NAME_ONLY) == ""
+    assert collection_status(record["vault_id"]) is None
+
+
+class TestCollectionStatus:
+    def _record(self, status, session_id=None):
+        return EvidenceAssuranceProtocol.register_evidence(
+            NAME_ONLY,
+            "aws.s3",
+            metadata={"collection_status": status},
+            session_id=session_id,
+        )
+
+    def test_only_a_record_that_verifies_for_the_session_has_one(self):
+        record = self._record("partial", SID)
+        assert collection_status(record["vault_id"], session_id=SID) == "partial"
+        assert collection_status(record["vault_id"], session_id=SID[::-1]) is None
+        path = Path(_record_path(record))
+        path.write_text(path.read_text().replace('"partial"', '"complete"'))
+        assert collection_status(record["vault_id"], session_id=SID) is None
+        assert collection_status("../etc/passwd") is None
+
+    @pytest.mark.parametrize("order", [1, -1])
+    def test_worst_status_of_a_control_wins(self, order):
+        findings = [
+            f
+            for status in ("complete", "failed", "partial")[::order]
+            for f in _papers(self._record(status), NAME_ONLY).findings
+        ]
+        assert incomplete_collections(findings) == {"CTRL-01": "failed"}
+
+
+class TestReviewerSeesIt:
+    @pytest.fixture
+    def client(self, monkeypatch, tmp_path):
+        from swarm import session_manager
+
+        monkeypatch.setenv("API_AUTH_TOKEN", "test-token")
+        monkeypatch.setattr(
+            session_manager, "SESSIONS_PATH", str(tmp_path / "audit_sessions.json")
+        )
+        from api.main import app
+
+        return TestClient(app, headers={"Authorization": "Bearer test-token"})
+
+    def _session(self, papers, *, overridden=False, decision=None):
+        from swarm import session_manager
+        from swarm.state.repository import FlowRepository
+
+        flow = _gate_2_flow(papers, "QA_REJECTED_PHASE_2" if overridden else GATE_2)
+        if overridden:
+            flow.override_qa_rejection(2, "Supervisor", "Read in the console")
+        if decision:
+            flow.record_decision(**decision)
+        flow.begin_phase_3("Reviewer")
+        run_phase(flow, 3, [crew_result(3, APPROVED, make_report())])
+        assert flow.state.status == "WAITING_HUMAN_GATE_3"
+        session_manager.save_session(SID, "S3 audit", "ctx")
+        FlowRepository().save(SID, flow)
+        return SID
+
+    def test_verify_endpoint(self, client):
+        partial = _denied_account()
+        complete = _collect("list_public_s3_buckets", _buckets(BUCKET))
+        old = EvidenceAssuranceProtocol.register_evidence(NAME_ONLY, "aws.s3")
+        no_value = "quotes only names or fixed text, which show no tested value"
+        for record, quote, status in (
+            (
+                partial,
+                NAME_ONLY,
+                {
+                    "collection_status": "partial",
+                    "pass_objection": "cites a record whose collection was partial",
+                },
+            ),
+            (
+                complete,
+                NAME_ONLY,
+                {"collection_status": "complete", "pass_objection": no_value},
+            ),
+            (
+                complete,
+                '"Verdict": "NOT_PUBLIC"',
+                {"collection_status": "complete"},
+            ),
+            (old, NAME_ONLY, {}),
+        ):
+            body = {"vault_id": record["vault_id"], "exact_quote": quote}
+            assert (
+                client.post("/api/evidence/verify", json=body).json()
+                == {
+                    "vault_id": record["vault_id"],
+                    "verified": True,
+                }
+                | status
+            )
+
+    def test_exports(self, client):
+        record = _denied_account()
+        sid = self._session(_papers(record, NAME_ONLY), overridden=True)
+        url = f"/api/sessions/{sid}/export"
+
+        book = load_workbook(
+            io.BytesIO(client.get(f"{url}/working-papers.xlsx").content)
+        )
+        header, row = list(book["Findings"].iter_rows(values_only=True))[:2]
+        assert dict(zip(header, row))["Evidence Collection"] == "partial"
+
+        text = client.get(f"{url}/report.md").text
+        assert "## Evidence Quotes Not Verified" not in text
+        passes = text.split("## Passes Without Supporting Evidence")[1].split("## ")[0]
+        assert (
+            "- **CTRL-01** — the 'No exception' cites a record whose collection was "
+            "partial; it was accepted by QA override (see Approval Trail)." in passes
+        )
+        assert (
+            "- **CTRL-01** — partial: some of the reads behind the cited record "
+            "failed." in text
+        )
+
+        oscal = client.get(f"{url}/oscal.json").json()["assessment-results"]
+        evidence = oscal["results"][0]["observations"][0]["relevant-evidence"][0]
+        props = {p["name"]: p["value"] for p in evidence["props"]}
+        assert props["evidence-collection-status"] == "partial"
+        log = json.dumps(oscal["results"][0]["assessment-log"])
+        assert "Passes accepted without supporting evidence: CTRL-01" in log
+        assert "Unverified controls accepted" not in log
+
+    def test_design_only_pass_shows_both_gaps(self, client):
+        """What was not tested and what could not be read are separate gaps."""
+        decision = {
+            "decision_type": "sign_off",
+            "subject_id": "CTRL-01",
+            "decided_by": "Reviewer",
+        }
+        papers = _papers(_denied_account(), NAME_ONLY)
+        sid = self._session(papers, overridden=True, decision=decision)
+        url = f"/api/sessions/{sid}/export"
+        shown = "No exception (design only; operation not tested)"
+
+        book = load_workbook(
+            io.BytesIO(client.get(f"{url}/working-papers.xlsx").content)
+        )
+        header, row = list(book["Findings"].iter_rows(values_only=True))[:2]
+        cells = dict(zip(header, row))
+        assert (cells["Result"], cells["Evidence Collection"]) == (shown, "partial")
+
+        text = client.get(f"{url}/report.md").text
+        assert f"| CTRL-01 | {shown} | Signed off" in text
+        assert "## Passes Without Supporting Evidence\n\n- **CTRL-01**" in text
+        assert "- **CTRL-01** — partial" in text
+
+        oscal = client.get(f"{url}/oscal.json").json()["assessment-results"]
+        [result] = oscal["results"]
+        assert result["findings"][0]["title"] == f"CTRL-01: {shown}"
+        evidence = result["observations"][0]["relevant-evidence"][0]
+        props = {p["name"]: p["value"] for p in evidence["props"]}
+        assert props["evidence-collection-status"] == "partial"
+
+    def test_report_lists_partial_evidence_of_any_finding(self, client):
+        papers = _papers(_denied_account(), NAME_ONLY, tod="Not tested")
+        text = client.get(f"/api/sessions/{self._session(papers)}/export/report.md")
+        assert "## Partial or Failed Evidence Collection" in text.text
+        assert "## Evidence Quotes Not Verified" not in text.text
+        assert "## Passes Without Supporting Evidence" not in text.text
+
+    def test_pass_that_a_reviewer_withdrew_is_not_listed_as_one(self, client):
+        papers = _papers(_denied_account(), NAME_ONLY)
+        decision = {
+            "decision_type": "challenge",
+            "subject_id": "CTRL-01",
+            "decided_by": "Reviewer",
+            "values": {"tod_conclusion": "Not tested"},
+            "rationale": "The reads were denied.",
+        }
+        sid = self._session(papers, overridden=True, decision=decision)
+        text = client.get(f"/api/sessions/{sid}/export/report.md").text
+        assert "## Passes Without Supporting Evidence" not in text
+        assert "- **CTRL-01** — partial" in text
+
+    def test_nothing_is_shown_for_complete_evidence(self, client):
+        record = _collect("list_public_s3_buckets", _buckets(BUCKET))
+        papers = _papers(record, '"Verdict": "NOT_PUBLIC"')
+        text = client.get(f"/api/sessions/{self._session(papers)}/export/report.md")
+        assert "# GRC Audit Report" in text.text
+        assert "## Partial or Failed Evidence Collection" not in text.text

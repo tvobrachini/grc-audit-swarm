@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { renderWithClient, makeSession, newTestQueryClient } from "@/test/testUtils";
+import {
+  makeEffective,
+  makeFindingView,
+  makeSession,
+  newTestQueryClient,
+  renderWithClient,
+} from "@/test/testUtils";
+import { api } from "@/api/client";
 import { FindingsBoard } from "./FindingsBoard";
 
 vi.mock("@/api/client", async () => {
@@ -49,6 +56,112 @@ describe("FindingsBoard", () => {
     expect(screen.getByText(/Full population inspected for the period/)).toBeInTheDocument();
     expect(screen.getByText("25")).toBeInTheDocument();
     expect(screen.getAllByText("0").length).toBeGreaterThan(0);
+  });
+
+  const passed = {
+    control_id: "CTRL-001",
+    vault_id_reference: "vault-1",
+    exact_quote_from_evidence: '"MFA_Enabled": "Yes"',
+    tod_conclusion: "Effective",
+    toe_conclusion: "Not tested",
+    result: "No exception",
+    test_conclusion: "Every user has MFA.",
+  };
+
+  it.each([
+    ["partial", "Partial collection: some reads failed"],
+    ["failed", "Failed collection: nothing usable was read"],
+    ["complete", null],
+    [undefined, null],
+  ])("shows a %s collection while the card is collapsed", async (collection_status, badge) => {
+    vi.mocked(api.evidence.verify).mockResolvedValueOnce({
+      vault_id: "v1",
+      verified: true,
+      collection_status,
+    });
+    const user = userEvent.setup();
+    renderWithClient(<FindingsBoard session={sessionWithFindings([passed])} />);
+    const card = screen.getByRole("button", { name: /CTRL-001/ });
+    expect(card).toHaveAttribute("aria-expanded", "false");
+    if (badge) expect(await within(card).findByText(badge)).toBeVisible();
+    await user.click(card);
+    expect(await screen.findByText("Quote verified in vault")).toBeInTheDocument();
+    if (!badge) expect(screen.queryByText(/collection/)).not.toBeInTheDocument();
+  });
+
+  it("shows the collection of a finding without a quote", async () => {
+    vi.mocked(api.evidence.verify).mockResolvedValueOnce({
+      vault_id: "v1",
+      verified: false,
+      collection_status: "failed",
+    });
+    const finding = {
+      ...passed,
+      exact_quote_from_evidence: "",
+      tod_conclusion: "Not tested",
+      result: "Not tested",
+    };
+    renderWithClient(<FindingsBoard session={sessionWithFindings([finding])} />);
+    expect(await screen.findByText(/^Failed collection/)).toBeVisible();
+    expect(screen.queryByText("Quote not verified")).not.toBeInTheDocument();
+  });
+
+  it("says in the collapsed header that the evidence could not be checked", async () => {
+    vi.mocked(api.evidence.verify).mockRejectedValueOnce(new Error("offline"));
+    renderWithClient(<FindingsBoard session={sessionWithFindings([passed])} />);
+    const card = screen.getByRole("button", { name: /CTRL-001/ });
+    expect(await within(card).findByText("Evidence could not be checked")).toBeVisible();
+    expect(card).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it.each([
+    ["No exception", true],
+    ["Not tested", false],
+  ])("warns that the evidence does not support a pass (%s of record: %s)", async (result, warns) => {
+    vi.mocked(api.evidence.verify).mockResolvedValueOnce({
+      vault_id: "v1",
+      verified: true,
+      collection_status: "partial",
+      pass_objection: "cites a record whose collection was partial",
+    });
+    const user = userEvent.setup();
+    const view = makeFindingView({ control_id: "CTRL-001" });
+    const session = {
+      ...sessionWithFindings([passed]),
+      effective: makeEffective({
+        findings: [{ ...view, effective: { ...view.effective, result } }],
+      }),
+    };
+    renderWithClient(<FindingsBoard session={session} />);
+    const card = screen.getByRole("button", { name: /CTRL-001/ });
+    expect(await within(card).findByText(/^Partial collection/)).toBeVisible();
+    const warning = 'Evidence does not support "No exception"';
+    if (!warns) {
+      expect(screen.queryByText(warning)).not.toBeInTheDocument();
+      return;
+    }
+    expect(within(card).getByText(warning)).toBeVisible();
+    await user.click(card);
+    expect(
+      screen.getByText('The "No exception" cites a record whose collection was partial.')
+    ).toBeVisible();
+  });
+
+  it("shows the untested part and the evidence warnings of a pass together", async () => {
+    vi.mocked(api.evidence.verify).mockResolvedValueOnce({
+      vault_id: "v1",
+      verified: true,
+      collection_status: "partial",
+      pass_objection: "cites a record whose collection was partial",
+    });
+    const designOnly = { ...passed, tod_conclusion: "Effective", toe_conclusion: "Not tested" };
+    renderWithClient(<FindingsBoard session={sessionWithFindings([designOnly])} />);
+    const card = screen.getByRole("button", { name: /CTRL-001/ });
+    expect(await within(card).findByText(/^Partial collection/)).toBeVisible();
+    expect(within(card).getByText('Evidence does not support "No exception"')).toBeVisible();
+    expect(
+      within(card).getByText("No exception (design only; operation not tested)")
+    ).toBeVisible();
   });
 
   it("renders a 'Not tested' finding without a vault reference sensibly", () => {

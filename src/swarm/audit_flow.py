@@ -17,6 +17,8 @@ from swarm.demo import (
     demo_reject_phase,
 )
 from swarm.evidence import (
+    incomplete_collections,
+    unsupported_passes,
     unverified_findings,
 )
 from swarm.linters import LintReport, LintViolation
@@ -159,6 +161,13 @@ _EVIDENCE_REJECTION = (
     "totals, reasons or notes that depend on the failed read. From scanner "
     "records, quote whole lines. Every tested finding needs a verifiable quote; "
     "a finding without a quote must be concluded 'Not tested'."
+)
+
+_UNSUPPORTED_PASS_REJECTION = (
+    "Deterministic evidence check failed: {reasons}. If part of the collection "
+    "failed, no other quote from that record helps: conclude 'Not tested', or "
+    "'Exception' if a value that was read shows one. From a complete record, "
+    "quote the value that was tested."
 )
 
 
@@ -545,9 +554,25 @@ class AuditFlow:
             getattr(papers, "findings", None) or [], session_id=self.session_id
         )
 
+    def unsupported_passes(self) -> dict[str, str]:
+        """Control IDs whose conclusion of record is a "No exception" that the
+        evidence cannot support -> why."""
+        papers = self.effective_working_papers()
+        if papers is None:
+            return {}
+        return unsupported_passes(papers.findings, session_id=self.session_id)
+
+    def incomplete_collections(self) -> dict[str, str]:
+        """Control IDs whose cited record is partial or failed -> which."""
+        papers = self.state.working_papers
+        if papers is None:
+            return {}
+        return incomplete_collections(papers.findings, session_id=self.session_id)
+
     def _accepted_by_override(self, field: str) -> set[str]:
         """Controls a supervisor accepted for the *current* papers, as listed in
-        the override's ``field`` (unverified_controls | missing_findings).
+        the override's ``field`` (unverified_controls | unsupported_passes |
+        missing_findings). Each field waives only its own check.
 
         Only a Fieldwork QA override whose recorded artifact digest matches
         the working papers as they are now counts, so an override can never
@@ -576,6 +601,17 @@ class AuditFlow:
                 + ", ".join(not_accepted)
                 + " do not verify against the evidence vault. Return the "
                 "fieldwork for rework, or have the evidence restored."
+            )
+        accepted = self._accepted_by_override("unsupported_passes")
+        unsupported = [
+            f"{c}: {reason}"
+            for c, reason in self.unsupported_passes().items()
+            if c not in accepted
+        ]
+        if unsupported:
+            raise UnverifiedEvidenceError(
+                f"Gate 2 cannot be approved: {'; '.join(unsupported)}. Return the "
+                "fieldwork for rework, or withdraw the pass with a challenge."
             )
 
     def _completeness_violations(
@@ -766,8 +802,8 @@ class AuditFlow:
             InvalidTransitionError: if the flow is not at WAITING_HUMAN_GATE_2.
             SegregationOfDutiesError: if ``human_id`` prepared the audit.
             UnverifiedEvidenceError: if a finding's quote no longer verifies
-                (and was not accepted by a supervisor override of these
-                exact working papers).
+                or cannot support its "No exception" (and was not accepted by a
+                supervisor override of these exact working papers).
             MissingReviewDecisionsError: if required sign-offs are missing.
             ValueError: if ``human_id`` is blank.
         """
@@ -914,10 +950,11 @@ class AuditFlow:
         gate approval still follows. The override, the approver and the
         justification are recorded in the approval trail together with the QA
         rejection being overridden, the digest of the accepted artifact and
-        (Fieldwork) the controls whose evidence quotes did not verify and the
-        RACM controls without a finding, which the reviewer decisions then
-        still ask for. Any other completeness failure cannot be overridden: no
-        reviewer decision could resolve it (ADR-011), so the phase is retried.
+        (Fieldwork) the controls whose evidence quotes did not verify, those whose
+        evidence cannot support their "No exception", and the RACM controls
+        without a finding, which the reviewer decisions then still ask for. Any other completeness
+        failure cannot be overridden: no reviewer decision could resolve it
+        (ADR-011), so the phase is retried.
 
         Raises:
             InvalidTransitionError: unless the flow is in QA_REJECTED_PHASE_n.
@@ -958,6 +995,9 @@ class AuditFlow:
         unverified = self.unverified_evidence() if phase == 2 else []
         if unverified:
             extra["unverified_controls"] = _join_ids(unverified)
+        unsupported = list(self.unsupported_passes()) if phase == 2 else []
+        if unsupported:
+            extra["unsupported_passes"] = _join_ids(unsupported)
         if missing:
             extra["missing_findings"] = _join_ids(missing)
         extra.update(self._run_provenance_extra(phase))
@@ -976,6 +1016,11 @@ class AuditFlow:
             if unverified
             else ""
         )
+        if unsupported:
+            note += (
+                " Accepted 'No exception' without evidence that supports it for: "
+                f"{', '.join(unsupported)}."
+            )
         if missing:
             note += (
                 f" Accepted without a working paper for: {', '.join(missing)}; "
@@ -1036,7 +1081,8 @@ class AuditFlow:
         self._commit_status()
 
     def _evidence_rejection(self, phase: int, artifact: Any) -> str | None:
-        """Deterministic check of the Fieldwork artifact's evidence quotes.
+        """Deterministic check of the Fieldwork artifact's evidence quotes, and
+        of whether each quoted record can support a "No exception".
 
         None when it passes (or does not apply). Fails closed: an unexpected
         error while checking is a rejection.
@@ -1044,15 +1090,21 @@ class AuditFlow:
         if phase != 2 or artifact is None:
             return None
         try:
-            unverified = unverified_findings(
-                getattr(artifact, "findings", None) or [], session_id=self.session_id
-            )
+            findings = getattr(artifact, "findings", None) or []
+            unverified = unverified_findings(findings, session_id=self.session_id)
+            unsupported = unsupported_passes(findings, session_id=self.session_id)
         except Exception as exc:
             logger.exception("Evidence check failed to run")
             return f"Deterministic evidence check could not run ({exc}); fails closed."
-        if not unverified:
-            return None
-        return _EVIDENCE_REJECTION.format(controls=", ".join(unverified))
+        rejections = []
+        if unverified:
+            rejections.append(
+                _EVIDENCE_REJECTION.format(controls=", ".join(unverified))
+            )
+        if unsupported:
+            reasons = "; ".join(f"{c}: {reason}" for c, reason in unsupported.items())
+            rejections.append(_UNSUPPORTED_PASS_REJECTION.format(reasons=reasons))
+        return " ".join(rejections) or None
 
     def lint_phase_artifact(self, phase: int, artifact: Any = None) -> Any:
         """Run the deterministic Audit Factory linters (`D1`–`D14` + `TRAP-1`–`TRAP-5`)
