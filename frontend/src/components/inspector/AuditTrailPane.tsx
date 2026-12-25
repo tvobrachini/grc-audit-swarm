@@ -94,6 +94,10 @@ function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisi
       <Detail label="Previous reason" value={entry.previous_reason} />
       <Detail label="Unverified controls accepted" value={idList(entry.unverified_controls)} />
       <Detail
+        label="Passes accepted without supporting evidence"
+        value={idList(entry.unsupported_passes)}
+      />
+      <Detail
         label="Controls without a working paper accepted"
         value={idList(entry.missing_findings)}
       />

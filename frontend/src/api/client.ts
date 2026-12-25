@@ -39,6 +39,9 @@ export interface TrailEntry {
   artifact_digest?: string;
   /** Control IDs, comma-joined, or a JSON list when an ID is blank or holds a comma. */
   unverified_controls?: string;
+  /** "No exception" findings accepted though the evidence does not support
+   * them; same format. */
+  unsupported_passes?: string;
   /** RACM controls accepted without a working paper; same format. */
   missing_findings?: string;
   decision_id?: string;
@@ -253,6 +256,9 @@ export interface EvidenceCheck {
   /** How much of the record's collection succeeded: complete | partial |
    * failed. Absent for a record that does not say. */
   collection_status?: string;
+  /** Why the record and quote cannot support a "No exception"; completes a
+   * sentence that starts with the conclusion. Absent when they can. */
+  pass_objection?: string;
 }
 
 export interface AuditEvent {

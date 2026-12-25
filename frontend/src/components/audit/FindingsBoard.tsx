@@ -65,17 +65,21 @@ function resultConfig(s: string | null | undefined) {
 }
 
 /** Deterministic vault check: the quote must appear verbatim in the stored,
- * digest-verified evidence record (POST /api/evidence/verify). Skipped for
- * "Not tested" findings, which legitimately carry no vault reference. */
-function VaultBadge({ finding, sessionId }: { finding: AuditFinding; sessionId: string }) {
+ * digest-verified evidence record (POST /api/evidence/verify). The answer also
+ * says how much of the record's collection succeeded, so it is asked for a
+ * finding without a quote too, but not for one without a vault reference. */
+function useVaultCheck(finding: AuditFinding, sessionId: string) {
   const { vault_id_reference: vaultId, exact_quote_from_evidence: quote } = finding;
-  const { data, isError } = useQuery({
-    queryKey: ["verify", sessionId, vaultId, quote],
-    queryFn: () => api.evidence.verify(vaultId, quote, sessionId),
-    enabled: !!vaultId && !!quote,
+  return useQuery({
+    queryKey: ["verify", sessionId, vaultId, quote ?? ""],
+    queryFn: () => api.evidence.verify(vaultId, quote ?? "", sessionId),
+    enabled: !!vaultId,
     staleTime: Infinity,
   });
-  if (!vaultId || !quote) return null;
+}
+
+function VaultBadge({ finding, sessionId }: { finding: AuditFinding; sessionId: string }) {
+  const { data, isError } = useVaultCheck(finding, sessionId);
   if (isError) {
     return (
       <span className="text-[11px] text-[var(--color-text-muted)]">
@@ -83,29 +87,22 @@ function VaultBadge({ finding, sessionId }: { finding: AuditFinding; sessionId: 
       </span>
     );
   }
-  if (!data) return null;
-  const collection = data.collection_status;
-  return (
-    <>
-      {data.verified ? (
-        <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-[11px] text-green-400">
-          Quote verified in vault
-        </span>
-      ) : (
-        <span className="rounded bg-red-900/30 px-1.5 py-0.5 text-[11px] text-red-400">
-          Quote not verified
-        </span>
-      )}
-      {(collection === "partial" || collection === "failed") && (
-        <span className="rounded bg-amber-900/30 px-1.5 py-0.5 text-[11px] text-amber-400">
-          {collection === "partial"
-            ? "Partial collection: some reads failed"
-            : "Failed collection: nothing usable was read"}
-        </span>
-      )}
-    </>
+  if (!data || !finding.exact_quote_from_evidence) return null;
+  return data.verified ? (
+    <span className="rounded bg-green-900/30 px-1.5 py-0.5 text-[11px] text-green-400">
+      Quote verified in vault
+    </span>
+  ) : (
+    <span className="rounded bg-red-900/30 px-1.5 py-0.5 text-[11px] text-red-400">
+      Quote not verified
+    </span>
   );
 }
+
+const COLLECTION_WARNING: Record<string, string> = {
+  partial: "Partial collection: some reads failed",
+  failed: "Failed collection: nothing usable was read",
+};
 
 function Field({ label, value }: { label: string; value?: string | number | null }) {
   if (value === null || value === undefined || value === "") return null;
@@ -144,6 +141,13 @@ function FindingCard({
   // collapsed, so a half-written challenge survives.
   const [opened, setOpened] = useState(open);
   const cfg = resultConfig(result);
+  const { data: vaultCheck } = useVaultCheck(finding, session.session_id);
+  const objection = result === "No exception" ? vaultCheck?.pass_objection : undefined;
+  // In the header: a "No exception" card starts collapsed.
+  const warnings = [
+    COLLECTION_WARNING[vaultCheck?.collection_status ?? ""],
+    objection && 'Evidence does not support "No exception"',
+  ].filter(Boolean);
 
   return (
     <div
@@ -157,13 +161,21 @@ function FindingCard({
           setOpen(!open);
           setOpened(true);
         }}
-        className="flex w-full items-center gap-3 px-4 py-3 text-left"
+        className="flex w-full flex-wrap items-center gap-3 px-4 py-3 text-left"
       >
         <span className={clsx("h-2 w-2 rounded-full shrink-0", cfg.dot)} />
         <span className="font-mono text-[11px] text-violet-400 shrink-0">
           {finding.control_id}
         </span>
         {effectiveView?.has_working_paper === false && <NoWorkingPaper />}
+        {warnings.map((warning) => (
+          <span
+            key={warning}
+            className="rounded bg-amber-900/30 px-2 py-0.5 text-[11px] text-amber-400"
+          >
+            {warning}
+          </span>
+        ))}
         <span className="flex-1" />
         {preliminaryDeficiency && (
           <span className="shrink-0 rounded bg-red-900/30 px-2 py-0.5 text-[11px] font-semibold text-red-400">
@@ -272,6 +284,11 @@ function FindingCard({
                 {finding.vault_id_reference}
               </span>
               <VaultBadge finding={finding} sessionId={session.session_id} />
+              {objection && (
+                <span className="text-[11px] text-amber-400">
+                  The "No exception" {objection}.
+                </span>
+              )}
             </div>
           ) : (
             notTested && (
