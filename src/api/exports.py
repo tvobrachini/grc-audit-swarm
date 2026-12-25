@@ -38,10 +38,12 @@ from swarm.review_decisions import (
     DecisionContext,
     DecisionRef,
     EffectiveView,
+    FindingConclusions,
     FindingView,
     with_missing_findings,
 )
 from swarm.schema import (
+    AuditFindingSchema,
     FinalReportSchema,
     ReviewDecision,
     RiskControlMatrixSchema,
@@ -289,6 +291,12 @@ def decided_by_text(ref: DecisionRef) -> str:
     )
 
 
+def _result_text(f: AuditFindingSchema | FindingConclusions) -> str:
+    return review_policy.result_text(
+        _text(f.result), _text(f.tod_conclusion), _text(f.toe_conclusion)
+    )
+
+
 def _draft_text(view: FindingView) -> str:
     if not (view.differs_from_draft and review_policy.SHOW_AI_DRAFT_WHEN_DIFFERENT):
         return ""
@@ -356,7 +364,7 @@ def working_papers_xlsx(
                 _text(f.toe_basis),
                 _text(f.items_tested),
                 _text(f.exceptions_noted),
-                record.result if record else _text(f.result),
+                _result_text(record or f),
                 _yes_no(
                     record.preliminary_deficiency
                     if record
@@ -438,7 +446,7 @@ def working_papers_xlsx(
                     _text(f.exceptions_noted),
                     record.tod_conclusion if record else _text(f.tod_conclusion),
                     record.toe_conclusion if record else _text(f.toe_conclusion),
-                    record.result if record else _text(f.result),
+                    _result_text(record or f),
                 ]
             )
         _write_sheet(wb, "RACM Crosswalk", RACM_CROSSWALK_HEADERS, crosswalk_rows)
@@ -623,7 +631,7 @@ def _finding_review_section(view: EffectiveView) -> list[str]:
     ]
     for f in view.findings:
         ref = f.review
-        result = f.effective.result
+        result = _result_text(f.effective)
         if f.differs_from_draft and review_policy.SHOW_AI_DRAFT_WHEN_DIFFERENT:
             result += f" (AI draft: {f.draft.result}; ToD {f.draft.tod_conclusion}, "
             result += f"ToE {f.draft.toe_conclusion})"

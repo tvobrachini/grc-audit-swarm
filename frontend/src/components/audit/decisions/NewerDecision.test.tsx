@@ -136,6 +136,7 @@ describe("a newer decision by another reviewer", () => {
     const poll = renderPolled(ui(null));
     await user.click(screen.getByRole("button", { name: /record engagement/i }));
     await user.type(screen.getByPlaceholderText("Your name / ID"), "S. Chen");
+    await user.selectOptions(screen.getByLabelText("Conclusion"), "Satisfactory");
     await user.type(screen.getByPlaceholderText(/^rationale/i), "My reason.");
     poll(ui(newer));
     expect(screen.getByRole("button", { name: "Record conclusion" })).toBeDisabled();

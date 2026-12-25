@@ -9,8 +9,10 @@ tested).
 """
 
 import io
+import json
 import os
 import sys
+import uuid
 from unittest.mock import patch
 
 import pytest
@@ -24,7 +26,12 @@ from review_helpers import (  # type: ignore[import-not-found]
     record_flow_decisions,
 )
 
-from api.exports import ExportContext, report_markdown, working_papers_xlsx
+from api.exports import (
+    ExportContext,
+    oscal_json,
+    report_markdown,
+    working_papers_xlsx,
+)
 from api.job_store import remove_flow, set_flow
 from swarm import review_policy as policy
 from swarm import session_manager
@@ -41,6 +48,8 @@ from swarm.review_decisions import DecisionContext, effective_view
 from swarm.state.repository import FlowRepository
 
 AUTH = {"Authorization": "Bearer test-token"}
+DESIGN_ONLY = "No exception (design only; operation not tested)"
+OPERATION_ONLY = "No exception (operation only; design not tested)"
 PREPARER = "Pat Preparer"
 IN_CHARGE = "Ivan In-Charge"
 MANAGER = "Mona Manager"
@@ -140,6 +149,59 @@ class TestPolicy:
         assert not policy.finding_needs_scope_limitation("Not tested", False)
         assert not policy.finding_needs_scope_limitation("Exception", True)
 
+    @pytest.mark.parametrize(
+        "result,tod,toe,key,needed,shown",
+        [
+            ("No exception", "Effective", "Not tested", True, True, DESIGN_ONLY),
+            ("No exception", "Effective", "Not tested", False, False, DESIGN_ONLY),
+            ("No exception", "Not tested", "Effective", True, True, OPERATION_ONLY),
+            ("No exception", "Not tested", "Effective", False, False, OPERATION_ONLY),
+            ("No exception", "Effective", "Effective", True, False, "No exception"),
+            ("Exception", "Effective", "Not tested", True, False, "Exception"),
+            ("Exception", "Not tested", "Ineffective", True, False, "Exception"),
+            ("Not tested", "Not tested", "Not tested", True, True, "Not tested"),
+        ],
+    )
+    def test_an_untested_part_needs_a_scope_limitation(
+        self, result, tod, toe, key, needed, shown
+    ):
+        assert (
+            policy.finding_needs_scope_limitation(
+                result, key, tod_conclusion=tod, toe_conclusion=toe
+            )
+            is needed
+        )
+        assert policy.result_text(result, tod, toe) == shown
+
+    def test_a_control_tested_for_operation_only(self):
+        flow = _at_gate_3()
+        papers = flow.state.working_papers
+        assert papers is not None
+        raw = papers.findings[0].model_dump()
+        raw |= {"tod_conclusion": "Not tested", "toe_conclusion": "Effective"}
+        raw |= {"result": None, "exceptions_noted": 0}
+        papers.findings[0] = type(papers.findings[0]).model_validate(raw)
+        [missing] = [
+            m
+            for m in flow.effective_view().missing_for_gate["3"]
+            if m.subject_id == "CTRL-01"
+        ]
+        assert missing.required == ["scope_limitation"]
+        assert missing.reason.startswith("Design of a key control not tested")
+        _decide(flow, "scope_limitation", "CTRL-01", rationale="Design not tested.")
+        assert flow.state.final_report is not None
+        ctx = ExportContext("sid", "Demo", flow.state.status)
+        doc = json.loads(
+            oscal_json(flow.state.final_report, papers, flow.state.racm_plan, [], ctx)
+        )
+        [finding] = [
+            f
+            for f in doc["assessment-results"]["results"][0]["findings"]
+            if f["title"].startswith("CTRL-01")
+        ]
+        assert finding["title"] == f"CTRL-01: {OPERATION_ONLY}"
+        assert "design was not tested" in finding["target"]["status"]["remarks"]
+
     @pytest.mark.parametrize("dtype", sorted(policy.PREPARER_EXCLUDED_DECISIONS))
     def test_preparer_excluded(self, dtype):
         assert policy.decision_sod_violation(dtype, " pat  PREPARER", PREPARER)
@@ -165,6 +227,20 @@ class TestPolicy:
         draft = {"classification": "Medium", "likelihood": "High", "magnitude": "Low"}
         assert not policy.classification_differs(draft, dict(draft))
         assert policy.classification_differs(draft, {**draft, "magnitude": "High"})
+
+    @pytest.mark.parametrize(
+        "conclusion,classification,contradicts",
+        [
+            ("Satisfactory", "Material Weakness", True),
+            ("Satisfactory", "High", True),
+            ("Satisfactory", "Significant Deficiency", False),
+            ("Satisfactory", "Medium", False),
+            ("Needs improvement", "Material Weakness", False),
+            ("Unsatisfactory", "High", False),
+        ],
+    )
+    def test_conclusion_contradicts(self, conclusion, classification, contradicts):
+        assert policy.conclusion_contradicts(conclusion, classification) is contradicts
 
     def test_change_rate_is_not_published(self):
         assert policy.REVIEWER_CHANGE_RATE_PUBLISHED is False
@@ -388,6 +464,7 @@ class TestRecording:
         with pytest.raises(DecisionValidationError, match="rationale"):
             _decide(flow, "scope_limitation", "CTRL-03")
         _decide(flow, "scope_limitation", "CTRL-03", rationale="Held outside AWS.")
+        _decide(flow, "scope_limitation", "CTRL-01", rationale="Design only.")
 
     def test_engagement_conclusion_rules(self):
         flow = _at_gate_3()
@@ -573,8 +650,83 @@ class TestGatePreconditions:
         ) == [
             ("deficiency", "DEF-01"),
             ("engagement", "engagement"),
+            ("finding", "CTRL-01"),
             ("finding", "CTRL-03"),
         ]
+        by_id = {m["subject_id"]: m["reason"] for m in exc.value.missing}
+        assert by_id["CTRL-01"].startswith("Operation of a key control not tested")
+        assert by_id["CTRL-03"].startswith("Key control not tested")
+
+    @pytest.mark.parametrize(
+        "theme,classification",
+        [
+            ("S3 exposure", "High"),
+            ("SOX ITGC financial reporting", "Material Weakness"),
+        ],
+    )
+    @pytest.mark.parametrize("classified_last", [False, True])
+    def test_satisfactory_does_not_stand_beside_the_most_severe_class(
+        self, theme, classification, classified_last
+    ):
+        flow = _at_gate_3(theme=theme)
+        view = flow.effective_view().model_dump(mode="json")
+        for body in demo_review_decisions("gate3", view):
+            if body["decision_type"] == "scope_limitation":
+                flow.record_decision(decided_by=MANAGER, **body)
+
+        def classify(value: str, **kw):
+            values = {
+                "classification": value,
+                "likelihood": "High",
+                "magnitude": "High",
+            }
+            return _decide(
+                flow, "classify", "DEF-01", values=values, rationale="r", **kw
+            )
+
+        def conclude(value: str, **kw):
+            values = {"conclusion": value}
+            return _decide(
+                flow, "engagement_conclusion", "", values=values, rationale="ok", **kw
+            )
+
+        if classified_last:
+            first = classify("Not a deficiency")
+            conclusion = conclude("Satisfactory")
+            assert flow.effective_view().missing_for_gate["3"] == []
+            classify(classification, supersedes=first.decision_id)
+        else:
+            classify(classification)
+            conclusion = conclude("Satisfactory")
+        entries = len(flow.state.approval_trail)
+        with pytest.raises(MissingReviewDecisionsError) as exc:
+            flow.finalize_audit(MANAGER)
+        assert f"DEF-01 ({classification})" in str(exc.value)
+        [missing] = exc.value.missing
+        assert missing["required"] == ["engagement_conclusion"]
+        assert flow.state.status == "WAITING_HUMAN_GATE_3"
+        assert len(flow.state.approval_trail) == entries
+
+        conclude("Needs improvement", supersedes=conclusion.decision_id)
+        flow.finalize_audit(MANAGER)
+        assert flow.verify_trail()["ok"]
+
+    def test_contradiction_is_refused_on_an_audit_that_needs_no_decisions(self):
+        flow = _at_gate_2(required=False)
+        flow.begin_phase_3(IN_CHARGE)
+        flow.generate_reporting()
+        assert flow.state.final_report is not None
+        flow.state.final_report.deficiency_evaluations[0].classification = "High"
+        _decide(
+            flow,
+            "engagement_conclusion",
+            "",
+            values={"conclusion": "Satisfactory"},
+            rationale="ok",
+        )
+        # Nobody classified DEF-01, so the draft is the classification of record.
+        with pytest.raises(MissingReviewDecisionsError, match=r"DEF-01 \(High\)"):
+            flow.finalize_audit(MANAGER)
 
     def test_sod_is_still_checked_first(self):
         flow = _at_gate_3()
@@ -604,7 +756,8 @@ class TestGatePreconditions:
         phase2 = [d for d in flow.state.review_decisions if d.phase == 2]
         assert g2["decisions_count"] == str(len(phase2)) == "3"
         assert g2["decisions_digest"] == audit_trail.decisions_digest(phase2)
-        assert int(g3["decisions_count"]) == 4  # classify, writeup, scope, conclusion
+        # classify, writeup, two scope limitations, conclusion
+        assert int(g3["decisions_count"]) == 5
 
 
 # ── Trail verification ───────────────────────────────────────────────────────
@@ -760,6 +913,72 @@ class TestEffectiveViewAndExports:
         assert "## Conclusions of Record" not in legacy
         assert "## Executive Summary\n" in legacy
 
+    def test_exports_show_a_control_tested_for_design_only(self):
+        flow = _completed()
+        state, view = flow.state, flow.effective_view()
+        assert state.final_report and state.working_papers
+        ctx = ExportContext("sid", "Demo", state.status)
+        md = report_markdown(state.final_report, state.approval_trail, ctx, view)
+        assert f"| CTRL-01 | {DESIGN_ONLY} | Signed off" in md
+        assert "| CTRL-02 | Exception | Signed off" in md
+        assert f"1 × {DESIGN_ONLY}" in state.final_report.executive_summary
+        body = working_papers_xlsx(state.working_papers, ctx, view, state.racm_plan)
+        book = load_workbook(io.BytesIO(body))
+        for sheet in ("Findings", "RACM Crosswalk"):
+            header, *rows = book[sheet].iter_rows(values_only=True)
+            results = {
+                r[header.index("Control ID")]: r[header.index("Result")] for r in rows
+            }
+            assert results["CTRL-01"] == DESIGN_ONLY
+            assert results["CTRL-02"] == "Exception"
+        oscal = json.loads(
+            oscal_json(
+                state.final_report,
+                state.working_papers,
+                state.racm_plan,
+                state.approval_trail,
+                ctx,
+                view=view,
+            )
+        )
+        [finding] = [
+            f
+            for f in oscal["assessment-results"]["results"][0]["findings"]
+            if f["title"].startswith("CTRL-01")
+        ]
+        assert finding["title"] == f"CTRL-01: {DESIGN_ONLY}"
+        assert "operating effectiveness" in finding["target"]["status"]["remarks"]
+        # The stored value, and the prop that carries it, do not change.
+        assert "No exception" in [p["value"] for p in finding["props"]]
+        assert view.finding("CTRL-01").effective.result == "No exception"
+
+    def test_audit_completed_without_the_scope_limitation_still_exports(self, client):
+        """Gate 3 did not ask for one on CTRL-01 before 2026-12-25."""
+        flow = _at_gate_3()
+        view = flow.effective_view().model_dump(mode="json")
+        for body in demo_review_decisions("gate3", view):
+            if (body["decision_type"], body["subject_id"]) != (
+                "scope_limitation",
+                "CTRL-01",
+            ):
+                flow.record_decision(decided_by=MANAGER, **body)
+
+        def old_rule(result, key, has_paper=True, **conclusions):
+            return not has_paper or bool(key and result == "Not tested")
+
+        with patch.object(policy, "finding_needs_scope_limitation", old_rule):
+            flow.finalize_audit(MANAGER)
+        sid = str(uuid.uuid4())
+        session_manager.save_session(sid, "Old audit")
+        FlowRepository().save(sid, flow)
+        trail = client.get(f"/api/sessions/{sid}/trail/verify", headers=AUTH).json()
+        assert trail["status"] == "ok"
+        for name in ("racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json"):
+            r = client.get(f"/api/sessions/{sid}/export/{name}", headers=AUTH)
+            assert r.status_code == 200, r.text
+            if name == "report.md":
+                assert f"| CTRL-01 | {DESIGN_ONLY} |" in r.text
+
     def test_report_omits_conclusions_of_record_before_any_decision(self):
         flow = self._walked()
         md = report_markdown(
@@ -876,6 +1095,29 @@ def _new_session(c) -> str:
 def _post(c, sid, **body):
     body.setdefault("decided_by", IN_CHARGE)
     return c.post(f"/api/sessions/{sid}/decisions", headers=AUTH, json=body)
+
+
+def test_api_names_the_deficiency_a_conclusion_contradicts(client):
+    flow = _at_gate_3()
+    values = {"classification": "High", "magnitude": "High"}
+    _decide(flow, "classify", "DEF-01", values=values, rationale="r")
+    _decide(
+        flow,
+        "engagement_conclusion",
+        "",
+        values={"conclusion": "Satisfactory"},
+        rationale="ok",
+    )
+    sid = str(uuid.uuid4())
+    session_manager.save_session(sid, "S3 audit")
+    FlowRepository().save(sid, flow)
+    r = client.patch(
+        f"/api/sessions/{sid}/approve",
+        headers=AUTH,
+        json={"gate_number": 3, "human_id": MANAGER},
+    )
+    assert r.status_code == 409
+    assert "contradicts the classification of DEF-01 (High)" in r.json()["detail"]
 
 
 def test_api_decision_lifecycle(client):
