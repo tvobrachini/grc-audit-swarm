@@ -164,8 +164,10 @@ _EVIDENCE_REJECTION = (
 )
 
 _UNSUPPORTED_PASS_REJECTION = (
-    "Deterministic evidence check failed: {reasons}. Quote the value that was "
-    "tested, or conclude 'Not tested' if the evidence does not decide the test."
+    "Deterministic evidence check failed: {reasons}. If part of the collection "
+    "failed, no other quote from that record helps: conclude 'Not tested', or "
+    "'Exception' if a value that was read shows one. From a complete record, "
+    "quote the value that was tested."
 )
 
 
@@ -550,9 +552,9 @@ class AuditFlow:
         )
 
     def unsupported_passes(self) -> dict[str, str]:
-        """Control IDs of findings that conclude "No exception" on a verified
-        quote that cannot support it -> why."""
-        papers = self.state.working_papers
+        """Control IDs whose conclusion of record is a "No exception" that the
+        evidence cannot support -> why."""
+        papers = self.effective_working_papers()
         if papers is None:
             return {}
         return unsupported_passes(papers.findings, session_id=self.session_id)
@@ -560,11 +562,14 @@ class AuditFlow:
     def incomplete_collections(self) -> dict[str, str]:
         """Control IDs whose cited record is partial or failed -> which."""
         papers = self.state.working_papers
-        return {} if papers is None else incomplete_collections(papers.findings)
+        if papers is None:
+            return {}
+        return incomplete_collections(papers.findings, session_id=self.session_id)
 
     def _accepted_by_override(self, field: str) -> set[str]:
         """Controls a supervisor accepted for the *current* papers, as listed in
-        the override's ``field`` (unverified_controls | missing_findings).
+        the override's ``field`` (unverified_controls | unsupported_passes |
+        missing_findings). Each field waives only its own check.
 
         Only a Fieldwork QA override whose recorded artifact digest matches
         the working papers as they are now counts, so an override can never
@@ -594,6 +599,7 @@ class AuditFlow:
                 + " do not verify against the evidence vault. Return the "
                 "fieldwork for rework, or have the evidence restored."
             )
+        accepted = self._accepted_by_override("unsupported_passes")
         unsupported = [
             f"{c}: {reason}"
             for c, reason in self.unsupported_passes().items()
@@ -941,9 +947,9 @@ class AuditFlow:
         gate approval still follows. The override, the approver and the
         justification are recorded in the approval trail together with the QA
         rejection being overridden, the digest of the accepted artifact and
-        (Fieldwork) the controls whose evidence quotes did not verify or cannot
-        support their "No exception", and the RACM controls without a finding,
-        which the reviewer decisions then still ask for. Any other completeness
+        (Fieldwork) the controls whose evidence quotes did not verify, those whose
+        evidence cannot support their "No exception", and the RACM controls
+        without a finding, which the reviewer decisions then still ask for. Any other completeness
         failure cannot be overridden: no reviewer decision could resolve it
         (ADR-011), so the phase is retried.
 
@@ -983,13 +989,12 @@ class AuditFlow:
             "artifact": _ARTIFACT_FIELDS[phase],
             "artifact_digest": audit_trail.artifact_digest(artifact),
         }
-        unverified = (
-            [*self.unverified_evidence(), *self.unsupported_passes()]
-            if phase == 2
-            else []
-        )
+        unverified = self.unverified_evidence() if phase == 2 else []
         if unverified:
             extra["unverified_controls"] = _join_ids(unverified)
+        unsupported = list(self.unsupported_passes()) if phase == 2 else []
+        if unsupported:
+            extra["unsupported_passes"] = _join_ids(unsupported)
         if missing:
             extra["missing_findings"] = _join_ids(missing)
         extra.update(self._run_provenance_extra(phase))
@@ -1008,6 +1013,11 @@ class AuditFlow:
             if unverified
             else ""
         )
+        if unsupported:
+            note += (
+                " Accepted 'No exception' without evidence that supports it for: "
+                f"{', '.join(unsupported)}."
+            )
         if missing:
             note += (
                 f" Accepted without a working paper for: {', '.join(missing)}; "

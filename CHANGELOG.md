@@ -5,11 +5,12 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 ## Unreleased
 
 **Partial evidence**
-- A "No exception" is refused when the record it cites was collected only in part, unless it quotes the record's verdict and every verdict in that record passes. Before, a finding could pass on `"Bucket": "acme-payroll-2026"` when every other S3 read was denied. Exceptions are not affected.
-- A "No exception" is also refused when its quote only names a resource (a name, an ARN, an ID, a region) and shows no tested value.
-- The crew gets one retry with the reason. After that the fieldwork is QA-rejected, and a supervisor's override is recorded as for an unverified quote. Gate 2 applies the same check.
+- A "No exception" is refused when any read behind the AWS record it cites failed. Before, a finding could pass on `"Bucket": "acme-payroll-2026"` when every other S3 read was denied. Correct passes are refused too, such as "a compliant trail exists" when another trail could not be read: collect again with the permission, conclude "Not tested", or override. Exceptions are not affected.
+- It is also refused when its quote shows no tested value (only a name, an ARN, an ID, a region or a tool's fixed note), or contains a verdict other than PASS or NOT_PUBLIC.
+- The crew gets one retry with the reason. After that the fieldwork is QA-rejected. A supervisor's override records these controls in their own trail field, `unsupported_passes`, and does not waive the check that the quote verifies.
+- Gate 2 applies the same check to the conclusion of record, so a pass that a reviewer withdrew does not block. Audits already waiting at Gate 2 with such a pass are refused there and need a return for rework.
 - AWS evidence records now also say when their collection was complete. Records without a collection status (older records, scanner imports, demo data) are treated as before.
-- The findings board, the weak-evidence summary at Gate 3, `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json` show partial and failed collection. `POST /api/evidence/verify` returns `collection_status` when the record has one.
+- Partial and failed collection is shown on the findings board, in the weak-evidence summary at Gate 3, in `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json`. `report.md` lists passes without supporting evidence in their own section. `POST /api/evidence/verify` returns `collection_status` and `pass_objection` when there is one.
 
 **Back to fieldwork from Gate 3**
 - At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2`, `gate: 3` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest) and Gate 2 must be approved again. Decisions on papers or a report that changed, management responses included, have to be entered again.

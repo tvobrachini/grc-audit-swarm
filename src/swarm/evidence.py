@@ -56,12 +56,18 @@ WHOLE_LINES = "whole_lines"
 
 # Fields of an AWS record that name a resource.
 RESOURCE_NAME_KEYS = {"UserName", "Bucket", "Name", "KeyId", "DetectorId"}
-# Fields that, like a name or an ARN, say what was read and not what was found.
-_LABEL_KEYS = RESOURCE_NAME_KEYS | {"AccessKeyIdSuffix", "Region", "HomeRegion"}
+# Fields that, like a name or an ARN, do not say what was found: where it was
+# read, a threshold the tool sets, and the notes a tool adds.
+_LABEL_KEYS = RESOURCE_NAME_KEYS | {
+    "AccessKeyIdSuffix",
+    "Region",
+    "HomeRegion",
+    "MaxAgeThresholdDays",
+    "Notes",
+}
 
 # One field per line, as ``swarm.tools.aws_checks.to_payload`` writes a record.
 _FIELD_RE = re.compile(r'\s*"(\w+)": ')
-_VERDICT_RE = re.compile(r'"Verdict": "(\w+)"')
 _PASSING_VERDICTS = {"PASS", "NOT_PUBLIC"}
 
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
@@ -257,32 +263,31 @@ def _quote_matches(quote: str, text: str, record: dict[str, Any]) -> bool:
     )
 
 
-def _only_names_a_resource(quote: str, payload: str) -> bool:
-    """Whether the quote, somewhere it occurs, shows only names, ARNs or ids.
+def _quoted_fields(quote: str, payload: str) -> Iterable[list[tuple[str, str, str]]]:
+    """(field, whole value, quoted part of it) of the lines the quote covers, for
+    each place it occurs. The field is "" on a line that has none.
 
-    Each line is read whole to tell which field a cut quote is from, but only
-    the quoted part of its value counts as shown.
+    Each line is read whole, to tell which field a cut quote is from.
     """
-
-    def shows_a_value(start: int, end: int) -> bool:
-        pos = payload.rfind("\n", 0, start) + 1
-        while pos < end:
+    for match in re.finditer(re.escape(quote), payload):
+        fields = []
+        pos = payload.rfind("\n", 0, match.start()) + 1
+        while pos < match.end():
             line_end = payload.find("\n", pos)
             line_end = len(payload) if line_end == -1 else line_end
             field = _FIELD_RE.match(payload, pos, line_end)
-            key = field[1] if field else ""
-            shown = payload[
-                max(start, field.end() if field else pos) : min(end, line_end)
-            ]
-            label = key in _LABEL_KEYS or key.lower().endswith("arn")
-            if not label and re.search(r"\w|\[\]", shown):
-                return True
+            value = field.end() if field else pos
+            shown = payload[max(match.start(), value) : min(match.end(), line_end)]
+            fields.append((field[1] if field else "", payload[value:line_end], shown))
             pos = line_end + 1
-        return False
+        yield fields
 
-    return not all(
-        shows_a_value(*m.span()) for m in re.finditer(re.escape(quote), payload)
-    )
+
+def _shows_a_tested_value(key: str, shown: str) -> bool:
+    """Not a name, an ARN, a line without a field (text the tools add) or a
+    field whose value was left out of the quote."""
+    label = not key or key in _LABEL_KEYS or key.lower().endswith("arn")
+    return not label and re.search(r"\w|\[\]", shown) is not None
 
 
 def _write_record_atomically(filepath: str, record: dict[str, Any]) -> None:
@@ -579,9 +584,6 @@ class EvidenceMeta:
 
     collected: str | None
     source: str
-    # complete | partial | failed, or None if the record does not say (a record
-    # from before this was stored, or one that no AWS tool wrote).
-    collection_status: str | None = None
 
 
 def _single_line(value: Any) -> str:
@@ -620,12 +622,9 @@ def vault_metadata(vault_id: str) -> EvidenceMeta | None:
         return None
     if not isinstance(record, dict):
         return None
-    metadata = record.get("metadata")
-    status = metadata.get("collection_status") if isinstance(metadata, dict) else None
     return EvidenceMeta(
         collected=_normalize_iso_utc(record.get("timestamp")),
         source=_single_line(record.get("mcp_source")),
-        collection_status=_single_line(status) or None,
     )
 
 
@@ -678,18 +677,58 @@ def unverified_findings(
     return unverified
 
 
+def collection_status(vault_id: str, *, session_id: str | None = None) -> str | None:
+    """complete | partial | failed, as the tool recorded it, or None if the
+    record does not say (one from before this was stored, or that no AWS tool
+    wrote) or does not verify for the session."""
+    verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
+    if verified is None:
+        return None
+    metadata = verified[1].get("metadata")
+    status = metadata.get("collection_status") if isinstance(metadata, dict) else None
+    return None if status is None else str(status)
+
+
+def pass_objection(
+    vault_id: str, quote: str, *, session_id: str | None = None
+) -> str | None:
+    """Why the record and quote cannot support a "No exception", or None.
+
+    Whether the quote verifies is a separate check (:func:`unverified_findings`).
+    A record that does not say how complete its collection was is not judged.
+
+    * A record that is not complete supports no pass, whatever is quoted: code
+      cannot tell whether the denied read is the one the control needed.
+    * From a complete one, the quote has to show a tested value and no Verdict
+      other than a passing one.
+    """
+    status = collection_status(vault_id, session_id=session_id)
+    if status is None:
+        return None
+    if status != "complete":
+        return f"cites a record whose collection was {status}"
+    verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
+    if verified is None or not quote.strip():
+        return None
+    places = list(_quoted_fields(quote, verified[0]))
+    for key, value, shown in (field for fields in places for field in fields):
+        verdict = value.strip('", ')
+        if key == "Verdict" and re.search(r"\w", shown):
+            if verdict not in _PASSING_VERDICTS:
+                return f"quotes the Verdict {verdict}"
+    if not all(
+        any(_shows_a_tested_value(key, shown) for key, _, shown in fields)
+        for fields in places
+    ):
+        return "quotes only names or fixed text, which show no tested value"
+    return None
+
+
 def unsupported_passes(
     findings: Iterable[Any], *, session_id: str | None = None
 ) -> dict[str, str]:
-    """Control IDs whose "No exception" the cited record cannot support -> why.
-
-    Only for quotes that verify (see :func:`unverified_findings` for the rest)
-    in records that say how complete their collection was.
-
-    * Anything but a complete collection supports a pass only if the quote
-      includes the record's Verdict and every Verdict in the record passes. The
-      tools reach a passing Verdict only from inputs that were read.
-    * In a complete one, the quote has to show more than which resource was read.
+    """Control IDs whose "No exception" the evidence cannot support -> why (see
+    :func:`pass_objection`).
 
     An Exception is never refused here: what was read is enough to show one.
     """
@@ -697,41 +736,29 @@ def unsupported_passes(
     for finding in findings:
         if _normalised_label(getattr(finding, "result", None)) != "no exception":
             continue
-        vault_id, quote = finding.vault_id_reference, finding.exact_quote_from_evidence
-        verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
-        if verified is None or not EvidenceAssuranceProtocol.verify_exact_quote(
-            vault_id, quote, session_id=session_id
-        ):
-            continue
-        payload, record = verified
-        status = (record.get("metadata") or {}).get("collection_status")
-        if status is None:
-            continue
-        if status != "complete":
-            decided = set(_VERDICT_RE.findall(payload)) <= _PASSING_VERDICTS
-            if not (decided and _VERDICT_RE.search(quote)):
-                unsupported[finding.control_id] = (
-                    f"a 'No exception' cites a record whose collection was {status}; "
-                    "only a quoted Verdict can support that, and only if every "
-                    "Verdict in the record passes"
-                )
-        elif _only_names_a_resource(quote, payload):
-            unsupported[finding.control_id] = (
-                "a 'No exception' quotes text that only names a resource and shows "
-                "no tested value"
-            )
+        objection = pass_objection(
+            finding.vault_id_reference,
+            finding.exact_quote_from_evidence,
+            session_id=session_id,
+        )
+        if objection:
+            unsupported[finding.control_id] = f"the 'No exception' {objection}"
     return unsupported
 
 
-def incomplete_collections(findings: Iterable[Any]) -> dict[str, str]:
-    """Control IDs whose cited record was collected only in part, or not at
-    all -> the record's collection status. For display."""
-    statuses = {
-        f.control_id: meta.collection_status
-        for f in findings
-        if (meta := vault_metadata(f.vault_id_reference))
-    }
-    return {cid: s for cid, s in statuses.items() if s and s != "complete"}
+def incomplete_collections(
+    findings: Iterable[Any], *, session_id: str | None = None
+) -> dict[str, str]:
+    """Control IDs whose cited record was collected only in part, or not at all
+    -> the record's collection status, the worst one if there are several."""
+    statuses: dict[str, str] = {}
+    for finding in findings:
+        status = collection_status(finding.vault_id_reference, session_id=session_id)
+        if status not in (None, "complete") and (
+            statuses.get(finding.control_id) != "failed"
+        ):
+            statuses[finding.control_id] = status
+    return statuses
 
 
 if __name__ == "__main__":

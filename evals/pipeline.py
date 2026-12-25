@@ -610,6 +610,9 @@ def run_scenario(
             flow._accepted_by_override("unverified_controls")
         )
         record["unsupported_passes"] = flow.unsupported_passes()
+        record["accepted_passes"] = sorted(
+            flow._accepted_by_override("unsupported_passes")
+        )
         record["incomplete_collections"] = flow.incomplete_collections()
         record["generation_runs"] = _dumps(state.generation_runs)
         record["kickoffs"] = list(getattr(crews, "kickoffs", []))
