@@ -16,6 +16,7 @@ from review_helpers import (  # type: ignore[import-not-found]
     record_flow_decisions,
 )
 
+from api.exports import ExportContext, report_markdown
 from api.job_store import set_flow
 from swarm import session_manager
 from swarm import trail as audit_trail
@@ -79,7 +80,7 @@ def _edit_papers(flow: AuditFlow) -> None:
 def test_return_reopens_fieldwork_and_drops_the_report():
     flow = _at_gate_3()
     papers, report = flow.state.working_papers, flow.state.final_report
-    flow.return_for_rework(2, MANAGER, NOTES)
+    flow.return_for_rework(2, MANAGER, NOTES, gate=3)
     assert flow.state.status == "RUNNING_PHASE_2"
     assert flow.state.final_report is None
     entry = flow.state.approval_trail[-1]
@@ -106,7 +107,7 @@ def test_return_reopens_fieldwork_and_drops_the_report():
 
 def test_only_the_new_gate_2_approver_is_excluded_from_gate_3():
     flow = _at_gate_3()
-    flow.return_for_rework(2, MANAGER, NOTES)
+    flow.return_for_rework(2, MANAGER, NOTES, gate=3)
     _to_gate_3(flow, LEAD)
     for excluded in (LEAD, PREPARER):
         with pytest.raises(SegregationOfDutiesError):
@@ -116,26 +117,33 @@ def test_only_the_new_gate_2_approver_is_excluded_from_gate_3():
 
 
 @pytest.mark.parametrize(
-    "phase, human, notes, error",
+    "phase, gate, human, notes, error",
     [
-        (1, MANAGER, NOTES, InvalidTransitionError),
-        (2, PREPARER, NOTES, SegregationOfDutiesError),
-        (2, MANAGER, "  ", ValueError),
+        (1, None, MANAGER, NOTES, InvalidTransitionError),
+        # Made at Gate 2, submitted after someone else approved it.
+        (2, None, MANAGER, NOTES, InvalidTransitionError),
+        (2, 2, MANAGER, NOTES, InvalidTransitionError),
+        (1, 3, MANAGER, NOTES, ValueError),
+        (2, 1, MANAGER, NOTES, ValueError),
+        (3, 2, MANAGER, NOTES, ValueError),
+        (2, 3, PREPARER, NOTES, SegregationOfDutiesError),
+        (2, 3, MANAGER, "  ", ValueError),
     ],
 )
-def test_refused_return_changes_nothing(phase, human, notes, error):
+def test_refused_return_changes_nothing(phase, gate, human, notes, error):
     flow = _at_gate_3()
     before = flow.state.model_dump()
     with pytest.raises(error):
-        flow.return_for_rework(phase, human, notes)
+        flow.return_for_rework(phase, human, notes, gate=gate)
     assert flow.state.model_dump() == before
 
 
+@pytest.mark.parametrize("gate", [None, 3])
 @pytest.mark.parametrize("status", ["WAITING_HUMAN_GATE_1", "COMPLETED"])
-def test_fieldwork_is_returned_only_from_its_gate_or_gate_3(status):
+def test_fieldwork_is_returned_only_from_its_gate_or_gate_3(status, gate):
     flow = AuditFlow(initial_status=status)
     with pytest.raises(InvalidTransitionError):
-        flow.return_for_rework(2, MANAGER, NOTES)
+        flow.return_for_rework(2, MANAGER, NOTES, gate=gate)
 
 
 def test_report_rework_at_gate_3_keeps_the_gate_2_approval():
@@ -182,7 +190,7 @@ def _move_before_the_approval(trail, i):
 )
 def test_approval_is_cancelled_only_by_its_own_return(change, approved_again):
     flow = _at_gate_3()
-    flow.return_for_rework(2, MANAGER, NOTES)
+    flow.return_for_rework(2, MANAGER, NOTES, gate=3)
     if approved_again:
         _to_gate_3(flow, LEAD)
     else:
@@ -204,7 +212,7 @@ def test_approval_is_cancelled_only_by_its_own_return(change, approved_again):
 def test_papers_changed_between_approval_and_return_stay_reported():
     flow = _at_gate_3()
     _edit_papers(flow)
-    flow.return_for_rework(2, MANAGER, NOTES)
+    flow.return_for_rework(2, MANAGER, NOTES, gate=3)
     assert flow.verify_trail()["status"] == "artifact_changed"
     _to_gate_3(flow, LEAD)
     assert flow.verify_trail()["status"] == "artifact_changed"
@@ -212,7 +220,7 @@ def test_papers_changed_between_approval_and_return_stay_reported():
 
 def test_papers_changed_after_the_new_approval_are_reported():
     flow = _at_gate_3()
-    flow.return_for_rework(2, MANAGER, NOTES)
+    flow.return_for_rework(2, MANAGER, NOTES, gate=3)
     _to_gate_3(flow, LEAD)
     _edit_papers(flow)
     assert flow.verify_trail()["changed_since_approval"] == ["Gate 2 (Fieldwork)"]
@@ -266,6 +274,15 @@ def test_api_and_exports():
 
     with patch("api.routers.sessions.get_executor", return_value=_Inline()):
         body = {"phase": 2, "human_id": MANAGER, "notes": NOTES}
+        # A Gate 2 form submitted late: Gate 2 was approved in the meantime.
+        before = flow.state.model_dump()
+        assert client.post(f"{url}/return", headers=AUTH, json=body).status_code == 409
+        for phase, gate in ((1, 3), (3, 2), (2, 1), (2, 4)):
+            pair = {**body, "phase": phase, "gate": gate}
+            r = client.post(f"{url}/return", headers=AUTH, json=pair)
+            assert r.status_code == 422
+        assert flow.state.model_dump() == before
+        body["gate"] = 3
         assert client.post(f"{url}/return", headers=AUTH, json=body).status_code == 200
         detail = client.get(url, headers=AUTH).json()
         assert detail["status"] == "WAITING_HUMAN_GATE_2"
@@ -296,3 +313,14 @@ def test_api_and_exports():
     log = json.dumps(results["results"][0]["assessment-log"])
     assert "Returned from: Gate 3 (Reporting)" in log
     assert "discarded-report-digest" in log
+
+
+def test_report_lists_the_notes_of_every_return():
+    flow = _at_gate_3()
+    flow.return_for_rework(3, MANAGER, "Shorten the summary.")
+    flow.generate_reporting()
+    assert flow.state.final_report is not None
+    ctx = ExportContext("s-1", "S3", flow.state.status)
+    text = report_markdown(flow.state.final_report, flow.state.approval_trail, ctx)
+    [line] = [x for x in text.splitlines() if x.startswith("- **Return")]
+    assert line.endswith("review notes: Shorten the summary.")

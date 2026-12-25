@@ -789,9 +789,10 @@ def _trail_line(e: dict[str, str], cancelled: bool = False) -> str:
         entry += f" — overrode QA: {_one_line(e['qa_rejection_reason'])}"
     if e.get("returned_from"):
         entry += (
-            f" — sent back from {_one_line(e['returned_from'])}, report draft "
-            f"dropped; review notes: {_one_line(e.get('notes'))}"
+            f" — sent back from {_one_line(e['returned_from'])}, report draft dropped"
         )
+    if e.get("notes"):
+        entry += f" — review notes: {_one_line(e['notes'])}"
     if cancelled:
         entry += " — no longer counts: the audit was sent back to fieldwork"
     return sanitize_report(entry)

@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from swarm.audit_flow import AuditFlow
 from swarm.evidence import EvidenceAssuranceProtocol
+from swarm.review_policy import GATE_LABELS
 from swarm.schema import (
     AuditFindingSchema,
     Control,
@@ -21,6 +22,7 @@ from swarm.schema import (
     RiskControlMatrixSchema,
     WorkingPaperSchema,
 )
+from swarm.trail import artifact_digest
 
 
 def make_racm() -> RiskControlMatrixSchema:
@@ -197,6 +199,22 @@ def make_flow(phase: int) -> AuditFlow:
     if phase >= 3:
         flow.state.working_papers = make_papers()
     return flow
+
+
+def approve_earlier_gates(flow: AuditFlow, gate: int) -> None:
+    """Record approvals of the current artifacts for the gates before ``gate``.
+
+    For a flow built at a later state: Gates 2 and 3 are refused without them.
+    """
+    for n in range(1, gate):
+        field = PHASES[n]["field"]
+        flow._stamp_trail(
+            GATE_LABELS[n],
+            "Earlier Approver",
+            "gate_approval",
+            artifact=field,
+            artifact_digest=artifact_digest(getattr(flow.state, field)),
+        )
 
 
 def run_phase(flow: AuditFlow, phase: int, results):

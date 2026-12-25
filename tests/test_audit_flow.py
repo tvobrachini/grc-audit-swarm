@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from flow_builders import (  # type: ignore[import-not-found]
+    approve_earlier_gates,
     crew_result,
     make_racm,
     make_report,
@@ -42,6 +43,7 @@ class TestGenerateReportingPhase3Retry:
         flow.state.business_context = "Fintech S3 audit"
         flow.state.racm_plan = make_racm()
         flow.state.working_papers = make_verified_papers()
+        approve_earlier_gates(flow, 2)
         return flow
 
     def test_approved_on_first_attempt_sets_completed(self, tmp_path, monkeypatch):
@@ -195,6 +197,7 @@ class TestApprovalTrail:
         flow.state.business_context = "ctx"
         flow.state.racm_plan = make_racm()
         flow.state.working_papers = make_verified_papers()
+        approve_earlier_gates(flow, 2)
 
         # begin_phase_3 stamps the trail before the crew runs
         flow.begin_phase_3("cfo@company.com")

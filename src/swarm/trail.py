@@ -34,6 +34,11 @@ Return to fieldwork
     only with the matching return entry; every other approval must still
     match its artifact, also when a newer approval of it exists.
 
+Approvals a report rests on
+    a report needs an approval of Gates 1 and 2 that is not cancelled and
+    matches the current artifact (:func:`missing_approvals`); without them
+    the status is ``approval_missing``, also for an unchained trail.
+
 What it does not detect on its own
     * removal of entries from the *end* of the trail, or of the whole trail
       (the remaining chain is still valid) — unless the head is anchored
@@ -59,10 +64,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from swarm.evidence import derive_labelled_key
+from swarm.review_policy import GATE_LABELS, approved_gate
 
 TRAIL_KEY_LABEL = b"grc-audit-swarm/approval-trail/hmac-sha256/v1"
 GENESIS_HASH = "0" * 64
@@ -79,6 +85,7 @@ STATUS_UNKEYED = "unkeyed"
 STATUS_KEY_UNAVAILABLE = "key_unavailable"
 STATUS_ARTIFACT_CHANGED = "artifact_changed"
 STATUS_DECISION_CHANGED = "decision_changed"
+STATUS_APPROVAL_MISSING = "approval_missing"
 # The chain is internally consistent, but the entry at the anchored position
 # is not the anchored head: the trail was rewritten or truncated and then
 # extended past the anchor (the anchor store refuses to follow such a trail).
@@ -94,11 +101,13 @@ TAMPER_STATUSES = frozenset(
         STATUS_ANCHOR_MISMATCH,
         STATUS_ARTIFACT_CHANGED,
         STATUS_DECISION_CHANGED,
+        STATUS_APPROVAL_MISSING,
     }
 )
 
 # Phase whose reviewer decisions a gate approval of each artifact seals.
 ARTIFACT_PHASE = {"racm_plan": 1, "working_papers": 2, "final_report": 3}
+_FIELDS = {phase: field for field, phase in ARTIFACT_PHASE.items()}
 
 
 def _canonical(value: Any) -> bytes:
@@ -256,7 +265,8 @@ def verify_trail(
             detected.
         artifacts: optional ``{field_name: artifact}`` (``racm_plan`` …); each
             gate approval records the digest of the artifact it approved, and
-            a mismatch is reported as ``artifact_changed``.
+            a mismatch is reported as ``artifact_changed``. A report without
+            the approvals of Gates 1 and 2 is reported as ``approval_missing``.
         decisions: optional reviewer decisions as stored (models or dicts).
             Each must match the ``decision_digest`` of its ``review_decision``
             entry (else ``decision_changed``), and each gate approval's
@@ -273,6 +283,16 @@ def verify_trail(
     anchor_head = str((anchor or {}).get("head_hash", "") or "")
     anchored = anchor_count > 0
     first = next((i for i, e in enumerate(trail) if _is_chained(e)), None)
+    missing: list[str] = []
+    if artifacts is not None and (
+        artifacts.get("final_report") is not None
+        or any(approved_gate(e) == 3 for e in trail)
+    ):
+        missing = missing_approvals(trail, artifacts, 3)
+    missing_detail = (
+        "There is a report, but no approval in force for the current artifact "
+        "at " + ", ".join(missing) + "."
+    )
 
     if first is None:
         if anchored:
@@ -286,6 +306,13 @@ def verify_trail(
                     f"The anchor records {anchor_count} chained entries, but the "
                     "trail has no chained entries (removed or stripped of hashes)."
                 ),
+            )
+        if missing:
+            return _result(
+                STATUS_APPROVAL_MISSING,
+                trail,
+                legacy_entries=len(trail),
+                detail=missing_detail,
             )
         if not trail:
             return _result(STATUS_OK, trail, detail="No trail entries yet.")
@@ -418,6 +445,16 @@ def verify_trail(
                 "recorded at approval: " + ", ".join(changed) + "."
             ),
         )
+    if missing:
+        return _result(
+            STATUS_APPROVAL_MISSING,
+            trail,
+            legacy_entries=first,
+            keyed=all_keyed,
+            anchored=anchored,
+            decisions_changed=decision_problems,
+            detail="The chain is intact. " + missing_detail,
+        )
     if decision_problems:
         return _result(
             STATUS_DECISION_CHANGED,
@@ -453,28 +490,58 @@ def verify_trail(
     )
 
 
-def cancelled_approvals(trail: Iterable[Mapping[str, Any]]) -> set[int]:
-    """Indexes of gate approvals cancelled by a later return from Gate 3.
+def cancelled_approvals(trail: Sequence[Mapping[str, Any]]) -> set[int]:
+    """Indexes of Gate 2 approvals cancelled by a later return from Gate 3.
 
-    The return entry must have ``returned_from`` and name the same artifact
-    and digest as the approval. Nothing is returned once the report is
-    approved, so entries after that cancel nothing.
+    The return entry must come from Gate 3 and name the working papers and the
+    approval's digest (an old approval has none). Nothing is returned once the
+    report is approved, so entries after that cancel nothing.
     """
-    approved: dict[tuple[Any, Any], list[int]] = {}
+    approvals: list[int] = []
     cancelled: set[int] = set()
     for i, e in enumerate(trail):
-        key = (e.get("artifact"), e.get("artifact_digest"))
-        if e.get("action") == "gate_approval":
-            if e.get("artifact") == "final_report":
-                break
-            approved.setdefault(key, []).append(i)
-        elif e.get("action") == "return_for_rework" and e.get("returned_from"):
-            cancelled.update(approved.pop(key, []))
+        gate = approved_gate(e)
+        if gate == 3:
+            break
+        if gate == 2:
+            approvals.append(i)
+        elif (
+            e.get("action") == "return_for_rework"
+            and e.get("returned_from") == GATE_LABELS[3]
+            and e.get("artifact") == "working_papers"
+        ):
+            digests = (None, "", e.get("artifact_digest"))
+            cancelled.update(
+                j for j in approvals if trail[j].get("artifact_digest") in digests
+            )
     return cancelled
 
 
+def missing_approvals(
+    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any], gate: int
+) -> list[str]:
+    """Labels of the gates before ``gate`` without an approval in force.
+
+    An approval is in force if it is not cancelled and its digest matches the
+    current artifact; an old approval has no digest and counts by its label.
+    One recorded after the report was approved does not count.
+    """
+    cancelled = cancelled_approvals(trail)
+    in_force: set[int] = set()
+    for i, e in enumerate(trail):
+        approved = approved_gate(e)
+        if approved == 3:
+            break
+        if approved is None or i in cancelled:
+            continue
+        digest = e.get("artifact_digest")
+        if not digest or digest == artifact_digest(artifacts.get(_FIELDS[approved])):
+            in_force.add(approved)
+    return [GATE_LABELS[n] for n in range(1, gate) if n not in in_force]
+
+
 def changed_since_approval(
-    trail: list[Mapping[str, Any]],
+    trail: Sequence[Mapping[str, Any]],
     artifacts: Mapping[str, Any],
     decisions: Iterable[Any] | None = None,
 ) -> list[str]:

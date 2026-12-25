@@ -30,8 +30,8 @@ _TRANSITIONS: dict[AuditStatus, set[AuditStatus]] = {
         AuditStatus.RUNNING_PHASE_1,
     },
     # WAITING_HUMAN_GATE_n → RUNNING_PHASE_n is a reviewer returning the phase
-    # for rework with review notes; Gate 3 can also send the audit back to
-    # Fieldwork (see return_for_rework).
+    # for rework with review notes (see return_for_rework); Gate 3 can also
+    # send the audit back to Fieldwork (see return_to_fieldwork).
     # QA_REJECTED → RUNNING is a retry; QA_REJECTED → WAITING_HUMAN_GATE is a
     # supervisor override (accept the artifact despite the QA rejection).
     AuditStatus.QA_REJECTED_PHASE_1: {
@@ -91,13 +91,6 @@ def _waiting_gate(phase: int) -> AuditStatus:
     return AuditStatus(f"WAITING_HUMAN_GATE_{phase}")
 
 
-def return_sources(phase: int) -> tuple[AuditStatus, ...]:
-    """Gates from which ``phase`` can be returned for rework."""
-    if phase == 2:
-        return (_waiting_gate(2), _waiting_gate(3))
-    return (_waiting_gate(phase),)
-
-
 def _qa_rejected(phase: int) -> AuditStatus:
     return AuditStatus(f"QA_REJECTED_PHASE_{phase}")
 
@@ -148,8 +141,12 @@ class AuditStateMachine:
         self._transition(_running(phase), _qa_rejected(phase), _error(phase))
 
     def return_for_rework(self, phase: int) -> None:
-        """Reviewer sends the phase back from its gate, or Fieldwork from Gate 3."""
-        self._transition(_running(phase), *return_sources(phase))
+        """Reviewer sends the phase back: WAITING_HUMAN_GATE_n → RUNNING_PHASE_n."""
+        self._transition(_running(phase), _waiting_gate(phase))
+
+    def return_to_fieldwork(self) -> None:
+        """Reviewer sends the audit back from Gate 3 to Fieldwork."""
+        self._transition(AuditStatus.RUNNING_PHASE_2, AuditStatus.WAITING_HUMAN_GATE_3)
 
     def override_qa(self, phase: int) -> None:
         """Supervisor accepts a QA-rejected artifact: → WAITING_HUMAN_GATE_n."""

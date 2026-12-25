@@ -54,6 +54,7 @@ from swarm.review_decisions import (
     with_missing_findings,
 )
 from swarm.review_policy import (
+    ApprovalMissingError,
     IncompleteAuditError,
     MissingReviewDecisionsError,
     ReviewBlockedError,
@@ -70,7 +71,6 @@ from swarm.state.machine import (
     AuditStateMachine,
     AuditStatus,
     InvalidTransitionError,
-    return_sources,
 )
 from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat)
     AuditState,
@@ -338,12 +338,13 @@ class AuditFlow:
     def verify_trail(self, anchor: dict[str, Any] | None = None) -> dict[str, Any]:
         """Verify the approval trail's hash chain (see :mod:`swarm.trail`).
 
-        Also reports gate-approved artifacts that changed after approval.
+        Also reports gate-approved artifacts that changed after approval, and a
+        report without the approvals of Gates 1 and 2.
         """
         return audit_trail.verify_trail(
             self.state.approval_trail,
             anchor=anchor,
-            artifacts={f: getattr(self.state, f) for f in _ARTIFACT_FIELDS.values()},
+            artifacts=self._artifacts(),
             decisions=self.state.review_decisions,
         )
 
@@ -528,8 +529,8 @@ class AuditFlow:
             if violation:
                 raise SegregationOfDutiesError(violation)
 
-    def _require_transition(self, target: AuditStatus, *sources: AuditStatus) -> None:
-        if not self.machine.can(target, *sources):
+    def _require_transition(self, target: AuditStatus, source: AuditStatus) -> None:
+        if not self.machine.can(target, source):
             raise InvalidTransitionError(self.machine.status, target)
 
     def unverified_evidence(self) -> list[str]:
@@ -645,6 +646,21 @@ class AuditFlow:
                 + " ".join(current + fieldwork + earlier)
             )
 
+    def _artifacts(self) -> dict[str, Any]:
+        return {f: getattr(self.state, f) for f in _ARTIFACT_FIELDS.values()}
+
+    def _check_earlier_approvals(self, gate: int) -> None:
+        """Refuse a gate unless every earlier one was approved for the current
+        artifacts, the rule :meth:`verify_trail` applies to a report."""
+        missing = audit_trail.missing_approvals(
+            self.state.approval_trail, self._artifacts(), gate
+        )
+        if missing:
+            raise ApprovalMissingError(
+                f"{_GATE_LABELS[gate]} cannot be approved: there is no approval in "
+                f"force for the current artifact at {', '.join(missing)}."
+            )
+
     def _approve_gate(
         self,
         gate: int,
@@ -673,6 +689,7 @@ class AuditFlow:
                 f"{_GATE_LABELS[gate]} has no {field} to approve."
             )
         self._check_completeness(gate)
+        self._check_earlier_approvals(gate)
         self._check_review_decisions(gate)
 
         # The approval seals the artifact and the decisions of this phase
@@ -812,38 +829,46 @@ class AuditFlow:
         human_id: str,
         notes: str,
         identity_source: str = IdentitySource.DECLARED.value,
+        gate: int | None = None,
     ) -> None:
         """Reviewer returns the phase at its gate: WAITING_HUMAN_GATE_n → RUNNING_PHASE_n.
 
-        At Gate 3, ``phase=2`` sends the audit back to Fieldwork. The report
-        draft is dropped (the trail keeps its digest) and the Gate 2 approval
-        no longer counts (``trail.cancelled_approvals``).
+        ``gate`` is the gate the reviewer acts at, by default the phase's own.
+        ``phase=2, gate=3`` sends the audit back to Fieldwork: the report draft
+        is dropped (the trail keeps its digest) and the Gate 2 approval no
+        longer counts (``trail.cancelled_approvals``). Without ``gate=3`` it is
+        refused at Gate 3, so a Gate 2 return that arrives late drops nothing.
 
         The review notes are recorded in the approval trail and fed to the
         re-run as feedback (same crew input the QA retries use). The caller
         then runs the matching ``generate_*`` method.
 
         Raises:
-            InvalidTransitionError: unless the flow is at WAITING_HUMAN_GATE_n
-                (or, for phase 2, at Gate 3).
+            InvalidTransitionError: unless the flow is waiting at ``gate``.
             SegregationOfDutiesError: if ``human_id`` prepared the audit.
-            ValueError: if ``human_id``/``notes`` are blank or ``phase`` invalid.
+            ValueError: if ``human_id``/``notes`` are blank, ``phase`` is
+                invalid or cannot be returned from ``gate``.
         """
         if phase not in _PHASE_LABELS:
             raise ValueError("phase must be 1, 2, or 3")
+        gate = phase if gate is None else gate
+        to_fieldwork = (phase, gate) == (2, 3)
+        if gate != phase and not to_fieldwork:
+            raise ValueError(f"phase {phase} cannot be returned from gate {gate}")
         human_id = _require_text(human_id, "human_id")
         notes = _require_text(notes, "notes")
         identity_source = _identity_source(identity_source)
         self._require_transition(
-            AuditStatus(f"RUNNING_PHASE_{phase}"), *return_sources(phase)
+            AuditStatus(f"RUNNING_PHASE_{phase}"),
+            AuditStatus(f"WAITING_HUMAN_GATE_{gate}"),
         )
         self._check_sod("return_for_rework", human_id)
-        to_fieldwork = (
-            phase == 2 and self.machine.status == AuditStatus.WAITING_HUMAN_GATE_3
-        )
         field = _ARTIFACT_FIELDS[phase]
         artifact = getattr(self.state, field)
-        self.machine.return_for_rework(phase)
+        if to_fieldwork:
+            self.machine.return_to_fieldwork()
+        else:
+            self.machine.return_for_rework(phase)
         self._commit_status()
         extra = {"notes": notes, "artifact": field}
         if artifact is not None:
