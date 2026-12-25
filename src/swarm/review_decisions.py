@@ -480,7 +480,7 @@ def build_decision(
             f"decision_type must be one of: {allowed}"
         ) from exc
     decided_by = _text(decided_by)
-    if not decided_by:
+    if not decided_by or not policy.normalise_identity(decided_by):
         raise DecisionValidationError("decided_by is required")
     rationale = _text(rationale)
     try:

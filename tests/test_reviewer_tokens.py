@@ -147,6 +147,45 @@ def test_registry_name_whitespace_is_normalised():
             {
                 "version": 1,
                 "reviewers": [
+                    {"name": "Alice", "token_hash": "sha256:" + "a" * 64},
+                    {"name": "Alice\u200b", "token_hash": "sha256:" + "b" * 64},
+                ],
+            },
+            "duplicate name",
+        ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
+                    {"name": "Alice", "token_hash": "sha256:" + "a" * 64},
+                    {"name": "\u0410lice", "token_hash": "sha256:" + "b" * 64},
+                ],
+            },
+            "duplicate name",
+        ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
+                    {"name": "Alice", "token_hash": "sha256:" + "a" * 64},
+                    {"name": "Alice.", "token_hash": "sha256:" + "b" * 64},
+                ],
+            },
+            "duplicate name",
+        ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
+                    {"name": "\u200b", "token_hash": "sha256:" + "a" * 64},
+                ],
+            },
+            "no name",
+        ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
                     {"name": "Ivan", "token_hash": "sha256:" + "a" * 64},
                     {"name": "Mona", "token_hash": "sha256:" + "a" * 64},
                 ],

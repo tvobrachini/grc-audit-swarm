@@ -14,6 +14,7 @@ through :func:`sod_violation`.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -54,11 +55,85 @@ class ApprovalMissingError(ReviewBlockedError):
     """A gate cannot be approved without the approvals of the earlier gates."""
 
 
+# Single-letter visual homoglyphs mapped to ASCII Latin after NFKD + casefold.
+# Each non-Latin script maps injectively so distinct names in that script
+# (e.g. "Иван" vs "Олег") never collide.
+_CONFUSABLES = str.maketrans(
+    {
+        # Cyrillic
+        "а": "a",
+        "в": "b",
+        "с": "c",
+        "ԁ": "d",
+        "е": "e",
+        "һ": "h",
+        "н": "h",
+        "і": "i",
+        "ј": "j",
+        "к": "k",
+        "ӏ": "l",
+        "м": "m",
+        "о": "o",
+        "р": "p",
+        "ԛ": "q",
+        "ѕ": "s",
+        "т": "t",
+        "ѵ": "v",
+        "ԝ": "w",
+        "х": "x",
+        "у": "y",
+        "ү": "y",
+        # Greek
+        "α": "a",
+        "β": "b",
+        "ε": "e",
+        "η": "h",
+        "ι": "i",
+        "ϳ": "j",
+        "κ": "k",
+        "μ": "m",
+        "ν": "n",
+        "ο": "o",
+        "ρ": "p",
+        "τ": "t",
+        "υ": "y",
+        "χ": "x",
+        "ζ": "z",
+        # Latin / IPA lookalikes not decomposed by NFKD
+        "ɑ": "a",
+        "ɡ": "g",
+        "ı": "i",
+        "ɩ": "i",
+    }
+)
+
+_IGNORED_CATEGORIES = frozenset({"Cf", "Cc", "Mn"})
+
+
 def normalise_identity(value: str | None) -> str:
-    """Case- and whitespace-insensitive form of a declared identity."""
+    """Canonical form of a declared or authenticated identity for comparison.
+
+    Ignores case, extra whitespace, punctuation (such as trailing dots),
+    invisible format/control characters (zero-width spaces, BOM, soft hyphen),
+    combining marks and compatibility variants (NFKD), and single-letter Latin
+    lookalikes from Cyrillic, Greek and Latin Extended scripts.
+    """
     if not isinstance(value, str):
         return ""
-    return " ".join(value.split()).casefold()
+    decomposed = unicodedata.normalize("NFKD", value).casefold()
+    chars: list[str] = []
+    for ch in decomposed:
+        if ch.isspace():
+            chars.append(" ")
+            continue
+        cat = unicodedata.category(ch)
+        if cat in _IGNORED_CATEGORIES:
+            continue
+        if cat.startswith("P"):
+            chars.append(" ")
+            continue
+        chars.append(ch)
+    return " ".join("".join(chars).split()).translate(_CONFUSABLES)
 
 
 def same_person(a: str | None, b: str | None) -> bool:

@@ -149,6 +149,8 @@ class ReviewerRegistry:
 
     def find(self, name: str) -> ReviewerEntry | None:
         key = normalise_identity(name)
+        if not key:
+            return None
         return next(
             (e for e in self.entries if normalise_identity(e.name) == key), None
         )
@@ -189,6 +191,8 @@ def parse_registry(data: Any) -> ReviewerRegistry:
                 f"reviewers[{i}] token_hash must be 'sha256:' and 64 hex digits"
             )
         key = normalise_identity(name)
+        if not key:
+            raise ReviewerTokensError(f"reviewers[{i}] has no name")
         if key in names:
             raise ReviewerTokensError(f"reviewers[{i}]: duplicate name")
         if token_hash in hashes:
@@ -343,6 +347,8 @@ def add_reviewer(path: Path, name: str, *, replace: bool = False) -> str:
         raise ReviewerTokensError("the reviewer name is too long")
     reviewers = _load_for_edit(path)
     key = normalise_identity(name)
+    if not key:
+        raise ReviewerTokensError("the reviewer name must not be blank")
     existing = [r for r in reviewers if normalise_identity(r["name"]) == key]
     if existing and not replace:
         raise ReviewerTokensError(
@@ -365,6 +371,8 @@ def add_reviewer(path: Path, name: str, *, replace: bool = False) -> str:
 def remove_reviewer(path: Path, name: str) -> bool:
     reviewers = _load_for_edit(path)
     key = normalise_identity(name)
+    if not key:
+        return False
     kept = [r for r in reviewers if normalise_identity(r["name"]) != key]
     if len(kept) == len(reviewers):
         return False

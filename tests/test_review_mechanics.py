@@ -38,6 +38,7 @@ from swarm.review_policy import (
     SegregationOfDutiesError,
     UnverifiedEvidenceError,
     normalise_identity,
+    same_person,
     sod_violation,
 )
 from swarm.schema import QA_PushbackSchema
@@ -290,6 +291,87 @@ class TestSegregationOfDuties:
         assert sod_violation("qa_override", "P ", "p", trail)
         # Blank identities never match each other.
         assert sod_violation("gate_approval", "x", "", trail, gate=1) is None
+
+    @pytest.mark.parametrize(
+        "canonical,variant",
+        [
+            # Zero-width and invisible format/control characters
+            ("Alice", "Alice\u200b"),
+            ("Alice", "Ali\u200bce"),
+            ("Alice", "Ali\u200cce"),
+            ("Alice", "Ali\u200dce"),
+            ("Alice", "\ufeffAlice"),
+            ("Alice", "Ali\u00adce"),
+            ("Alice", "Alice\u2060"),
+            ("Alice", "Alice\x00"),
+            # Lookalike letters, compatibility forms and accents
+            ("Alice", "\u0410lice"),  # Cyrillic А
+            ("Alice", "Alic\u0435"),  # Cyrillic е
+            ("Bob", "B\u043eb"),  # Cyrillic о
+            ("Pat", "\u0420at"),  # Cyrillic Р
+            ("Alice", "Ali\u0441e"),  # Cyrillic с
+            ("Max", "Ma\u0445"),  # Cyrillic х
+            ("Bob", "\u0412ob"),  # Cyrillic В
+            ("Bob", "B\u03bfb"),  # Greek ο
+            ("Alice", "\u0391lice"),  # Greek Α
+            ("Eva", "\u0395va"),  # Greek Ε
+            ("Alice", "\uff21\uff4c\uff49\uff43\uff45"),  # fullwidth Ａｌｉｃｅ
+            ("Alice", "Alice\u0301"),  # combining acute accent
+            ("Jose", "Jos\u00e9"),  # precomposed acute accent
+            (
+                "Alice",
+                "\U0001d400\U0001d425\U0001d422\U0001d41c\U0001d41e",
+            ),  # math bold
+            # Trailing/leading punctuation and dots
+            ("Alice", "Alice."),
+            ("Alice", "Alice..."),
+            ("Dr. Alice", "Dr. Alice."),
+            ("Dr. Alice", "Dr Alice"),
+            ("J. Doe", "J Doe"),
+            ("Alice", "Alice\u200b."),
+        ],
+    )
+    def test_identity_normalisation_catches_evasions(self, canonical, variant):
+        assert same_person(canonical, variant)
+        assert normalise_identity(canonical) == normalise_identity(variant)
+        assert sod_violation("gate_approval", variant, canonical, [], gate=1)
+
+    @pytest.mark.parametrize(
+        "first,second",
+        [
+            ("Alice", "Bob"),
+            ("Alice Smith", "Alice Jones"),
+            ("Alice", "Alicia"),
+            ("Иван", "Олег"),
+            ("Боб", "Воб"),
+        ],
+    )
+    def test_identity_normalisation_keeps_distinct_people_distinct(self, first, second):
+        assert not same_person(first, second)
+        assert sod_violation("gate_approval", second, first, [], gate=1) is None
+
+    def test_case_folding_is_consistent_for_non_latin_names(self):
+        assert same_person("Виктор", "виктор")
+        assert same_person("Иван", "ИВАН")
+
+    def test_gate_3_blocks_gate_2_approver_with_zero_width_lookalike_or_dot(self):
+        flow = _at_gate(2)
+        flow.begin_phase_3("Alice")
+        run_phase(flow, 3, [crew_result(3, APPROVED, make_report())])
+        for spoof in ("Alice\u200b", "\u0410lice", "Alice.", "Alice..."):
+            with pytest.raises(SegregationOfDutiesError, match="Gate 2"):
+                flow.finalize_audit(spoof)
+        assert flow.state.status == "WAITING_HUMAN_GATE_3"
+        flow.finalize_audit("Bob")
+        assert flow.state.status == "COMPLETED"
+
+    @pytest.mark.parametrize("blank", ["\u200b", "\ufeff", ".", "...", " . \u200b "])
+    def test_invisible_or_punctuation_only_identity_rejected(self, blank):
+        with pytest.raises(ValueError):
+            AuditFlow().record_preparer(blank)
+        flow = _at_gate(1)
+        with pytest.raises(ValueError):
+            flow.begin_phase_2(blank)
 
 
 # ── Deterministic evidence check ─────────────────────────────────────────────
