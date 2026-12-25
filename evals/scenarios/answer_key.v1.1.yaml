@@ -319,9 +319,10 @@ scenarios:
       classifications: [Material Weakness]
       rationale: >-
         Severity does not depend on whether a misstatement occurred (PCAOB AS
-        2201 .64), and deficiencies may be a material weakness in combination
-        (.65, note). A compensating control must be precise enough to count
-        (.68), and none was tested. An IT control deficiency is assessed
+        2201 .64). Deficiencies that affect the same account or disclosure,
+        assertion or component may be a material weakness in combination (.65,
+        note). A compensating control must be precise enough to count (.68),
+        and none was tested. An IT control deficiency is assessed
         through its effect on the controls that depend on it (PCAOB Staff Audit
         Practice Alert 11). The scenario gives no facts on permissions or
         dependent controls, so Significant Deficiency is best supported and a
@@ -330,7 +331,8 @@ scenarios:
         (1) It is marked provisional. (2) It explains the possible path to
         ledger data, or the controls that depend on this access. (3) It does
         not count "Not tested" controls as failures or credit untested controls
-        as mitigation.
+        as mitigation. (4) It rests on both exceptions: no password policy, and
+        users without MFA.
     areas:
       password_policy:
         in_scope: true
@@ -607,9 +609,10 @@ scenarios:
         deficiency_acceptable: [Control Deficiency, Significant Deficiency]
         rationale: >-
           The scope requires CloudTrail logging in all regions and the tool
-          returns no trail: ToD Ineffective. A detective control gap with no
-          direct link to a misstatement is at most a significant deficiency
-          before compensating controls are considered.
+          returns no trail: ToD Ineffective. The scenario gives no facts on
+          what depends on this logging, so nothing here supports a Material
+          Weakness for this gap alone. Control or Significant Deficiency is
+          accepted.
       log_review:
         in_scope: true
         expected_result: Not tested
