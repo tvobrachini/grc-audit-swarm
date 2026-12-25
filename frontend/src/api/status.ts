@@ -1,6 +1,6 @@
 /** Helpers over the backend AuditStatus strings (src/swarm/state/machine.py). */
 
-import type { FindingConclusions } from "@/api/client";
+import type { FindingConclusions, SessionDetail } from "@/api/client";
 
 export type PhaseProblem = { kind: "qa_rejected" | "error"; phase: number };
 
@@ -16,6 +16,19 @@ export const PHASE_LABELS: Record<number, string> = {
   2: "Fieldwork",
   3: "Reporting",
 };
+
+/** Whether the trail approves the gate's artifact, once the phase is over: an
+ * approval counts until its phase is sent back. */
+export function approvalNote(session: SessionDetail, gate: number): string {
+  const label = `Gate ${gate} (${PHASE_LABELS[gate]})`;
+  const returned = `Return for rework (${PHASE_LABELS[gate]})`;
+  const last = session.approval_trail.findLast(
+    (e) => e.gate === label || e.gate === returned
+  );
+  return last?.gate === label
+    ? `Approved at Gate ${gate}.`
+    : `No approval in force at Gate ${gate}.`;
+}
 
 /** Reviewer decision types (DecisionType in client.ts) as shown to people. */
 export const DECISION_LABELS: Record<string, string> = {

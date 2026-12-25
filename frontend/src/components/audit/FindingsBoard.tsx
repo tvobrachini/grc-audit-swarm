@@ -5,6 +5,7 @@ import { clsx } from "clsx";
 import { api, type FindingView, type SessionDetail } from "@/api/client";
 import { resultText } from "@/api/status";
 import { findingCardKey, useDraft } from "@/hooks/unsavedWork";
+import { approvalNote } from "@/api/status";
 import { ApprovalGate } from "./ApprovalGate";
 import { OpenEvidenceRecord } from "./EvidenceRecord";
 import { FindingDecisions } from "./decisions/FindingDecisions";
@@ -382,7 +383,7 @@ export function FindingsBoard({ session }: Props) {
             )}
           </h3>
           <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
-            {session.phase === 3 ? "Approved at Gate 2." : session.current_human_dossier}
+            {session.phase === 3 ? approvalNote(session, 2) : session.current_human_dossier}
           </p>
         </div>
 
