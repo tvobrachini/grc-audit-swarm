@@ -66,8 +66,8 @@ _CI_VARS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL")
 NO_PROVIDER_MESSAGE = (
     "No LLM provider is configured, so the evaluation cannot run.\n"
     "This harness makes real (paid) model calls through the app's LLM factory. "
-    "Set one of OLLAMA_MODEL, NVIDIA_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY or "
-    "GROQ_API_KEY (optionally QA_LLM_MODEL for a separate QA model), in the "
+    "Set one of OLLAMA_MODEL, NVIDIA_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, "
+    "OPENAI_API_KEY or GROQ_API_KEY (optionally QA_LLM_MODEL for a separate QA model), in the "
     "environment or in .env, and run again.\n"
     "To exercise the harness offline instead: "
     "uv run python -m evals.run --replay evals/fixtures/replay --out <dir>"
@@ -112,7 +112,7 @@ def _custom_host(variable: str) -> str | None:
 def describe_models() -> dict[str, Any]:
     """What the app's LLM factory would use now. Calls no model."""
     from swarm.llm_factory import (
-        _PROVIDER_ENV_VARS,
+        configured_providers,
         describe_crew_llm,
         describe_qa_llm,
         qa_llm_configured,
@@ -125,8 +125,10 @@ def describe_models() -> dict[str, Any]:
     families = _family(drafter), _family(reviewer)
     base_url = {"ollama": "OLLAMA_BASE_URL", "nvidia_nim": "NVIDIA_BASE_URL"}
     drafter_host = _custom_host(base_url.get(crew["provider"], ""))
-    # In the factory's order of preference: the first one set is the drafter.
-    configured = [v for v in _PROVIDER_ENV_VARS if os.environ.get(v)]
+    others = configured_providers()
+    chosen_by = others.pop(crew["provider"])
+    if os.environ.get("LLM_PROVIDER", "").strip():
+        chosen_by = "LLM_PROVIDER"
     return {
         "provider": crew["provider"],
         "model": crew["model"],
@@ -142,8 +144,8 @@ def describe_models() -> dict[str, Any]:
         "qa_base_url_host": (
             _custom_host("QA_LLM_BASE_URL") if separate else drafter_host
         ),
-        "drafter_chosen_by": configured[0],
-        "drafters_not_used": configured[1:],
+        "drafter_chosen_by": chosen_by,
+        "drafters_not_used": list(others.values()),
     }
 
 
@@ -172,11 +174,18 @@ def check_real_run_allowed(env_file: str | None) -> str | None:
             "accounts, but the Fieldwork crew would read that file and send its "
             "findings to the model; unset PROWLER_FINDINGS_PATH."
         )
-    from swarm.llm_factory import LLMConfigurationError, get_crew_llm, get_qa_llm
+    from swarm.llm_factory import (
+        LLMConfigurationError,
+        configured_providers,
+        get_crew_llm,
+        get_qa_llm,
+    )
 
     try:
         get_crew_llm()
-    except LLMConfigurationError:
+    except LLMConfigurationError as exc:
+        if configured_providers() or os.environ.get("LLM_PROVIDER", "").strip():
+            return f"The drafting model cannot be used: {exc}"
         return NO_PROVIDER_MESSAGE
     except Exception as exc:  # e.g. the provider's client package is missing
         return (

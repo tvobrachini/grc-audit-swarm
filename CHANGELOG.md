@@ -10,6 +10,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - "Open evidence record" on a finding card and in the Vault pane, and an icon in the weak-evidence summary at Gate 3, show the record with the quote highlighted and the lines that rest on a failed read labelled. The Vault pane is now also there at Gate 3 and after completion.
 - A stored record with a field of the wrong type no longer makes the quote check fail with a 500. It does not verify.
 
+**Choice of the drafting provider**
+- `LLM_PROVIDER` names the provider that drafts. With more than one provider configured and no `LLM_PROVIDER`, a phase or an evaluation stops with an error that lists them. Before, `OLLAMA_MODEL`, `NVIDIA_API_KEY` or `OPENROUTER_API_KEY` silently replaced Gemini. A setup with one provider works as before.
+
 **Consistent conclusions at Gate 3**
 - Gate 3 refuses the engagement conclusion "Satisfactory" while the classification of record of any deficiency is Material Weakness or, on the risk rating scale, High. The refusal names the deficiency. It checks the decisions in force at approval, so a classification raised after the conclusion was recorded counts too. No other combination is restricted.
 - The engagement conclusion form no longer preselects "Satisfactory". Nothing is selected, and saving needs a choice.

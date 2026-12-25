@@ -118,7 +118,8 @@ class TestDescribeCrewLLM:
         with pytest.raises(LLMConfigurationError):
             describe_crew_llm()
 
-    def test_ollama_takes_priority(self, monkeypatch):
+    def test_named_provider_is_described(self, monkeypatch):
+        monkeypatch.setenv("LLM_PROVIDER", "ollama")
         monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5")
         monkeypatch.setenv("OPENAI_API_KEY", "sk-demo-super-secret-openai-key")
         info = describe_crew_llm()
@@ -517,7 +518,7 @@ class TestModelFamilies:
     @pytest.fixture(autouse=True)
     def _clear_models(self, monkeypatch):
         for var in (
-            *_PROVIDER_ENV_VARS,
+            *_PROVIDER_ENV_VARS.values(),
             *_BOTH_FLAGS,
             "DEMO_MODE",
             "GEMINI_MODEL",

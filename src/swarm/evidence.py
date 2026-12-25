@@ -356,8 +356,10 @@ def _stored_record(vault_id: str) -> dict[str, Any] | None:
     if not _UUID_RE.fullmatch(vault_id or ""):
         return None
     base = os.path.realpath(EvidenceAssuranceProtocol._evidence_dir())
-    path = os.path.realpath(os.path.join(base, f"{vault_id}.json"))
-    if os.path.commonpath([base, path]) != base or not os.path.exists(path):
+    path = os.path.normpath(os.path.realpath(os.path.join(base, f"{vault_id}.json")))
+    if not path.startswith(base + os.sep):
+        return None
+    if not os.path.exists(path):
         return None
     try:
         with open(path, "r", encoding="utf-8") as f:

@@ -52,6 +52,16 @@ def _complete(flow: AuditFlow, phase: int, field: str, artifact) -> None:
     flow._commit_status()
 
 
+def test_openrouter_is_a_configured_provider(run_monitor, monkeypatch, capsys):
+    for var in ("OLLAMA_MODEL", "NVIDIA_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    for var in ("OPENAI_API_KEY", "GROQ_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
+    run_monitor.check_env()
+    assert "SET  OPENROUTER_API_KEY" in capsys.readouterr().out
+
+
 def test_full_run_prints_model_artifacts(run_monitor, capsys):
     flow = _flow()
 

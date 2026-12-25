@@ -163,6 +163,8 @@ Custom props all use the namespace `https://github.com/tvobrachini/grc-audit-swa
 - With several keys set, Groq is used last, not first.
 - Each provider's models behave differently, so results vary with the provider selected.
 
+**Note, 2026-12-25 (the order is gone).** The order decided silently where audit content went: an `NVIDIA_API_KEY` or `OPENROUTER_API_KEY` in the environment replaced Gemini without a word. `LLM_PROVIDER` now names the drafting provider. Without it, one configured provider is used as before, since there is nothing to choose, and several are an error that lists them. A named provider that is not configured is an error too; there is no fallback to another one. The QA model needs no such rule: `QA_LLM_MODEL` already names its provider, and without it QA runs on the drafting provider, never on another key that happens to be set.
+
 ---
 
 ## ADR-007: Single UI: FastAPI + React; Streamlit removed
