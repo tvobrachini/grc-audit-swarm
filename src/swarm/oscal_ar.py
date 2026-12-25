@@ -849,6 +849,10 @@ def _build_observations_and_findings(
                     "props": _props(
                         ("vault-id", vid),
                         ("quote-verified-in-vault", _yes_no(verified)),
+                        (
+                            "evidence-collection-status",
+                            meta.collection_status if meta else None,
+                        ),
                     ),
                 }
             ]

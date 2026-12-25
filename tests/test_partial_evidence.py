@@ -4,6 +4,7 @@ The AWS account is simulated with moto; selected calls are then denied, and the
 findings go through the real tools, vault, QA retry path and Gate 2.
 """
 
+import io
 import json
 import os
 import sys
@@ -11,14 +12,17 @@ from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
+from fastapi.testclient import TestClient
 from flow_builders import (
     APPROVED,
     approve_earlier_gates,
     crew_result,
     make_flow,
     make_racm,
+    make_report,
     run_phase,
 )
+from openpyxl import load_workbook
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -274,3 +278,91 @@ def test_record_without_collection_status_is_treated_as_before(metadata):
     meta = vault_metadata(record["vault_id"])
     assert meta is not None
     assert meta.collection_status is None
+
+
+class TestReviewerSeesIt:
+    @pytest.fixture
+    def client(self, monkeypatch, tmp_path):
+        from swarm import session_manager
+
+        monkeypatch.setenv("API_AUTH_TOKEN", "test-token")
+        monkeypatch.setattr(
+            session_manager, "SESSIONS_PATH", str(tmp_path / "audit_sessions.json")
+        )
+        from api.main import app
+
+        return TestClient(app, headers={"Authorization": "Bearer test-token"})
+
+    def _session(self, papers, *, overridden=False):
+        from swarm import session_manager
+        from swarm.state.repository import FlowRepository
+
+        flow = _gate_2_flow(papers, "QA_REJECTED_PHASE_2" if overridden else GATE_2)
+        if overridden:
+            flow.override_qa_rejection(2, "Supervisor", "Read in the console")
+        flow.begin_phase_3("Reviewer")
+        run_phase(flow, 3, [crew_result(3, APPROVED, make_report())])
+        assert flow.state.status == "WAITING_HUMAN_GATE_3"
+        sid = "5f0c1c1e-0000-4000-8000-000000000001"
+        session_manager.save_session(sid, "S3 audit", "ctx")
+        FlowRepository().save(sid, flow)
+        return sid
+
+    def test_verify_endpoint(self, client):
+        partial = _denied_account()
+        complete = _collect("list_public_s3_buckets", _buckets(BUCKET))
+        old = EvidenceAssuranceProtocol.register_evidence(NAME_ONLY, "aws.s3")
+        for record, status in (
+            (partial, {"collection_status": "partial"}),
+            (complete, {"collection_status": "complete"}),
+            (old, {}),
+        ):
+            body = {"vault_id": record["vault_id"], "exact_quote": NAME_ONLY}
+            assert (
+                client.post("/api/evidence/verify", json=body).json()
+                == {
+                    "vault_id": record["vault_id"],
+                    "verified": True,
+                }
+                | status
+            )
+
+    def test_exports(self, client):
+        record = _denied_account()
+        sid = self._session(_papers(record, NAME_ONLY), overridden=True)
+        url = f"/api/sessions/{sid}/export"
+
+        book = load_workbook(
+            io.BytesIO(client.get(f"{url}/working-papers.xlsx").content)
+        )
+        header, row = list(book["Findings"].iter_rows(values_only=True))[:2]
+        assert dict(zip(header, row))["Evidence Collection"] == "partial"
+
+        text = client.get(f"{url}/report.md").text
+        assert (
+            "- **CTRL-01** — a 'No exception' cites a record whose collection was "
+            "partial" in text
+        )
+        assert "it was accepted by QA override (see Approval Trail)." in text
+        assert (
+            "- **CTRL-01** — partial: some of the reads behind the cited record "
+            "failed." in text
+        )
+
+        oscal = client.get(f"{url}/oscal.json").json()["assessment-results"]
+        evidence = oscal["results"][0]["observations"][0]["relevant-evidence"][0]
+        props = {p["name"]: p["value"] for p in evidence["props"]}
+        assert props["evidence-collection-status"] == "partial"
+
+    def test_report_lists_partial_evidence_of_any_finding(self, client):
+        papers = _papers(_denied_account(), NAME_ONLY, tod="Not tested")
+        text = client.get(f"/api/sessions/{self._session(papers)}/export/report.md")
+        assert "## Partial or Failed Evidence Collection" in text.text
+        assert "## Evidence Quotes Not Verified" not in text.text
+
+    def test_nothing_is_shown_for_complete_evidence(self, client):
+        record = _collect("list_public_s3_buckets", _buckets(BUCKET))
+        papers = _papers(record, '"Verdict": "NOT_PUBLIC"')
+        text = client.get(f"/api/sessions/{self._session(papers)}/export/report.md")
+        assert "# GRC Audit Report" in text.text
+        assert "## Partial or Failed Evidence Collection" not in text.text

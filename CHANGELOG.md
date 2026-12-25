@@ -4,6 +4,13 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Partial evidence**
+- A "No exception" is refused when the record it cites was collected only in part, unless it quotes the record's verdict and every verdict in that record passes. Before, a finding could pass on `"Bucket": "acme-payroll-2026"` when every other S3 read was denied. Exceptions are not affected.
+- A "No exception" is also refused when its quote only names a resource (a name, an ARN, an ID, a region) and shows no tested value.
+- The crew gets one retry with the reason. After that the fieldwork is QA-rejected, and a supervisor's override is recorded as for an unverified quote. Gate 2 applies the same check.
+- AWS evidence records now also say when their collection was complete. Records without a collection status (older records, scanner imports, demo data) are treated as before.
+- The findings board, the weak-evidence summary at Gate 3, `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json` show partial and failed collection. `POST /api/evidence/verify` returns `collection_status` when the record has one.
+
 **Back to fieldwork from Gate 3**
 - At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2`, `gate: 3` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest) and Gate 2 must be approved again. Decisions on papers or a report that changed, management responses included, have to be entered again.
 - `gate` is the gate the return is made at and defaults to the phase. A Gate 2 return that arrives after Gate 2 was approved is still refused (409).

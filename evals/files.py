@@ -180,6 +180,8 @@ def write_run_files(record: dict[str, Any], scenario: Scenario, run_dir: Path) -
                 view,
                 unverified=record["unverified_controls"],
                 accepted=record["accepted_controls"],
+                unsupported=record["unsupported_passes"],
+                collections=record["incomplete_collections"],
             ),
             encoding="utf-8",
         )

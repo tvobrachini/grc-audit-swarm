@@ -232,6 +232,7 @@ WORKING_PAPER_HEADERS = [
     "Evidence Quote",
     "Vault ID",
     "Quote Verified in Vault",
+    "Evidence Collection",
     "Legacy Severity",
     "Reviewer Decision",
     "Reviewed By (declared)",
@@ -320,7 +321,7 @@ def working_papers_xlsx(
     view: EffectiveView | None = None,
     racm: RiskControlMatrixSchema | None = None,
 ) -> bytes:
-    from swarm.evidence import EvidenceAssuranceProtocol
+    from swarm.evidence import EvidenceAssuranceProtocol, vault_metadata
 
     papers = with_missing_findings(papers, racm)
     wb = Workbook()
@@ -343,6 +344,7 @@ def working_papers_xlsx(
             verified_text = "Yes" if verified else "No"
         else:
             verified_text = "n/a (no evidence)"
+        meta = vault_metadata(f.vault_id_reference)
         fv = view.finding(f.control_id) if view else None
         record = fv.effective if fv else None
         review = fv.review if fv else None
@@ -365,6 +367,7 @@ def working_papers_xlsx(
                 f.exact_quote_from_evidence,
                 f.vault_id_reference,
                 verified_text,
+                _text(meta.collection_status if meta else None),
                 _text(f.legacy_severity),
                 _REVIEW_STATUS_TEXT[fv.review_status] if fv else "Not reviewed",
                 (
@@ -388,6 +391,9 @@ def working_papers_xlsx(
         "must appear verbatim in the stored evidence, must not rest on a "
         "failed read, must be whole lines for scanner records, and the "
         "record's digest must match.",
+        "Evidence Collection is partial if some of the reads behind the cited "
+        "record failed, and failed if nothing in it can be used as evidence. It "
+        "is empty for a record that does not say.",
         "Preliminary Deficiency is a fieldwork flag only. Deficiencies are "
         "classified at engagement level in the report's deficiency evaluation.",
         "ToD / ToE / Result show the conclusion of record: the AI draft, unless "
@@ -649,11 +655,13 @@ def _finding_review_section(view: EffectiveView) -> list[str]:
 
 
 def _unverified_quotes_section(
-    unverified: Collection[str] | None, accepted: Collection[str]
+    unverified: Collection[str] | None,
+    accepted: Collection[str],
+    unsupported: Mapping[str, str],
 ) -> list[str]:
     """One line per control whose quote does not verify now, or did not when a
-    supervisor accepted the working papers. ``None``: there are no papers to
-    check."""
+    supervisor accepted the working papers, or cannot support its "No exception"
+    (``unsupported``: control -> why). ``None``: there are no papers to check."""
     heading = "## Evidence Quotes Not Verified or Accepted by Override"
     if unverified is None:
         return [
@@ -662,7 +670,7 @@ def _unverified_quotes_section(
             "The working papers could not be read, so no evidence quote was checked.",
             "",
         ]
-    if not (unverified or accepted):
+    if not (unverified or accepted or unsupported):
         return []
     lines = [
         heading,
@@ -670,17 +678,37 @@ def _unverified_quotes_section(
         "> Evidence quotes were checked against the evidence vault at export.",
         "",
     ]
-    for cid in dict.fromkeys([*unverified, *sorted(accepted)]):
-        if cid not in unverified:
+    for cid in dict.fromkeys([*unverified, *unsupported, *sorted(accepted)]):
+        if cid not in unverified and cid not in unsupported:
             text = (
                 "the evidence quote did not verify when the fieldwork was accepted "
                 "by QA override (see Approval Trail); it verifies now."
             )
         else:
-            text = "the evidence quote is missing or does not verify in the vault"
+            text = (
+                "the evidence quote is missing or does not verify in the vault"
+                if cid in unverified
+                else unsupported[cid]
+            )
             if cid in accepted:
                 text += "; it was accepted by QA override (see Approval Trail)"
             text += "."
+        lines.append(sanitize_report(f"- **{_one_line(cid)}** — {text}"))
+    lines.append("")
+    return lines
+
+
+def _incomplete_collections_section(collections: Mapping[str, str]) -> list[str]:
+    """One line per control whose cited record was not collected in full."""
+    if not collections:
+        return []
+    lines = ["## Partial or Failed Evidence Collection", ""]
+    for cid, status in collections.items():
+        text = (
+            "failed: nothing in the cited record can be used as evidence."
+            if status == "failed"
+            else f"{status}: some of the reads behind the cited record failed."
+        )
         lines.append(sanitize_report(f"- **{_one_line(cid)}** — {text}"))
     lines.append("")
     return lines
@@ -878,10 +906,14 @@ def report_markdown(
     *,
     unverified: Collection[str] | None = (),
     accepted: Collection[str] = (),
+    unsupported: Mapping[str, str] | None = None,
+    collections: Mapping[str, str] | None = None,
 ) -> str:
     """``unverified``: controls whose quote does not verify now, or None if the
     working papers could not be read. ``accepted``: controls whose unverified
-    quote an override accepted."""
+    quote an override accepted. ``unsupported``: controls whose quote cannot
+    support their "No exception", with the reason. ``collections``: controls
+    whose cited record was not collected in full, with its status."""
     exec_summary_heading = (
         "## Executive Summary (AI-drafted summary)"
         if _has_reviewer_decisions(view)
@@ -905,7 +937,8 @@ def report_markdown(
         *(_engagement_section(view) if view else []),
         *_deficiency_section(report, ctx, view),
         *(_findings_detail_section(view) if view else []),
-        *_unverified_quotes_section(unverified, accepted),
+        *_unverified_quotes_section(unverified, accepted, unsupported or {}),
+        *_incomplete_collections_section(collections or {}),
         *(_finding_review_section(view) if view else []),
         "## Approval Trail",
         "",
