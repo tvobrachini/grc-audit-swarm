@@ -170,7 +170,7 @@ Dockerfile, docker-compose.yml, docker-compose.emulator.yml
 ```bash
 uv sync
 PYTHONPATH=. uv run pytest tests/ -q --cov=src   # unit and API tests with coverage
-uv run pre-commit run --all-files                  # ruff, bandit, detect-secrets, pip-audit, hygiene
+uv run pre-commit run --all-files                  # ruff, bandit, detect-secrets, hygiene
 uv run pyright src/                                # type check
 cd frontend && npm ci && npm run lint && npm run build
 
@@ -212,7 +212,7 @@ This does not evaluate the LLM agents; the LLM-layer harness in [docs/EVALUATION
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request to `master`:
 
-- pre-commit hooks (ruff lint and format, bandit, detect-secrets, pip-audit, file hygiene);
+- pre-commit hooks (ruff lint and format, bandit, detect-secrets, file hygiene);
 - pyright on `src/` and `evals/`;
 - pytest on Python 3.11, 3.12 and 3.13, failing below 90% coverage;
 - bandit, and pip-audit against the exported `uv.lock` requirements (the ignored advisories are listed and explained in the workflow);
