@@ -261,6 +261,9 @@ class AuditFlow:
         # Writes this audit to disk while a phase runs, or raises. Set by the API's
         # phase job. None outside the API, where nothing is stored.
         self.save_running: Callable[[], None] | None = None
+        # Stored artifacts this version cannot read, by field: absent from the
+        # state, but the trail is still verified against them.
+        self.unreadable_artifacts: dict[str, Any] = {}
 
     def _commit_status(self) -> None:
         """When a phase ends, its last step: actions are possible from here on."""
@@ -412,13 +415,15 @@ class AuditFlow:
         """Verify the approval trail's hash chain (see :mod:`swarm.trail`).
 
         Also reports gate-approved artifacts that changed after approval, and a
-        report without the approvals of Gates 1 and 2.
+        report without the approvals of Gates 1 and 2, or a COMPLETED audit
+        without that of Gate 3.
         """
         return audit_trail.verify_trail(
             self.state.approval_trail,
             anchor=anchor,
             artifacts=self._artifacts(),
             decisions=self.state.review_decisions,
+            status=self.state.status,
         )
 
     def record_preparer(
@@ -750,7 +755,16 @@ class AuditFlow:
             )
 
     def _artifacts(self) -> dict[str, Any]:
-        return {f: getattr(self.state, f) for f in _ARTIFACT_FIELDS.values()}
+        return {
+            f: getattr(self.state, f) or self.unreadable_artifacts.get(f)
+            for f in _ARTIFACT_FIELDS.values()
+        }
+
+    def approvals_in_force(self) -> frozenset[int]:
+        """Numbers of the gates approved for the current artifacts."""
+        return audit_trail.approvals_in_force(
+            self.state.approval_trail, self._artifacts()
+        )
 
     def _check_earlier_approvals(self, gate: int) -> None:
         """Refuse a gate unless every earlier one was approved for the current
@@ -770,9 +784,10 @@ class AuditFlow:
         human_id: str,
         identity_source: str = IdentitySource.DECLARED.value,
     ) -> None:
-        """Validate, apply policy, transition, then stamp — in that order.
+        """Validate, apply policy, stamp, then transition — in that order.
 
-        Nothing is transitioned or stamped when any check fails.
+        Nothing is transitioned or stamped when any check fails, and nothing
+        is transitioned when the stamp fails.
         """
         human_id = _require_text(human_id, "human_id")
         identity_source = _identity_source(identity_source)
@@ -806,15 +821,6 @@ class AuditFlow:
                 "decisions_count": str(len(phase_decisions)),
             }
 
-        transition = {
-            1: self.machine.approve_gate_1,
-            2: self.machine.approve_gate_2,
-            3: self.machine.approve_gate_3,
-        }[gate]
-        transition()
-        if gate == 1 and not self.state.evidence_source:
-            self.state.evidence_source = EvidenceSource.NONE
-        self._commit_status()
         self._stamp_trail(
             _GATE_LABELS[gate],
             human_id,
@@ -825,6 +831,17 @@ class AuditFlow:
             **sealed,
             **self._run_provenance_extra(gate),
         )
+        # After the stamp: a status read meanwhile must not say COMPLETED
+        # without its approval.
+        transition = {
+            1: self.machine.approve_gate_1,
+            2: self.machine.approve_gate_2,
+            3: self.machine.approve_gate_3,
+        }[gate]
+        transition()
+        if gate == 1 and not self.state.evidence_source:
+            self.state.evidence_source = EvidenceSource.NONE
+        self._commit_status()
         if gate == 3:
             self.state.current_human_dossier = (
                 f"Audit completed: the final report was approved at "
@@ -845,7 +862,7 @@ class AuditFlow:
     def begin_phase_2(
         self, human_id: str, identity_source: str = IdentitySource.DECLARED.value
     ) -> None:
-        """Gate 1 approval: transition to RUNNING_PHASE_2, then stamp the trail.
+        """Gate 1 approval: stamp the trail, then transition to RUNNING_PHASE_2.
 
         Raises:
             InvalidTransitionError: if the flow is not at WAITING_HUMAN_GATE_1
@@ -859,7 +876,7 @@ class AuditFlow:
     def begin_phase_3(
         self, human_id: str, identity_source: str = IdentitySource.DECLARED.value
     ) -> None:
-        """Gate 2 approval: transition to RUNNING_PHASE_3, then stamp the trail.
+        """Gate 2 approval: stamp the trail, then transition to RUNNING_PHASE_3.
 
         Re-runs the deterministic evidence check first, then (when the audit
         requires them) checks the reviewer decisions Gate 2 needs.
@@ -878,7 +895,7 @@ class AuditFlow:
     def finalize_audit(
         self, human_id: str, identity_source: str = IdentitySource.DECLARED.value
     ) -> None:
-        """Gate 3 approval: mark the audit COMPLETED, then stamp the trail.
+        """Gate 3 approval: stamp the trail, then mark the audit COMPLETED.
 
         Raises:
             InvalidTransitionError: if the flow is not at WAITING_HUMAN_GATE_3.

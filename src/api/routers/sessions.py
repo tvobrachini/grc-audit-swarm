@@ -181,9 +181,8 @@ def _prepared_by(data: dict[str, Any], flow: AuditFlow | None) -> str:
     return str(snapshot.get("prepared_by") or data.get("prepared_by") or "")
 
 
-def _snapshot_verification(
-    session_id: str, snapshot: dict[str, Any]
-) -> TrailVerification:
+def _snapshot_verification(session_id: str, data: dict[str, Any]) -> TrailVerification:
+    snapshot = data.get("state_snapshot") or {}
     return TrailVerification(
         **verify_trail(
             snapshot.get("approval_trail") or [],
@@ -193,6 +192,7 @@ def _snapshot_verification(
                 for f in ("racm_plan", "working_papers", "final_report")
             },
             decisions=snapshot.get("review_decisions") or [],
+            status=snapshot.get("status") or data.get("status"),
         )
     )
 
@@ -336,7 +336,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         approval_trail=snapshot.get("approval_trail", []),
         qa_rejection_reason=snapshot.get("qa_rejection_reason"),
         prepared_by=_prepared_by(data, None),
-        trail_verification=_snapshot_verification(session_id, snapshot),
+        trail_verification=_snapshot_verification(session_id, data),
         generation_runs=_snapshot_generation_runs(snapshot),
         review_decisions=records,
         effective=view,
@@ -1008,10 +1008,7 @@ def verify_session_trail(session_id: str) -> TrailVerification:
     stored anchor; falls back to the in-memory flow if nothing is persisted.
     """
     data = _require_session(session_id)
-    snapshot = data.get("state_snapshot") or {}
-    if snapshot:
-        return _snapshot_verification(session_id, snapshot)
     flow = get_flow(session_id)
-    if flow is None:
-        return TrailVerification(**verify_trail([], get_trail_anchor(session_id)))
+    if data.get("state_snapshot") or flow is None:
+        return _snapshot_verification(session_id, data)
     return TrailVerification(**flow.verify_trail(anchor=get_trail_anchor(session_id)))

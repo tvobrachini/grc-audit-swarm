@@ -29,7 +29,7 @@ from flow_builders import make_racm  # type: ignore[import-not-found]
 from review_helpers import record_demo_decisions  # type: ignore[import-not-found]
 
 from api.exports import ExportContext, oscal_json
-from api.job_store import remove_flow, set_flow
+from api.job_store import remove_flow
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow
 from swarm.demo import DEMO_LABEL
@@ -257,7 +257,12 @@ def _build(status="COMPLETED", *, report=None, papers=None, trail=None, **kw):
             "BlockPublicAcls: true\nMinimumPasswordLength: 8", "get_public_access_block"
         )
         papers = _rich_papers(rec["vault_id"])
-    ctx = ExportContext(session_id=SID, session_name="S3 audit", status=status)
+    ctx = ExportContext(
+        session_id=SID,
+        session_name="S3 audit",
+        status=status,
+        approvals=frozenset({1, 2, 3} if status == "COMPLETED" else {1, 2}),
+    )
     body = oscal_json(
         report or _rich_report(),
         papers,
@@ -697,6 +702,7 @@ class TestIdentifiers:
             session_name="n",
             session_status="COMPLETED",
             report_state="Approved at Gate 3",
+            report_approved=True,
             theme="",
             report=_rich_report(),
             papers=_rich_papers(rec["vault_id"]),
@@ -783,9 +789,10 @@ def test_demo_session_export_validates(demo_client, validator):
         remove_flow(sid)
 
 
-def test_export_404_without_working_papers(demo_client):
+def test_export_404_without_readable_working_papers(demo_client):
     sid = str(uuid.uuid4())
     flow = AuditFlow(initial_status="COMPLETED")
+    flow.state.racm_plan = make_racm()
     flow.state.final_report = _rich_report()
     flow.state.approval_trail = [
         {"gate": gate, "human": "alice", "timestamp": "2026-01-01T00:00:00+00:00"}
@@ -793,13 +800,13 @@ def test_export_404_without_working_papers(demo_client):
     ]
     session_manager.save_session(sid, "x", "ctx")
     FlowRepository().save(sid, flow)
-    set_flow(sid, flow)
-    try:
-        r = demo_client.get(f"/api/sessions/{sid}/export/oscal.json", headers=AUTH)
-        assert r.status_code == 404
-        assert "Working papers" in r.json()["detail"]
-    finally:
-        remove_flow(sid)
+    data = session_manager.get_session(sid)
+    assert data is not None
+    snapshot = {**data["state_snapshot"], "working_papers": {"findings": "not a list"}}
+    session_manager.update_session(sid, state_snapshot=snapshot)
+    r = demo_client.get(f"/api/sessions/{sid}/export/oscal.json", headers=AUTH)
+    assert r.status_code == 404
+    assert "Working papers" in r.json()["detail"]
 
 
 def test_committed_sample_validates(validator):
@@ -971,6 +978,7 @@ class TestOscalHardening:
             session_name="n",
             session_status="COMPLETED",
             report_state="Approved at Gate 3",
+            report_approved=True,
             theme="AWS S3",
             report=_rich_report(),
             papers=_rich_papers(rec["vault_id"]),
