@@ -544,11 +544,12 @@ def build_decision(
             stored = {}
         if dtype == DecisionType.SCOPE_LIMITATION:
             review = active.get((_FINDING_REVIEW, stype.value, subject_id))
-            _, _, result = _effective_conclusions(finding, review)
-            if result != FindingResult.NOT_TESTED:
+            tod, toe, result = _effective_conclusions(finding, review)
+            if not policy.scope_limitation_allowed(result, tod, toe):
                 raise DecisionValidationError(
                     f"{subject_id} is concluded '{result}', not 'Not tested': "
-                    "only an untested control is reported as a scope limitation"
+                    "only a control that was not tested, or whose design or "
+                    "operation was not, is reported as a scope limitation"
                 )
     elif stype == DecisionSubjectType.DEFICIENCY:
         evaluation = ctx.deficiency(subject_id)
@@ -893,10 +894,22 @@ def _missing(
         for f in findings:
             if (
                 policy.finding_needs_scope_limitation(
-                    f.effective.result, f.key_control, f.has_working_paper
+                    f.effective.result,
+                    f.key_control,
+                    f.has_working_paper,
+                    tod_conclusion=f.effective.tod_conclusion,
+                    toe_conclusion=f.effective.toe_conclusion,
                 )
                 and f.scope_limitation is None
             ):
+                if not f.has_working_paper:
+                    gap = "RACM control without a working paper"
+                elif f.effective.result == FindingResult.NOT_TESTED:
+                    gap = "Key control not tested"
+                elif f.effective.toe_conclusion == OperatingConclusion.NOT_TESTED:
+                    gap = "Operation of a key control not tested"
+                else:
+                    gap = "Design of a key control not tested"
                 gate3.append(
                     MissingDecision(
                         gate=3,
@@ -904,12 +917,7 @@ def _missing(
                         subject_id=f.control_id,
                         required=["scope_limitation"],
                         reason=(
-                            (
-                                "Key control not tested"
-                                if f.has_working_paper
-                                else "RACM control without a working paper"
-                            )
-                            + ": record how it is reported as a scope limitation."
+                            f"{gap}: record how it is reported as a scope limitation."
                         ),
                     )
                 )
@@ -924,6 +932,26 @@ def _missing(
                         "Needs the engagement conclusion ("
                         + " / ".join(policy.ENGAGEMENT_CONCLUSION_SCALE)
                         + ")."
+                    ),
+                )
+            )
+        rating = conclusion.values.get("conclusion") if conclusion else None
+        contradicting = [
+            f"{d.deficiency_id} ({d.effective.classification})"
+            for d in deficiencies
+            if policy.conclusion_contradicts(rating, d.effective.classification)
+        ]
+        if contradicting:
+            gate3.append(
+                MissingDecision(
+                    gate=3,
+                    subject_type="engagement",
+                    subject_id=ENGAGEMENT_SUBJECT_ID,
+                    required=["engagement_conclusion"],
+                    reason=(
+                        f"'{rating}' contradicts the classification of "
+                        + ", ".join(contradicting)
+                        + ": change the engagement conclusion or the classification."
                     ),
                 )
             )

@@ -338,14 +338,19 @@ class TestControlWithoutWorkingPaper:
         with pytest.raises(MissingReviewDecisionsError) as exc:
             flow.finalize_audit(MANAGER)
         assert [(m["subject_id"], m["required"]) for m in exc.value.missing] == [
-            ("CTRL-02", ["scope_limitation"])
+            ("CTRL-01", ["scope_limitation"]),  # tested for design only
+            ("CTRL-02", ["scope_limitation"]),
         ]
-        flow.record_decision(
-            decision_type="scope_limitation",
-            subject_id="CTRL-02",
-            decided_by=MANAGER,
-            rationale="Evidence is held outside AWS.",
-        )
+        for cid, why in (
+            ("CTRL-01", "Tested for design only."),
+            ("CTRL-02", "Evidence is held outside AWS."),
+        ):
+            flow.record_decision(
+                decision_type="scope_limitation",
+                subject_id=cid,
+                decided_by=MANAGER,
+                rationale=why,
+            )
         flow.finalize_audit(MANAGER)
         assert flow.state.status == "COMPLETED"
 
@@ -425,12 +430,13 @@ class TestRacmApprovedBeforeTheIdRules:
             )
         flow.begin_phase_3(IN_CHARGE)
         run_phase(flow, 3, [crew_result(3, APPROVED, _report())])
-        flow.record_decision(
-            decision_type="scope_limitation",
-            subject_id=cid,
-            decided_by=MANAGER,
-            rationale="Not tested.",
-        )
+        for subject in ("CTRL-01", cid):
+            flow.record_decision(
+                decision_type="scope_limitation",
+                subject_id=subject,
+                decided_by=MANAGER,
+                rationale="Not tested.",
+            )
         flow.record_decision(
             decision_type="engagement_conclusion",
             subject_id="engagement",

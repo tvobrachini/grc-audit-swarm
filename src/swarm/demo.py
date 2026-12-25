@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from swarm.evidence import EvidenceAssuranceProtocol
+from swarm.review_policy import finding_needs_scope_limitation, result_text
 from swarm.schema import (
     AuditFindingSchema,
     Control,
@@ -513,7 +514,8 @@ def demo_final_report(
         papers = demo_working_papers(theme)
     counts: dict[str, int] = {}
     for f in papers.findings:
-        counts[str(f.result)] = counts.get(str(f.result), 0) + 1
+        shown = result_text(str(f.result), str(f.tod_conclusion), str(f.toe_conclusion))
+        counts[shown] = counts.get(shown, 0) + 1
     tally = ", ".join(f"{n} × {res}" for res, n in sorted(counts.items())) or "none"
     # Same rule as linters.deficiency_completeness, which Gate 3 enforces.
     flagged = [
@@ -820,20 +822,23 @@ def demo_review_decisions(
                     }
                 )
         for f in findings:
-            if (
-                f.get("key_control")
-                and f["effective"]["result"] == "Not tested"
-                and not f.get("scope_limitation")
-            ):
+            result, toe = f["effective"]["result"], f["effective"]["toe_conclusion"]
+            if finding_needs_scope_limitation(
+                result, f.get("key_control"), toe_conclusion=toe
+            ) and not f.get("scope_limitation"):
+                note = (
+                    "was not tested: its evidence is held outside AWS. Reported as "
+                    "a scope limitation; no conclusion is given on it."
+                    if result == "Not tested"
+                    else "was tested for design only. Reported as a scope "
+                    "limitation; no conclusion is given on its operation over "
+                    "the period."
+                )
                 out.append(
                     {
                         "decision_type": "scope_limitation",
                         "subject_id": f["control_id"],
-                        "rationale": (
-                            f"{label} {f['control_id']} was not tested: its "
-                            "evidence is held outside AWS. Reported as a scope "
-                            "limitation; no conclusion is given on it."
-                        ),
+                        "rationale": f"{label} {f['control_id']} {note}",
                     }
                 )
         if not effective.get("engagement_conclusion"):

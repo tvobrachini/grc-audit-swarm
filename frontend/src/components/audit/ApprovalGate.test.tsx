@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ApiError, api } from "@/api/client";
 import {
+  makeDecision,
   makeEffective,
   makeFindingView,
   makeSession,
@@ -345,5 +346,34 @@ describe("ApprovalGate", () => {
     expect(screen.getByText(/1 decision still needed/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "finding CTRL-002" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "finding CTRL-001" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [null, 0],
+    [makeDecision({ values: { conclusion: "Satisfactory" } }), 1],
+  ])("lists an engagement conclusion only if one was recorded (%#)", (conclusion, links) => {
+    renderWithClient(
+      <ApprovalGate
+        session={makeSession({
+          status: "WAITING_HUMAN_GATE_3",
+          effective: makeEffective({
+            decisions_required: false,
+            engagement_conclusion: conclusion,
+            missing_for_gate: {
+              "3": [
+                {
+                  gate: 3,
+                  subject_type: "engagement",
+                  subject_id: "engagement",
+                  required: ["engagement_conclusion"],
+                  reason: "'Satisfactory' contradicts the classification of DEF-01 (High).",
+                },
+              ],
+            },
+          }),
+        })}
+      />
+    );
+    expect(screen.queryAllByRole("link", { name: "engagement" })).toHaveLength(links);
   });
 });
