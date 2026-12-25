@@ -101,12 +101,15 @@ def _audit(*citations, status="WAITING_HUMAN_GATE_2", sid=None, cache=True) -> s
 
 
 def _completed(*citations, sid=None) -> str:
-    """The same audit with a report, after Gate 2."""
+    """The same audit with a report, approved through Gate 3."""
     sid = _audit(*citations, sid=sid, status="COMPLETED")
     flow = FlowRepository().load(sid).flow  # type: ignore[union-attr]
     flow.state.final_report = make_report()
-    flow.state.approval_trail.append(
-        {"gate": "Gate 2 (Fieldwork)", "human": "bob", "action": "gate_approval"}
+    flow.state.approval_trail.extend(
+        [
+            {"gate": "Gate 2 (Fieldwork)", "human": "bob", "action": "gate_approval"},
+            {"gate": "Gate 3 (Reporting)", "human": "carol", "action": "gate_approval"},
+        ]
     )
     set_flow(sid, flow)
     return sid

@@ -1048,7 +1048,7 @@ def _build_assessment_log(
             entry["logged-by"] = [{"party-uuid": ctx.parties.uuid_for(human)}]
             if action == "gate_approval" and i not in cancelled:
                 gate_approvers.append(human)
-                if e.get("artifact") == "final_report":
+                if e.get("artifact") == "final_report" and ctx.approved:
                     report_approvers.append(human)
         log_entries.append(entry)
 
@@ -1139,6 +1139,7 @@ def build_assessment_results(
     session_name: str,
     session_status: str,
     report_state: str,
+    report_approved: bool,
     theme: str,
     report: FinalReportSchema,
     papers: WorkingPaperSchema,
@@ -1198,7 +1199,7 @@ def build_assessment_results(
         session_status=session_status,
         report_state=report_state,
         theme=theme,
-        approved=session_status == "COMPLETED",
+        approved=report_approved,
         report=report,
         papers=papers,
         racm=racm,
