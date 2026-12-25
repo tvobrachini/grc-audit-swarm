@@ -4,6 +4,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Choice of the drafting provider**
+- `LLM_PROVIDER` names the provider that drafts. With more than one provider configured and no `LLM_PROVIDER`, a phase or an evaluation stops with an error that lists them. Before, `OLLAMA_MODEL`, `NVIDIA_API_KEY` or `OPENROUTER_API_KEY` silently replaced Gemini. A setup with one provider works as before.
+
 **Back to fieldwork from Gate 3**
 - At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2`, `gate: 3` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest) and Gate 2 must be approved again. Decisions on papers or a report that changed, management responses included, have to be entered again.
 - `gate` is the gate the return is made at and defaults to the phase. A Gate 2 return that arrives after Gate 2 was approved is still refused (409).

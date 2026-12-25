@@ -662,6 +662,35 @@ def test_qa_model_without_a_provider_is_refused(real_run, capsys):
     assert "QA_LLM_MODEL must be written as provider/model" in capsys.readouterr().err
 
 
+def test_two_drafting_providers_are_refused(real_run, capsys):
+    assert real_run(GEMINI_API_KEY="x", GROQ_API_KEY="y") == 2
+    err = capsys.readouterr().err
+    assert "gemini (GEMINI_API_KEY), groq (GROQ_API_KEY)" in err
+    assert "LLM_PROVIDER" in err and "No LLM provider is configured" not in err
+
+
+def test_models_behind_a_localhost_server_start_without_keys(real_run, capsys):
+    bridge = "http://127.0.0.1:8791"
+    setup = {
+        "OLLAMA_MODEL": "claude-opus-5-6",
+        "OLLAMA_BASE_URL": bridge,
+        "QA_LLM_MODEL": "anthropic/claude-sonnet-5-6",
+        "QA_LLM_BASE_URL": bridge,
+    }
+    assert real_run(**setup) is None
+    assert "(chosen by OLLAMA_MODEL)" in capsys.readouterr().out
+    # A key left over from another setup is refused until the drafter is named.
+    assert real_run(GEMINI_API_KEY="x") == 2
+    assert real_run(LLM_PROVIDER="ollama") is None
+
+
+def test_only_provider_is_shown_by_its_variable(real_run, capsys):
+    assert real_run(GEMINI_API_KEY="x") is None
+    out = capsys.readouterr().out
+    assert "Drafter: gemini/gemini-3.8-flash (chosen by GEMINI_API_KEY)." in out
+    assert "NOT used" not in out
+
+
 def test_prowler_findings_are_refused(real_run, capsys):
     assert real_run(GEMINI_API_KEY="x", PROWLER_FINDINGS_PATH="/client.json") == 2
     assert "PROWLER_FINDINGS_PATH is set" in capsys.readouterr().err
@@ -669,6 +698,7 @@ def test_prowler_findings_are_refused(real_run, capsys):
 
 def test_models_are_shown_before_the_first_call(real_run, capsys):
     started = real_run(
+        LLM_PROVIDER="ollama",
         OLLAMA_MODEL="gemini-3.8-flash",
         OLLAMA_BASE_URL="http://user:hidden@bridge.local:9000/secret-path?k=v",  # pragma: allowlist secret
         GEMINI_API_KEY="x",
@@ -677,7 +707,7 @@ def test_models_are_shown_before_the_first_call(real_run, capsys):
     )
     assert started is None
     out = capsys.readouterr().out
-    assert "Drafter: ollama/gemini-3.8-flash (chosen by OLLAMA_MODEL)." in out
+    assert "Drafter: ollama/gemini-3.8-flash (chosen by LLM_PROVIDER)." in out
     assert "NOT used as the drafter: GEMINI_API_KEY" in out
     # The family is the model's, whatever API the bridge offers it through.
     assert "drafter google, reviewer anthropic (different)" in out

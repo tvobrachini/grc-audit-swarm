@@ -1,6 +1,6 @@
 """
-Tests for LLM factory priority order.
-Ensures Gemini > OpenAI > Groq selection when multiple keys are set.
+Tests for the choice of the drafting provider and the QA model.
+A provider is never chosen silently when several are configured.
 """
 
 import os
@@ -46,20 +46,70 @@ def _call_factory(monkeypatch_env: dict, temperature: float = 0.1):
     return captured
 
 
-class TestLlmFactoryPriority:
-    def test_nvidia_preferred_over_all(self, monkeypatch):
-        monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-key")
-        monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
-        monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
-        result = _call_factory({})
-        assert "llama-3.3-70b-instruct" in result["model"]
+ALL_PROVIDERS = {
+    "ollama": "OLLAMA_MODEL",
+    "nvidia_nim": "NVIDIA_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "groq": "GROQ_API_KEY",
+}
 
-    def test_gemini_preferred_over_openai_and_groq(self, monkeypatch):
-        monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+
+class TestDraftingProvider:
+    @pytest.mark.parametrize(
+        "extra", ["OLLAMA_MODEL", "NVIDIA_API_KEY", "OPENROUTER_API_KEY"]
+    )
+    def test_second_provider_does_not_replace_gemini(self, monkeypatch, extra):
+        import swarm.llm_factory as factory
+
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-key-value")
+        monkeypatch.setenv(extra, "other-key-value")
+        for choose in (lambda: _call_factory({}), factory.describe_crew_llm):
+            with pytest.raises(factory.LLMConfigurationError) as refused:
+                choose()
+            message = str(refused.value)
+            assert "GEMINI_API_KEY" in message and extra in message
+            assert "LLM_PROVIDER" in message
+            assert "key-value" not in message
+
+    @pytest.mark.parametrize("name", ALL_PROVIDERS)
+    def test_named_provider_is_used_when_all_are_configured(self, monkeypatch, name):
+        import swarm.llm_factory as factory
+
+        for var in ALL_PROVIDERS.values():
+            monkeypatch.setenv(var, "value")
+        monkeypatch.setenv("LLM_PROVIDER", f" {name.upper()} ")
+        assert _call_factory({})["model"].startswith(f"{name}/")
+        assert factory.describe_crew_llm()["provider"] == name
+
+    @pytest.mark.parametrize("name", ALL_PROVIDERS)
+    def test_only_provider_needs_no_name(self, monkeypatch, name):
+        monkeypatch.setenv(ALL_PROVIDERS[name], "value")
+        assert _call_factory({})["model"].startswith(f"{name}/")
+
+    def test_named_provider_must_be_configured(self, monkeypatch):
+        import swarm.llm_factory as factory
+
         monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
-        monkeypatch.setenv("GROQ_API_KEY", "groq-key")
-        result = _call_factory({})
-        assert result["model"].startswith("gemini/")
+        monkeypatch.setenv("LLM_PROVIDER", "gemini")
+        with pytest.raises(
+            factory.LLMConfigurationError, match="GEMINI_API_KEY is not set"
+        ):
+            _call_factory({})
+
+    def test_unknown_provider_name_is_refused(self, monkeypatch):
+        import swarm.llm_factory as factory
+
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+        monkeypatch.setenv("LLM_PROVIDER", "google")
+        with pytest.raises(factory.LLMConfigurationError, match="'google'.*gemini"):
+            _call_factory({})
+
+    def test_blank_key_is_not_a_configured_provider(self, monkeypatch):
+        monkeypatch.setenv("NVIDIA_API_KEY", " ")
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+        assert _call_factory({})["model"].startswith("gemini/")
 
     def test_gemini_model_is_overridable(self, monkeypatch):
         monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
@@ -89,18 +139,8 @@ class TestLlmFactoryPriority:
         monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
         assert "timeout" not in _call_factory({})
         monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+        monkeypatch.setenv("LLM_PROVIDER", "openrouter")
         assert _call_factory({})["timeout"] == 120
-
-    def test_openai_preferred_over_groq_when_no_gemini(self, monkeypatch):
-        monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
-        monkeypatch.setenv("GROQ_API_KEY", "groq-key")
-        result = _call_factory({})
-        assert result["model"].startswith("openai/")
-
-    def test_groq_used_as_last_resort(self, monkeypatch):
-        monkeypatch.setenv("GROQ_API_KEY", "groq-key")
-        result = _call_factory({})
-        assert result["model"].startswith("groq/")
 
     def test_no_keys_raises_configuration_error(self):
         import swarm.llm_factory as factory
@@ -120,14 +160,9 @@ class TestLlmFactoryPriority:
     def test_nvidia_does_not_clobber_existing_openai_key(self, monkeypatch):
         monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-key")
         monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+        monkeypatch.setenv("LLM_PROVIDER", "nvidia_nim")
         _call_factory({})
         assert os.environ["OPENAI_API_KEY"] == "openai-key"  # pragma: allowlist secret
-
-    def test_ollama_preferred_over_all(self, monkeypatch):
-        monkeypatch.setenv("OLLAMA_MODEL", "llama3")
-        monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-key")
-        result = _call_factory({})
-        assert result["model"] == "ollama/llama3"
 
     def test_temperature_passed_through(self, monkeypatch):
         monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
