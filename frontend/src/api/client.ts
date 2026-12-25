@@ -261,6 +261,31 @@ export interface EvidenceCheck {
   pass_objection?: string;
 }
 
+/** 1-based first and last line. */
+export type LineRange = [number, number];
+
+/** One vault record of an audit (GET /api/sessions/{id}/evidence/{vault_id}). */
+export interface EvidenceRecord {
+  vault_id: string;
+  verified: boolean;
+  /** Why it does not verify now; `text` is then null. */
+  problem: string | null;
+  text: string | null;
+  source: string | null;
+  operation: string | null;
+  region: string | null;
+  /** ISO time in UTC. */
+  collected_at: string | null;
+  caller_identity: string | null;
+  collection_status: string | null;
+  /** Lines of `text` that rest on a failed read and are not evidence. */
+  failed_lines: LineRange[];
+  digest: string | null;
+  digest_algorithm: string;
+  /** `quote_lines`: each place that supports the quote; none if it does not verify. */
+  citations: { control_id: string; quote: string; quote_lines: LineRange[] }[];
+}
+
 export interface AuditEvent {
   type: string;
   status?: string;
@@ -402,7 +427,12 @@ async function download(path: string, fallbackName: string): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export type ExportKind = "racm.xlsx" | "working-papers.xlsx" | "report.md" | "oscal.json";
+export type ExportKind =
+  | "racm.xlsx"
+  | "working-papers.xlsx"
+  | "report.md"
+  | "oscal.json"
+  | "evidence.zip";
 
 export interface CreateSessionBody {
   theme: string;
@@ -505,5 +535,9 @@ export const api = {
         method: "POST",
         body: JSON.stringify({ vault_id, exact_quote, session_id }),
       }),
+    get: (sessionId: string, vaultId: string) =>
+      request<EvidenceRecord>(
+        `/api/sessions/${sessionId}/evidence/${encodeURIComponent(vaultId)}`
+      ),
   },
 };

@@ -9,8 +9,10 @@ interface Props {
 function exportsFor(session: SessionDetail): { kind: ExportKind; label: string }[] {
   const out: { kind: ExportKind; label: string }[] = [];
   if (session.racm_plan) out.push({ kind: "racm.xlsx", label: "RACM (.xlsx)" });
-  if (session.working_papers)
+  if (session.working_papers) {
     out.push({ kind: "working-papers.xlsx", label: "Working papers (.xlsx)" });
+    out.push({ kind: "evidence.zip", label: "Evidence (.zip)" });
+  }
   if (session.final_report) {
     out.push({ kind: "report.md", label: "Report (.md)" });
     if (session.final_report.oscal_sar)
@@ -48,6 +50,7 @@ export function ExportBar({ session }: Props) {
           key={kind}
           onClick={() => run(kind)}
           disabled={pending !== null}
+          aria-describedby={kind === "evidence.zip" ? "evidence-file-note" : undefined}
           className="flex items-center gap-1.5 rounded border border-[var(--color-border)] px-2 py-1 text-[11px] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] disabled:opacity-50"
         >
           {pending === kind ? (
@@ -58,6 +61,11 @@ export function ExportBar({ session }: Props) {
           {label}
         </button>
       ))}
+      {session.working_papers && (
+        <span id="evidence-file-note" className="text-[11px] text-[var(--color-text-muted)]">
+          The evidence file contains client data.
+        </span>
+      )}
       {error && (
         <span role="alert" className="text-[11px] text-red-400">
           {error}

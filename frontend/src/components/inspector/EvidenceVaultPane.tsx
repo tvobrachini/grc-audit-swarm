@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ShieldCheck, ShieldX } from "lucide-react";
 import { api, type SessionDetail } from "@/api/client";
+import { OpenEvidenceRecord } from "@/components/audit/EvidenceRecord";
 
 interface VaultFinding {
   control_id: string;
@@ -17,9 +18,13 @@ interface Props {
  * record (POST /api/evidence/verify). Shares its query cache with the
  * findings board badges. */
 export function EvidenceVaultPane({ session }: Props) {
-  const findings = (
-    (session.working_papers as { findings?: VaultFinding[] } | null)?.findings ?? []
-  ).filter((f) => f.vault_id_reference);
+  const stored = (session.working_papers as { findings?: unknown } | null)?.findings;
+  const findings = Array.isArray(stored)
+    ? stored.filter(
+        (f): f is VaultFinding =>
+          f !== null && typeof f === "object" && Boolean((f as VaultFinding).vault_id_reference)
+      )
+    : [];
 
   if (findings.length === 0) {
     return (
@@ -79,6 +84,14 @@ function VaultRecord({ finding, sessionId }: { finding: VaultFinding; sessionId:
                 ? "Quote found verbatim in the stored record"
                 : "Quote not found in the stored record"}
       </p>
+      <div className="mt-1.5">
+        <OpenEvidenceRecord
+          sessionId={sessionId}
+          vaultId={vaultId}
+          controlId={finding.control_id}
+          quote={quote ?? ""}
+        />
+      </div>
     </div>
   );
 }
