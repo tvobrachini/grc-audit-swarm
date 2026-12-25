@@ -196,6 +196,7 @@ def make_flow(phase: int) -> AuditFlow:
     flow.state.frameworks = ["CIS AWS"]
     if phase >= 2:
         flow.state.racm_plan = make_racm()
+        flow.state.evidence_source = "none"  # as Gate 1 sets it
     if phase >= 3:
         flow.state.working_papers = make_papers()
         flow.state.evidence_source = "simulated"  # made up, so it may go to a model

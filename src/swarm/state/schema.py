@@ -80,7 +80,8 @@ class AuditState(BaseModel):
     final_report: FinalReportSchema | None = None
 
     # Source of the evidence the working papers rest on (swarm.client_evidence
-    # .EvidenceSource). Empty before Fieldwork, and in audits saved before it existed.
+    # .EvidenceSource). Gate 1 sets "none". Empty after Gate 1: an older version
+    # started Fieldwork.
     evidence_source: str = ""
 
     # Human review routing and dossier state

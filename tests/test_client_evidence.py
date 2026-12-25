@@ -11,7 +11,9 @@ import os
 import socket
 import sys
 import threading
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -34,6 +36,9 @@ from flow_builders import (  # type: ignore[import-not-found]
 
 from api.models import GenerationRunSummary
 from evals import run as eval_run
+from evals.answer_key import load_answer_key, select_scenarios
+from evals.pipeline import ReplayCrews, run_scenario
+from evals.qa_seeding import run_qa_seeding
 from swarm import client_evidence
 from swarm.audit_flow import AuditFlow
 from swarm.client_evidence import (
@@ -46,6 +51,7 @@ from swarm.client_evidence import (
 from swarm.decision_engine import JevDecisionEngine
 from swarm.llm_gateway import ZeroFrameworkLLMGateway
 from swarm.model_routing import EffortLevel, ModelFamily, ModelSpec
+from swarm.provenance import start_generation_run
 from swarm.schema import QA_PushbackSchema
 from swarm.tools import aws_tools, findings_tools
 
@@ -130,7 +136,7 @@ def model_server(monkeypatch):
 
 
 @pytest.fixture
-def env(monkeypatch):
+def clean_env(monkeypatch):
     """Fake AWS credentials and no model, endpoint or scanner setting."""
     for var in list(os.environ):
         if var.endswith(("_API_KEY", "_MODEL", "_BASE_URL")) or var.startswith("AWS_"):
@@ -148,6 +154,14 @@ def env(monkeypatch):
 
 
 @pytest.fixture
+def env(clean_env):
+    """moto answers for AWS itself, so no test can reach it. It does not touch the
+    localhost stubs. The harness tests start their own, which must be the only one."""
+    with mock_aws():
+        yield clean_env
+
+
+@pytest.fixture
 def local_models(env, model_server):
     """Drafter and reviewer behind one localhost server, without any API key."""
     env.setenv("OLLAMA_MODEL", "claude-opus-5-6")
@@ -162,23 +176,26 @@ def sts_server(model_server):
     """Start an AWS endpoint on localhost that only answers GetCallerIdentity."""
     servers = []
 
-    def start(account: str) -> SimpleNamespace:
+    def start(account: str, reply: str | None = None) -> SimpleNamespace:
         calls: list[str] = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
-                calls.append(body)
-                data = (
+                length = int(self.headers.get("Content-Length") or 0)
+                calls.append(self.rfile.read(length).decode())
+                identity = (
                     '<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/'
                     '2011-06-15/"><GetCallerIdentityResult><Account>'
                     f"{account}</Account></GetCallerIdentityResult>"
                     "</GetCallerIdentityResponse>"
-                ).encode()
+                )
+                data = (identity if reply is None else reply).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+
+            do_GET = do_PUT = do_POST
 
             def log_message(self, format, *args):
                 pass
@@ -336,6 +353,46 @@ class TestCollectedEvidenceSource:
         )
         assert collected_evidence_source() == EvidenceSource.CLIENT
 
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "167772165",
+            "0x0a000005",
+            "0",
+            "10.5",
+            "[::ffff:10.0.0.5]",
+            "１６７７７２１６５",
+        ],
+    )
+    def test_numeric_host_is_an_address_and_not_a_name(self, env, host):
+        env.setenv("AWS_ENDPOINT_URL", f"http://{host}:5000")
+        env.setattr(
+            "botocore.httpsession.URLLib3Session.send",
+            lambda *a: pytest.fail("contacted"),
+        )
+        assert collected_evidence_source() not in client_evidence._NOT_CLIENT_DATA
+
+    @pytest.mark.parametrize("host", ["2130706433", "0x7f000001", "127.1", "::1"])
+    def test_numeric_loopback_is_local(self, host):
+        assert client_evidence._is_emulator_host(host) is True
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "<not-xml",
+            '<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"/>',
+        ],
+    )
+    def test_unusable_identity_reply_is_unknown(self, env, sts_server, reply):
+        broken = sts_server("", reply=reply)
+        env.setenv("AWS_ENDPOINT_URL", f"http://127.0.0.1:{broken.port}")
+        assert collected_evidence_source() == EvidenceSource.UNKNOWN
+        assert broken.calls
+
+    def test_unexpected_error_is_unknown(self, env):
+        env.setattr(boto3, "client", MagicMock(side_effect=KeyError("Account")))
+        assert collected_evidence_source() == EvidenceSource.UNKNOWN
+
     def test_emulator_that_does_not_answer_is_unknown(self, env):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
@@ -382,7 +439,12 @@ class TestFieldwork:
         assert (run.outcome, run.evidence_source) == ("error", "client")
         assert run.client_evidence_allowed is False
         # Nothing was collected, so a retry against the emulator is possible.
-        assert flow.state.evidence_source == ""
+        assert flow.state.evidence_source == "none"
+        flow.retry_phase(2, "Ivan In-Charge")
+        with mock_aws(), prompts_hold("simulated"):
+            flow.generate_fieldwork()
+        assert flow.state.status == "WAITING_HUMAN_GATE_2"
+        assert flow.state.evidence_source == "simulated"
 
     def test_scanner_file_is_refused_before_it_is_read(
         self, env, local_models, sts_server, tmp_path
@@ -424,6 +486,47 @@ class TestFieldwork:
         assert entry["generation_client_evidence_allowed"] == "true"
         assert flow.verify_trail()["ok"] is True
 
+    def test_crew_that_fails_halfway_leaves_the_audit_marked(
+        self, env, local_models, aws_reads
+    ):
+        env.setenv(SETTING, "1")
+        env.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:1")  # refuses connections
+        env.setattr("swarm.llm_gateway.time.sleep", lambda s: None)
+        flow = make_flow(2)
+        with mock_aws():
+            flow.generate_fieldwork()
+        assert flow.state.status == "ERROR_PHASE_2"
+        assert "iam" in aws_reads
+        assert flow.state.evidence_source == "client"
+
+    def test_error_while_finding_the_source_ends_the_phase(self, env):
+        env.setattr(
+            "swarm.audit_flow.collected_evidence_source",
+            MagicMock(side_effect=OSError("boom")),
+        )
+        flow = make_flow(2)
+        flow.generate_fieldwork()
+        assert flow.state.status == "ERROR_PHASE_2"
+        assert flow.state.generation_runs[-1].outcome == "error"
+
+    @pytest.mark.parametrize("setting", ["", "1"])
+    def test_source_that_changes_before_the_second_attempt_is_refused(
+        self, env, setting
+    ):
+        env.setenv(SETTING, setting)
+        env.setattr(
+            "swarm.audit_flow.collected_evidence_source",
+            MagicMock(side_effect=["simulated", "client"]),
+        )
+        flow = make_flow(2)
+        rejected = QA_PushbackSchema(approved=False, rejection_reason="Fix.")
+        crew, _ = run_phase(
+            flow, 2, [crew_result(2, rejected, make_verified_papers())] * 2
+        )
+        assert crew.kickoff.call_count == 1
+        assert flow.state.status == "ERROR_PHASE_2"
+        assert "changed" in flow.state.current_human_dossier
+
     def test_planning_needs_no_setting(self, local_models):
         flow = make_flow(1)
         flow.generate_planning()
@@ -436,9 +539,11 @@ class TestLaterPhases:
     def _after_fieldwork(self, env, source: str) -> AuditFlow:
         """An audit whose fieldwork ran on ``source``, at Reporting, setting off."""
         env.setattr("swarm.audit_flow.collected_evidence_source", lambda: source)
+        env.setenv(SETTING, "1")
         flow = make_flow(2)
         approve_earlier_gates(flow, 2)
         run_phase(flow, 2, [crew_result(2, APPROVED, make_verified_papers())])
+        env.delenv(SETTING)
         flow.begin_phase_3("Ivan In-Charge")
         env.setattr("swarm.audit_flow.collected_evidence_source", lambda: "simulated")
         return flow
@@ -482,6 +587,77 @@ class TestLaterPhases:
         assert flow.state.status == "ERROR_PHASE_2"
         assert local_models.seen == []
 
+    @pytest.mark.parametrize("stored", ["client", "unknown", "CLIENT", "prowler"])
+    @pytest.mark.parametrize("demo", [False, True])
+    def test_stored_source_is_not_replaced_by_a_lower_one(
+        self, env, local_models, stored, demo
+    ):
+        env.setattr("swarm.audit_flow.collected_evidence_source", lambda: "simulated")
+        flow = make_flow(2)
+        flow.state.evidence_source = stored
+        if demo:
+            env.setenv("DEMO_MODE", "1")
+            env.setenv("DEMO_STEP_DELAY", "0")
+            flow.generate_fieldwork()
+            assert flow.state.status == "WAITING_HUMAN_GATE_2"
+            env.delenv("DEMO_MODE")
+            flow.return_for_rework(2, "Rita Reviewer", "alice-admin has no MFA")
+        flow.generate_fieldwork()
+        assert flow.state.status == "ERROR_PHASE_2"
+        assert flow.state.evidence_source == stored
+        assert local_models.seen == []
+
+
+class TestAuditsFromAnOlderVersion:
+    """Saved without an evidence source, with Fieldwork rejected or stopped."""
+
+    def _retried(self, env, status: str, **state) -> AuditFlow:
+        env.setattr("swarm.audit_flow.collected_evidence_source", lambda: "simulated")
+        flow = AuditFlow(initial_status=status)
+        flow.state.racm_plan = make_racm()
+        flow.state.qa_rejection_reason = "alice-admin has no MFA"
+        for name, value in state.items():
+            setattr(flow.state, name, value)
+        flow.retry_phase(2, "Ivan In-Charge")
+        flow.generate_fieldwork()
+        return flow
+
+    def _old_run(self, demo: bool):
+        run = start_generation_run(2, [])
+        run.client_evidence_allowed = None
+        run.demo_mode = demo
+        return run
+
+    @pytest.mark.parametrize("status", ["QA_REJECTED_PHASE_2", "ERROR_PHASE_2"])
+    @pytest.mark.parametrize("recorded", [False, True])
+    def test_retry_is_refused(self, env, local_models, status, recorded):
+        runs = [self._old_run(demo=False)] if recorded else []
+        flow = self._retried(env, status, generation_runs=runs)
+        assert flow.state.status == "ERROR_PHASE_2"
+        assert "older version" in flow.state.current_human_dossier
+        assert local_models.seen == []
+
+    def test_one_real_run_among_demo_runs_is_refused(self, env, local_models):
+        runs = [self._old_run(demo=True), self._old_run(demo=False)]
+        flow = self._retried(env, "QA_REJECTED_PHASE_2", generation_runs=runs)
+        assert flow.state.status == "ERROR_PHASE_2"
+        assert local_models.seen == []
+
+    def test_recorded_demo_audit_keeps_working(self, env, local_models):
+        runs = [self._old_run(demo=True)]
+        flow = self._retried(env, "QA_REJECTED_PHASE_2", generation_runs=runs)
+        assert flow.state.status == "WAITING_HUMAN_GATE_2"
+        assert flow.state.evidence_source == "simulated"
+
+    def test_audit_waiting_at_gate_1_holds_no_evidence_yet(self, env, local_models):
+        env.setattr("swarm.audit_flow.collected_evidence_source", lambda: "simulated")
+        flow = AuditFlow(initial_status="WAITING_HUMAN_GATE_1")
+        flow.state.racm_plan = make_racm()
+        flow.begin_phase_2("Ivan In-Charge")
+        assert flow.state.evidence_source == "none"
+        flow.generate_fieldwork()
+        assert flow.state.status == "WAITING_HUMAN_GATE_2"
+
 
 # ── Setups that must keep working without the setting ────────────────────────
 
@@ -498,7 +674,7 @@ def test_demo_audit_needs_no_setting(env):
 
 
 def test_evaluation_runs_on_models_behind_a_localhost_server(
-    env, model_server, tmp_path, capsys
+    clean_env, model_server, tmp_path, capsys
 ):
     """No API key: drafter and reviewer are a local server that may pass calls on."""
     env_file = tmp_path / "eval.env"
@@ -510,8 +686,8 @@ def test_evaluation_runs_on_models_behind_a_localhost_server(
     )
     for line in env_file.read_text().splitlines():
         name = line.partition("=")[0]
-        env.setenv(name, "")  # registered for restore at teardown
-        env.delenv(name)
+        clean_env.setenv(name, "")  # registered for restore at teardown
+        clean_env.delenv(name)
     out = tmp_path / "out"
 
     code = eval_run.main(
@@ -529,3 +705,46 @@ def test_evaluation_runs_on_models_behind_a_localhost_server(
     qa_seeding = json.loads(next(out.glob("*/qa_seeding.json")).read_text())
     assert qa_seeding["decisions"]
     assert not any(d.get("error") for d in qa_seeding["decisions"])
+
+
+@pytest.mark.parametrize("configured", ["global", "service", "config file"])
+def test_harness_never_contacts_a_configured_aws_endpoint(
+    clean_env, sts_server, tmp_path, configured
+):
+    """moto does not intercept such an endpoint: it could be a signing proxy."""
+    proxy = sts_server(REAL_LOOKING_ACCOUNT)
+    url = f"http://127.0.0.1:{proxy.port}"
+    if configured == "global":
+        clean_env.setenv("AWS_ENDPOINT_URL", url)
+    elif configured == "service":
+        clean_env.setenv("AWS_ENDPOINT_URL_IAM", url)
+    else:
+        config = tmp_path / "aws-config"
+        config.write_text(f"[default]\nendpoint_url = {url}\n")
+        clean_env.setenv("AWS_CONFIG_FILE", str(config))
+
+    replay = json.loads(
+        (
+            Path(eval_run.__file__).parent
+            / "fixtures/replay/s01-sox-access-no-password-policy.json"
+        ).read_text()
+    )
+    scenario = select_scenarios(load_answer_key(), "s01")[0]
+    record = {}
+    with suppress(Exception):  # without the fix the stub's replies are errors
+        record = run_scenario(
+            scenario, 1, ReplayCrews(replay["runs"][0]), tmp_path / "run"
+        )
+    evidence = []
+
+    def reviewer(seed_id, test_plan, collected, papers):
+        evidence.append(collected)
+        return {"approved": True, "rejection_reason": None}
+
+    with suppress(Exception):
+        run_qa_seeding(reviewer, 1, tmp_path)
+
+    assert proxy.calls == []
+    assert record["pipeline"]["completed"] is True
+    assert '"without_mfa": 20' in evidence[0]
+    assert "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS" not in os.environ

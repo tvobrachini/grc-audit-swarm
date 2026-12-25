@@ -11,7 +11,9 @@ call path cannot skip the check by leaving it out.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
+import socket
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -20,7 +22,8 @@ from urllib.parse import urlsplit
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
+
+logger = logging.getLogger(__name__)
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
@@ -63,6 +66,15 @@ def client_evidence_allowed() -> bool:
     return value.strip().lower() in _TRUTHY
 
 
+def is_free_of_client_data(source: str) -> bool:
+    """True only for a source known to hold no client data."""
+    return source in _NOT_CLIENT_DATA
+
+
+def may_go_to_a_model(source: str) -> bool:
+    return is_free_of_client_data(source) or client_evidence_allowed()
+
+
 def refuse_client_evidence() -> None:
     """Raise unless the prompts of this block may go to a model.
 
@@ -71,12 +83,14 @@ def refuse_client_evidence() -> None:
             that they do not, and the setting is off.
     """
     source = _prompt_source.get()
-    if source in _NOT_CLIENT_DATA or client_evidence_allowed():
+    if may_go_to_a_model(source):
         return
     reason = (
         "The evidence comes from a real AWS account or a scanner file"
         if source == EvidenceSource.CLIENT
-        else "The evidence could not be confirmed to come from the AWS emulator"
+        else "The evidence could not be confirmed to come from the AWS emulator, or an "
+        "older version of the app started this audit's fieldwork without recording the "
+        "source"
     )
     raise ClientEvidenceRefusedError(
         f"{reason}, so it was not sent to a language model. "
@@ -112,6 +126,13 @@ _STS_CONFIG = Config(
 
 def _is_emulator_host(host: str) -> bool:
     """A loopback address, or a name without a dot such as a Compose service."""
+    if not host.isascii():  # the resolver turns some other digits into ASCII ones
+        return False
+    try:
+        # The resolver reads 167772165 and 0x0a000005 as 10.0.0.5, not as names.
+        host = socket.inet_ntoa(socket.inet_aton(host))
+    except OSError:
+        pass
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
@@ -124,7 +145,7 @@ def collected_evidence_source() -> EvidenceSource:
     ``SIMULATED`` only if no scanner file is set and either the evaluation harness
     has declared its in-process account, or every AWS service uses one local
     endpoint that names an emulator's account. Real AWS is not called: an endpoint
-    that is not local is ``CLIENT`` without a request.
+    that is not local is ``CLIENT`` without a request. Any error is ``UNKNOWN``.
     """
     if os.environ.get("PROWLER_FINDINGS_PATH"):
         return EvidenceSource.CLIENT
@@ -138,9 +159,11 @@ def collected_evidence_source() -> EvidenceSource:
             for service in AWS_SERVICES[1:]
         ):
             return EvidenceSource.CLIENT
-        identity = boto3.client("sts", config=_STS_CONFIG).get_caller_identity()
-    except (BotoCoreError, ClientError, ValueError):
+        sts = boto3.client("sts", config=_STS_CONFIG)
+        account = sts.get_caller_identity()["Account"]
+    except Exception as exc:
+        logger.warning("Cannot tell the AWS emulator: %s", type(exc).__name__)
         return EvidenceSource.UNKNOWN
-    if identity.get("Account") in _EMULATOR_ACCOUNTS:
+    if account in _EMULATOR_ACCOUNTS:
         return EvidenceSource.SIMULATED
     return EvidenceSource.CLIENT

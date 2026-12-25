@@ -62,13 +62,13 @@ The Fieldwork prompts hold what the tools read: user names, bucket names, access
 | None yet (Planning) | no |
 | Demo mode, the AWS emulator, the evaluation harness | no |
 | A real AWS account, Security Hub in it, or a file in `PROWLER_FINDINGS_PATH` | yes |
-| Source not certain, or not recorded because fieldwork ran on an older version | yes |
+| Source not certain, or not recorded because an older version started the fieldwork (a rerun of Fieldwork, and Reporting) | yes |
 
-Without the setting, Fieldwork ends in `ERROR_PHASE_2` before AWS or the file is read, and can be retried after the setting or the AWS endpoint has changed. Once client evidence was collected in an audit, all its later runs need the setting. The gateway (`src/swarm/llm_gateway.py`) checks again before each request and refuses a prompt whose evidence source the calling code has not declared. Each generation record and the trail entry of each review action hold the evidence source and whether the setting was on.
+Without the setting, Fieldwork ends in `ERROR_PHASE_2` before AWS or the file is read, and can be retried after the setting or the AWS endpoint has changed. Once an audit may have collected client evidence, also in a run that failed halfway, all its later runs need the setting. The source is checked again before the second attempt of a phase, which stops if it changed. The gateway (`src/swarm/llm_gateway.py`) checks again before each request and refuses a prompt whose evidence source the calling code has not declared. Each generation record and the trail entry of each review action hold the evidence source and whether the setting was on.
 
 **Local models are not exempt.** A model on `localhost` can be a server that forwards to an outside provider, and the app cannot see that.
 
-**How the emulator is recognised.** boto3 must resolve one endpoint for every service the tools read, on a loopback address or a host name without a dot, and that endpoint must report the fixed account ID of moto (`123456789012`) or LocalStack (`000000000000`). A real account behind a local proxy reports its own ID. What this does not catch: a local endpoint built to report the emulator's ID while it passes other calls to AWS, as an emulator with a proxy feature may do, and an emulator into which someone copied client data.
+**How the emulator is recognised.** boto3 must resolve one endpoint for every service the tools read, on a loopback address or a host name without a dot, and that endpoint must report the fixed account ID of moto (`123456789012`) or LocalStack (`000000000000`). A real account behind a local proxy reports its own ID. A number is read as the address it stands for (`167772165` is `10.0.0.5`). A name without a dot, such as the Compose service `moto`, is accepted without looking up its address, so it must be the name of your own emulator. What this does not catch: an endpoint that changes after the check at the start of an attempt, while that attempt reads; a local endpoint built to report the emulator's ID while it passes other calls to AWS, as an emulator with a proxy feature may do, and an emulator into which someone copied client data.
 
 **Not covered:**
 

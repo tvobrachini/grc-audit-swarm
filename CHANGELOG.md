@@ -7,7 +7,8 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Client evidence and models**
 - Evidence from a real AWS account or a scanner file goes to a model only with `ALLOW_CLIENT_EVIDENCE_TO_LLM=1`. Without it, Fieldwork stops in `ERROR_PHASE_2` before AWS or the file is read, and Reporting on such evidence stops too. The gateway checks again before every request. This applies to local models as well.
 - Demo mode, the AWS emulator and the evaluation harness need no setting. AWS counts as simulated only if every service uses one local endpoint that reports the account ID of moto or LocalStack.
-- An audit whose fieldwork was done before this version has no recorded evidence source, so its Reporting phase needs the setting, also when the emulator was used.
+- An audit whose fieldwork started before this version has no recorded evidence source, so Reporting and a rerun of Fieldwork need the setting, also when the emulator was used. Audits recorded as demo runs do not.
+- The evaluation harness ignores configured AWS endpoints (`AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in a config file). Before, its calls went to such an endpoint instead of the simulated account.
 - The generation record and the approval trail hold the evidence source and whether the setting was on, and the trail also names the QA model.
 
 **Choice of the drafting provider**

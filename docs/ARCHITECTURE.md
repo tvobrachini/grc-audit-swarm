@@ -181,6 +181,8 @@ uv run python run_monitor.py --phase1-only   # Planning only
 uv run python run_monitor.py --skip-aws      # mock working papers instead of the Fieldwork crew
 ```
 
+On a real AWS account, `run_monitor.py` stops at Fieldwork unless `ALLOW_CLIENT_EVIDENCE_TO_LLM=1` is set (see [Client evidence and models](SECURITY-AND-DATA.md#client-evidence-and-models)). The AWS emulator and `--skip-aws` do not need it.
+
 The tests use mocked crews, LLMs and AWS clients (MagicMock, botocore Stubber, and moto for the evidence-layer evaluation in `tests/eval/`). They cover the state machine and gates, QA fail-closed behavior and retries, prompt wiring, the evidence vault and redaction, the AWS tools, the LLM factory, session persistence, the OSCAL export against the vendored NIST schema, generation provenance, and the API (gates, retry and override, exports, scope upload, DEMO_MODE, and a 404 for streaming an unknown session's event stream, which also fixes unbounded queue growth for ids nobody created). The offline tests of the LLM-evaluation harness are part of the same suite. The frontend has its own tests (Vitest and React Testing Library; `npm test` in `frontend/`).
 
 ### Evidence-layer evaluation

@@ -10,6 +10,8 @@ from swarm import trail as audit_trail
 from swarm.client_evidence import (
     EvidenceSource,
     collected_evidence_source,
+    is_free_of_client_data,
+    may_go_to_a_model,
     prompts_hold,
 )
 from swarm.crews.fieldwork_crew import FieldworkCrew
@@ -84,9 +86,6 @@ from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat
 )
 
 logger = logging.getLogger(__name__)
-
-# Once in an audit, evidence from these sources counts for the rest of it.
-_STICKY_SOURCES = (EvidenceSource.CLIENT, EvidenceSource.UNKNOWN)
 
 __all__ = [
     "AuditFlow",
@@ -335,28 +334,50 @@ class AuditFlow:
     def _start_generation_run(self, phase: int) -> GenerationRun:
         """Begin recording generation provenance for one phase run."""
         run = start_generation_run(phase, self._skill_context)
-        run.evidence_source = self._evidence_source(phase)
         self.state.generation_runs.append(run)
         return run
 
-    def _evidence_source(self, phase: int) -> EvidenceSource | str:
+    def _held_evidence_source(self) -> str:
+        """Source of the evidence this audit already holds (ADR-014).
+
+        Gate 1 sets "none", so an empty value means that an older version
+        started Fieldwork: demo if it recorded only demo runs, else unknown.
+        """
+        if self.state.evidence_source:
+            return self.state.evidence_source
+        demo_runs = [
+            r.demo_mode
+            for r in self.state.generation_runs
+            if r.phase == 2 and r.client_evidence_allowed is None
+        ]
+        if demo_runs and all(demo_runs):
+            return EvidenceSource.DEMO
+        return EvidenceSource.UNKNOWN
+
+    def _evidence_source(self, phase: int) -> str:
         """Where the evidence in this phase's prompts comes from (ADR-014).
 
         Reporting works on the papers in state, so what the environment points
-        to now says nothing about them. Client evidence stays client evidence
-        for the rest of the audit: review feedback can quote it in a re-run
-        against the emulator.
+        to now says nothing about them. A source that is not known to be free
+        of client data stays for the rest of the audit: review feedback can
+        quote that evidence in a re-run against the emulator.
         """
         if demo_mode_requested():
             return EvidenceSource.DEMO
         if phase == 1:
             return EvidenceSource.NONE
-        held = self.state.evidence_source
-        if not held and self.state.working_papers is not None:
-            held = EvidenceSource.UNKNOWN
-        if phase == 3 or held in _STICKY_SOURCES:
+        held = self._held_evidence_source()
+        if phase == 3 or not is_free_of_client_data(held):
             return held
         return collected_evidence_source()
+
+    def _keep_evidence_source(self, source: str) -> None:
+        """Record what a Fieldwork crew is about to collect, if it may run."""
+        if may_go_to_a_model(source):
+            held = self._held_evidence_source()
+            self.state.evidence_source = (
+                source if is_free_of_client_data(held) else held
+            )
 
     def _latest_run_for_phase(self, phase: int) -> GenerationRun | None:
         return latest_run_for_phase(self.state.generation_runs, phase)
@@ -738,6 +759,8 @@ class AuditFlow:
             3: self.machine.approve_gate_3,
         }[gate]
         transition()
+        if gate == 1 and not self.state.evidence_source:
+            self.state.evidence_source = EvidenceSource.NONE
         self._commit_status()
         self._stamp_trail(
             _GATE_LABELS[gate],
@@ -1182,11 +1205,20 @@ class AuditFlow:
             gen_run.attempts = attempt
             run = "crew" if attempt == 1 else "crew retry"
             try:
+                source = self._evidence_source(phase)
+                if attempt > 1 and source != gen_run.evidence_source:
+                    raise RuntimeError(
+                        "the evidence source changed from "
+                        f"{gen_run.evidence_source!s} to {source!s} since the first "
+                        "attempt"
+                    )
+                gen_run.evidence_source = source
                 enforce_cross_family()
-                with prompts_hold(gen_run.evidence_source):
+                if phase == 2:
+                    # Before the crew runs: it can fail after it has read AWS.
+                    self._keep_evidence_source(source)
+                with prompts_hold(source):
                     result = build_crew().kickoff(inputs=inputs)
-                if phase == 2 and self.state.evidence_source not in _STICKY_SOURCES:
-                    self.state.evidence_source = gen_run.evidence_source
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic
                 artifact = artifact_from(adapter)
