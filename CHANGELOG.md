@@ -68,9 +68,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - A `QA_LLM_MODEL` without a known provider prefix is refused. `claude-...` without `anthropic/` was taken for an OpenAI model, so its API key was sent to api.openai.com.
 
 **Gate completeness**
-- A gate is refused (409), with or without `AUDIT_STRICT_LINTER`, for a RACM without controls, a control without a finding or a finding outside the RACM, a duplicate control or deficiency ID, a deficiency that names an unknown finding, and an Exception that no deficiency covers. A crew's output that fails the check is retried once, then moves to `QA_REJECTED_PHASE_n`. A failure in an artifact approved at an earlier gate needs a new audit.
+- A gate is refused (409), with or without `AUDIT_STRICT_LINTER`, for a RACM without controls, a control without a finding or a finding outside the RACM, a duplicate control ID, a blank, padded or duplicate deficiency ID, a deficiency that names an unknown finding, and an Exception or preliminary deficiency that no deficiency covers. A crew's output that fails the check is retried once, then moves to `QA_REJECTED_PHASE_n`. A failure in the approved plan needs a new audit; one in approved working papers needs a return to fieldwork.
 - Up to Gate 1, control IDs that are blank, padded or contain a comma are refused, and so are IDs that differ only in case or surrounding spaces.
-- A QA override can accept only a control without a finding. It counts as "Not tested", needs a scope limitation before Gate 3 and is marked in the exports. The other completeness failures cannot be overridden.
+- Of these failures, a QA override can accept only a control without a finding. It counts as "Not tested", needs a scope limitation before Gate 3 and is marked in the exports.
 - The final report is assembled in code instead of by a model call after QA. The tone QA runs last and reviews every part, and `compliance_tone_approved` is its verdict.
 - `linter_passed` is `null`, not `true`, when the linter did not run.
 
@@ -90,7 +90,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **LLM calls**
 - A call is tried up to three times when the connection fails or the provider answers HTTP 408, 429, 500, 502, 503, 504 or 529. Read timeouts are not retried.
 - A reply cut off at a token limit, or an error inside an HTTP 200 reply, stops the phase with an error that says so.
-- OpenRouter requests are sent with `max_tokens` 8192, so a low balance does not refuse them with HTTP 402.
+- OpenRouter requests are sent with `max_tokens` 8192, because it otherwise reserves the full context window and can refuse a low balance with HTTP 402.
 
 ## v0.2.0 — 2026-11-21
 
