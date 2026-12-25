@@ -38,8 +38,15 @@ Approvals a report rests on
     a report needs an approval of Gates 1 and 2 that is not cancelled and
     matches the current artifact (:func:`missing_approvals`); without them
     the status is ``approval_missing``, also for an unchained trail.
+    The same holds for an audit whose stored status is COMPLETED, which also
+    needs the approval of Gate 3. Versions before 2026-09-17 completed an
+    audit without recording one, and so did a QA override in the Streamlit UI
+    until 2026-09-25. Such a trail stays ``legacy_unchained``, and the detail
+    says that no Gate 3 approval is recorded (:func:`_predates_gate_3`).
 
 What it does not detect on its own
+    * a missing Gate 3 approval in a trail stripped to the fields of those old
+      audits and without an anchor: it looks like one of them;
     * removal of entries from the *end* of the trail, or of the whole trail
       (the remaining chain is still valid) — unless the head is anchored
       elsewhere: :func:`verify_trail` accepts an ``anchor`` (entry count and
@@ -50,6 +57,7 @@ What it does not detect on its own
       anchor. The anchor only helps if an editor cannot also rewrite the
       anchor file (ship it to separate storage for that);
     * with the unkeyed variant, an editor who recomputes the whole chain;
+    * an edited keyed entry when the key is not set (``key_unavailable``);
     * anything about *who* acted. Each entry written since ADR-012 carries
       ``identity_source``: ``declared`` (the name was typed by the caller)
       or ``authenticated`` (the name a reviewer token belongs to). The hash
@@ -68,7 +76,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from swarm.evidence import derive_labelled_key
-from swarm.review_policy import GATE_LABELS, approved_gate
+from swarm.review_policy import (
+    DECISION_RECORDABLE_STATUSES,
+    GATE_LABELS,
+    approved_gate,
+)
 
 TRAIL_KEY_LABEL = b"grc-audit-swarm/approval-trail/hmac-sha256/v1"
 GENESIS_HASH = "0" * 64
@@ -255,8 +267,12 @@ def verify_trail(
     anchor: Mapping[str, Any] | None = None,
     artifacts: Mapping[str, Any] | None = None,
     decisions: Iterable[Any] | None = None,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Recompute the chain and report the first problem found.
+
+    ``unkeyed`` and ``key_unavailable`` come last, after every check that needs
+    no key.
 
     Args:
         trail: the approval trail entries, oldest first.
@@ -272,6 +288,10 @@ def verify_trail(
             entry (else ``decision_changed``), and each gate approval's
             ``decisions_digest`` must still match the decisions it sealed
             (else ``artifact_changed`` for that gate).
+        status: optional stored status of the audit. With ``artifacts``,
+            COMPLETED without the approval of all three gates is reported as
+            ``approval_missing``, except in a trail from before Gate 3 was
+            recorded.
 
     Returns a dict with ``ok``, ``status`` (see the ``STATUS_*`` constants),
     ``first_broken_index`` and diagnostic fields.
@@ -283,16 +303,38 @@ def verify_trail(
     anchor_head = str((anchor or {}).get("head_hash", "") or "")
     anchored = anchor_count > 0
     first = next((i for i, e in enumerate(trail) if _is_chained(e)), None)
+    completed = status == "COMPLETED"
     missing: list[str] = []
+    gate_3_note = ""
     if artifacts is not None and (
-        artifacts.get("final_report") is not None
+        completed
+        or artifacts.get("final_report") is not None
         or any(approved_gate(e) == 3 for e in trail)
     ):
-        missing = missing_approvals(trail, artifacts, 3)
+        missing = missing_approvals(trail, artifacts, 4 if completed else 3)
+        if missing == [GATE_LABELS[3]] and _predates_gate_3(trail, artifacts):
+            missing = []
+            gate_3_note = (
+                f" No approval of {GATE_LABELS[3]} is recorded: early versions "
+                "could complete an audit without one, so this cannot be told "
+                "from an approval that was removed."
+            )
     missing_detail = (
-        "There is a report, but no approval in force for the current artifact "
-        "at " + ", ".join(missing) + "."
+        ("The audit is COMPLETED" if completed else "There is a report")
+        + ", but there is no approval in force for the current artifact at "
+        + ", ".join(missing)
+        + "."
     )
+
+    def approval_missing(prefix: str = "", **fields: Any) -> dict[str, Any]:
+        return _result(
+            STATUS_APPROVAL_MISSING,
+            trail,
+            legacy_entries=len(trail) if first is None else first,
+            anchored=anchored,
+            detail=prefix + missing_detail,
+            **fields,
+        )
 
     if first is None:
         if anchored:
@@ -308,12 +350,7 @@ def verify_trail(
                 ),
             )
         if missing:
-            return _result(
-                STATUS_APPROVAL_MISSING,
-                trail,
-                legacy_entries=len(trail),
-                detail=missing_detail,
-            )
+            return approval_missing()
         if not trail:
             return _result(STATUS_OK, trail, detail="No trail entries yet.")
         return _result(
@@ -322,12 +359,13 @@ def verify_trail(
             legacy_entries=len(trail),
             detail=(
                 "Unchained (legacy): these entries were written before the trail "
-                "was hash-chained and cannot be verified."
+                "was hash-chained and cannot be verified." + gate_3_note
             ),
         )
 
     key = _trail_key()
     keyed_entries = 0
+    first_unverifiable: int | None = None  # keyed, but there is no key
     last_plain: int | None = None
     expected_prev: str | None = None
     for i in range(first, len(trail)):
@@ -347,26 +385,23 @@ def verify_trail(
 
         if not stored_hash or alg not in (ALG_KEYED, ALG_PLAIN):
             return broken("missing or unknown hash fields.")
-        if alg == ALG_KEYED and key is None:
-            return _result(
-                STATUS_KEY_UNAVAILABLE,
-                trail,
-                first_broken_index=None,
-                legacy_entries=first,
-                anchored=anchored,
-                detail=(
-                    f"Entry {i} is keyed (hmac-sha256) but VAULT_ENCRYPTION_KEY is "
-                    "not set, so the trail cannot be verified."
-                ),
-            )
+        unverifiable = alg == ALG_KEYED and key is None
+        if unverifiable and first_unverifiable is None:
+            if missing:
+                return approval_missing()
+            first_unverifiable = i
         if expected_prev is None:
-            expected_prev = _legacy_seal(list(trail[:first]), alg, key)
+            expected_prev = (
+                str(entry.get("prev_hash", ""))
+                if unverifiable and first
+                else _legacy_seal(list(trail[:first]), alg, key)
+            )
         if not hmac.compare_digest(str(entry.get("prev_hash", "")), expected_prev):
             return broken(
                 "prev_hash does not match the previous entry "
                 "(an entry was removed, inserted or reordered before this one)."
             )
-        if not hmac.compare_digest(
+        if not unverifiable and not hmac.compare_digest(
             _digest(canonical_entry(entry), alg, key), str(stored_hash)
         ):
             return broken("content does not match its entry_hash (edited).")
@@ -405,11 +440,24 @@ def verify_trail(
                 ),
             )
 
-    all_keyed = keyed_entries == len(trail) - first
-    if key is not None and last_plain is not None:
+    # What the key cannot confirm is reported last: one such entry, which anyone
+    # can append, must not hide a change that is found without the key.
+    unconfirmed: dict[str, Any] | None = None
+    if first_unverifiable is not None:
+        unconfirmed = _result(
+            STATUS_KEY_UNAVAILABLE,
+            trail,
+            legacy_entries=first,
+            anchored=anchored,
+            detail=(
+                f"Entry {first_unverifiable} is keyed (hmac-sha256) but "
+                "VAULT_ENCRYPTION_KEY is not set, so the trail cannot be verified."
+            ),
+        )
+    elif key is not None and last_plain is not None:
         # Unkeyed entries not sealed by a later keyed entry: indistinguishable
         # from entries recomputed by someone without the key.
-        return _result(
+        unconfirmed = _result(
             STATUS_UNKEYED,
             trail,
             legacy_entries=first,
@@ -420,7 +468,15 @@ def verify_trail(
                 "recomputed without it — they cannot be verified as untampered."
             ),
         )
+    if unconfirmed and missing:
+        return approval_missing()
 
+    all_keyed = not unconfirmed and keyed_entries == len(trail) - first
+    chain = (
+        "The key does not confirm the whole chain, and "
+        if unconfirmed
+        else "The chain is intact, but "
+    )
     decision_list = list(decisions) if decisions is not None else None
     changed = (
         changed_since_approval(trail, artifacts, decision_list)
@@ -440,20 +496,16 @@ def verify_trail(
             changed=changed,
             decisions_changed=decision_problems,
             detail=(
-                "The chain is intact, but these approved artifacts (or the "
-                "reviewer decisions sealed with them) no longer match the digest "
-                "recorded at approval: " + ", ".join(changed) + "."
+                chain + "these approved artifacts (or the reviewer decisions "
+                "sealed with them) no longer match the digest recorded at "
+                "approval: " + ", ".join(changed) + "."
             ),
         )
     if missing:
-        return _result(
-            STATUS_APPROVAL_MISSING,
-            trail,
-            legacy_entries=first,
+        return approval_missing(
+            "The chain is intact. ",
             keyed=all_keyed,
-            anchored=anchored,
             decisions_changed=decision_problems,
-            detail="The chain is intact. " + missing_detail,
         )
     if decision_problems:
         return _result(
@@ -464,10 +516,14 @@ def verify_trail(
             anchored=anchored,
             decisions_changed=decision_problems,
             detail=(
-                "The chain is intact, but reviewer decisions do not match their "
-                "trail entries: " + "; ".join(decision_problems) + "."
+                chain
+                + "reviewer decisions do not match their trail entries: "
+                + "; ".join(decision_problems)
+                + "."
             ),
         )
+    if unconfirmed:
+        return unconfirmed
 
     note = (
         f" Entries 0-{first - 1} predate chaining; they are sealed from entry "
@@ -517,26 +573,64 @@ def cancelled_approvals(trail: Sequence[Mapping[str, Any]]) -> set[int]:
     return cancelled
 
 
-def missing_approvals(
-    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any], gate: int
-) -> list[str]:
-    """Labels of the gates before ``gate`` without an approval in force.
+# Every field that the versions which completed audits without recording Gate 3
+# wrote into an entry (``justification``: a Streamlit QA override).
+_FIELDS_BEFORE_GATE_3 = frozenset({"gate", "human", "timestamp", "justification"})
+
+
+def _predates_gate_3(
+    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any]
+) -> bool:
+    """Whether a version that completed audits without recording Gate 3 can have
+    written the trail. Nothing can follow its entries: a completed audit only
+    takes decisions on deficiencies, which its report does not have."""
+    return artifacts.get("final_report") is not None and all(
+        e.keys() <= _FIELDS_BEFORE_GATE_3 and approved_gate(e) != 3 for e in trail
+    )
+
+
+def _after_completion(decision: Mapping[str, Any]) -> bool:
+    """Whether a decision entry is of a type a COMPLETED audit still takes."""
+    decision_type = str(decision.get("decision_type", ""))
+    return "COMPLETED" in DECISION_RECORDABLE_STATUSES.get(decision_type, ())
+
+
+def approvals_in_force(
+    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any]
+) -> frozenset[int]:
+    """Numbers of the gates with an approval in force.
 
     An approval is in force if it is not cancelled and its digest matches the
-    current artifact; an old approval has no digest and counts by its label.
-    One recorded after the report was approved does not count.
+    current artifact; an old approval has no digest and counts by its label if
+    the artifact exists. One recorded after the report was approved does not
+    count, and neither does that of the report once a decision follows that a
+    COMPLETED audit does not take.
     """
     cancelled = cancelled_approvals(trail)
     in_force: set[int] = set()
     for i, e in enumerate(trail):
         approved = approved_gate(e)
-        if approved == 3:
-            break
         if approved is None or i in cancelled:
             continue
+        artifact = artifacts.get(_FIELDS[approved])
         digest = e.get("artifact_digest")
-        if not digest or digest == artifact_digest(artifacts.get(_FIELDS[approved])):
+        if artifact is not None and (not digest or digest == artifact_digest(artifact)):
             in_force.add(approved)
+        if approved == 3:
+            if any(
+                x.get("action") == "review_decision" and not _after_completion(x)
+                for x in trail[i + 1 :]
+            ):
+                in_force.discard(3)
+            break
+    return frozenset(in_force)
+
+
+def missing_approvals(
+    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any], gate: int
+) -> list[str]:
+    """Labels of the gates before ``gate`` without an approval in force."""
+    in_force = approvals_in_force(trail, artifacts)
     return [GATE_LABELS[n] for n in range(1, gate) if n not in in_force]
 
 

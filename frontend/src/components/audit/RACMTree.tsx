@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ChevronDown, ChevronRight, ShieldAlert, FlaskConical, ClipboardList } from "lucide-react";
 import { clsx } from "clsx";
 import type { SessionDetail } from "@/api/client";
+import { approvalNote } from "@/api/status";
 import { ApprovalGate } from "./ApprovalGate";
 
 interface ControlTestStep {
@@ -340,7 +341,7 @@ export function RACMTree({ session }: Props) {
             )}
           </h3>
           <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
-            {session.phase === 3 ? "Approved at Gate 1." : session.current_human_dossier}
+            {session.phase === 3 ? approvalNote(session, 1) : session.current_human_dossier}
           </p>
         </div>
         {risks.length > 0 && (

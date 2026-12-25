@@ -112,6 +112,7 @@ class FlowRepository:
                         exc,
                     )
                     skipped.append(field_name)
+                    flow.unreadable_artifacts[field_name] = raw
 
         known = type(flow.state).model_fields
         if unknown := [k for k in snapshot if k not in known]:
