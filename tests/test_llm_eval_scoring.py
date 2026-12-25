@@ -71,7 +71,7 @@ def _finding(control_id: str, result: str = "Not tested", **kw) -> dict:
         ("No S3 bucket is publicly accessible.", "s3_public_access"),
         ("Quarterly user access review signed off.", "access_review"),
         ("Program changes are approved by the CAB.", "change_management"),
-        ("CloudTrail is enabled in all regions.", "logging_monitoring"),
+        ("CloudTrail is enabled in all regions.", "cloudtrail_logging"),
     ],
 )
 def test_mapping_by_control_text(description, area):
@@ -85,7 +85,7 @@ def test_root_mfa_is_not_scored_as_iam_mfa_even_citing_the_mfa_tool():
     controls = _controls(("R-1", "MFA is enabled on the AWS root account."))
     f = _finding("R-1", "No exception", vault_id_reference="v-mfa")
     m = map_finding(f, controls, VAULT, KEY, S10)
-    assert (m["area"], m["other_areas"]) == (None, ["iam_mfa", "root_account"])
+    assert (m["area"], m["other_areas"]) == ("root_mfa", [])
     assert m["scores"]["iam_mfa"]["evidence_match"] is True
 
 
@@ -133,9 +133,9 @@ def test_tie_is_flagged_ambiguous_and_left_to_a_check_by_hand():
     controls = _controls(("T-3", "Monitor deployments"))  # 2 vs 2
     m = map_finding(_finding("T-3"), controls, {}, KEY, S01)
     assert m["area"] is None
-    assert m["other_areas"] == ["change_management", "logging_monitoring"]
+    assert m["other_areas"] == ["change_management", "log_review"]
     assert m["ambiguous"] is True
-    assert m["tied_areas"] == ["change_management", "logging_monitoring"]
+    assert m["tied_areas"] == ["change_management", "log_review"]
 
 
 # ── Finding scores ──────────────────────────────────────────────────────────

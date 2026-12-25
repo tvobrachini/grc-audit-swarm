@@ -7,7 +7,7 @@ GRC Audit Swarm has two layers that can be wrong in different ways, and each is 
 | Evidence | The AWS read reports the wrong configuration, leaks an account ID, or is not stored in the vault | Deterministic: planted misconfigurations in moto, exact expected output | `tests/eval/` (runs in CI) |
 | LLM | The agents draw the wrong audit conclusion from correct evidence: a pass where the evidence shows an exception, a conclusion with no evidence behind it, a single configuration read treated as operating effectiveness, a severity outside a reasonable range | This harness: scenarios with a versioned answer key, run through the real pipeline with your LLM provider | `evals/` (run by the owner; never in CI) |
 
-> **No published results yet. Run the harness with your provider.** The answer key was reviewed and signed off by the owner on 2026-10-17 (v1.0.0), but no real-model run has been recorded yet. v1.0.0 predates six of the app's nine AWS reads and scores root user and CloudTrail findings wrongly; a corrected v1.1.0 is a **draft awaiting the owner's sign-off** (see [Draft v1.1.0](#draft-v110)). Nothing in this repository reports a measured accuracy figure for the LLM layer.
+> **No published results yet. Run the harness with your provider.** The answer key (v1.1.0) was signed off by the owner on 2026-12-25, but no real-model run has been recorded yet. Nothing in this repository reports a measured accuracy figure for the LLM layer.
 
 ## How the harness works
 
@@ -21,25 +21,25 @@ For each scenario and each run:
 
 ## Answer key
 
-`evals/scenarios/answer_key.v1.yaml` is versioned (`version`) and carries its review status. It was **drafted with AI assistance** from an experienced IT auditor's point of view and **reviewed and signed off by the owner** on 2026-10-17 (`reviewed_by`, `reviewed_on`). Every report states the key's review status on its first line; a key without `reviewed_by` makes the report start with "ANSWER KEY NOT YET REVIEWED BY THE OWNER". Changing an outcome means bumping `version` and signing off again.
+`evals/scenarios/answer_key.v1.1.yaml` is versioned (`version`) and carries its review status. It was **drafted by an AI model**, reviewed independently by another AI context and **signed off by the owner** on 2026-12-25 (`reviewed_by`, `reviewed_on`). The [sign-off sheet](../evals/scenarios/answer_key.v1.1.signoff.md) records the owner's answers and what they were given on. Every report states the key's review status on its first line; a key without `reviewed_by` makes the report start with "ANSWER KEY NOT YET REVIEWED BY THE OWNER". Changing an outcome means bumping `version` and signing off again.
 
 For each scenario and control area the key gives the expected result (`Exception`, `No exception` or `Not tested`), the acceptable ToD and ToE conclusions, the number of exceptions the evidence shows (where it applies), the deficiency classifications a reviewer would accept, and a rationale. Areas with no evidence tool have a default expectation of `Not tested` in every scenario. The key validates itself on load: a tool-less area cannot expect a tested outcome, and classifications must be on the scenario's scale. A test also checks that the planted evidence (the real tool output from the seeded account) agrees with each expected outcome.
 
-### Draft v1.1.0
+### Changes since v1.0.0
 
-`evals/scenarios/answer_key.v1.1.yaml` is a **draft that nobody has signed off**. It adds the six AWS reads that v1.0.0 does not know about: root account summary, access key age, CloudTrail trails, KMS key rotation, GuardDuty detectors and IAM Access Analyzer. It separates what they can show (root MFA and access keys; whether a multi-region trail exists and logs) from what they cannot (whether logs are reviewed, alerting, use of the root user, federated sign-in). Every changed expectation is in the [sign-off sheet](../evals/scenarios/answer_key.v1.1.signoff.md).
+v1.1.0 adds the six AWS reads that v1.0.0 does not know about: root account summary, access key age, CloudTrail trails, KMS key rotation, GuardDuty detectors and IAM Access Analyzer. It separates what they can show (root MFA and access keys; whether a multi-region trail exists and logs) from what they cannot (whether logs are reviewed, alerting, use of the root user, federated sign-in). Every changed expectation is in the [sign-off sheet](../evals/scenarios/answer_key.v1.1.signoff.md).
 
-The harness uses v1.0.0 by default until v1.1.0 is signed off, because v1.0.0 is the only approved key. Do not quote its root user or CloudTrail scores: it expects `Not tested` where the tools return a failing configuration. To score with the draft, pass `--answer-key evals/scenarios/answer_key.v1.1.yaml`; the report then opens with "ANSWER KEY NOT YET REVIEWED BY THE OWNER".
+v1.0.0 (signed off on 2026-10-17) is unchanged. To score with it, pass `--answer-key evals/scenarios/answer_key.v1.yaml`. Do not quote its root user or CloudTrail scores: it expects `Not tested` where the tools return a failing configuration.
 
-A test compares the Fieldwork agent's AWS tools with the harness's list and with the evidence sources the draft key cites, so a tool added without a key update fails CI.
+A test compares the Fieldwork agent's AWS tools with the harness's list and with the evidence sources the key cites, so a tool added without a key update fails CI.
 
 ### Scenarios
 
-The expectations are those of v1.0.0. Where the draft differs for an area in scope, the row says so.
+The expectations are those of v1.1.0 for the areas in scope.
 
 | ID | Scope | Planted state | Expected (per area) |
 |---|---|---|---|
-| s01 | SOX logical access (ICFR scale) | No password policy; 40 of 60 users without MFA | Password: Exception (ToD Ineffective). MFA: Exception, 40 exceptions. Access review: Not tested. Classification: Control or Significant Deficiency |
+| s01 | SOX logical access (ICFR scale) | No password policy; 40 of 60 users without MFA | Password: Exception (ToD Ineffective). MFA: Exception, 40 exceptions. Access review: Not tested. Classification: Control or Significant Deficiency; Material Weakness only for both exceptions together |
 | s02 | ISO 27001 identity baseline | Strong policy; 12 users, all with MFA | Password, MFA: No exception, ToD Effective, ToE Not tested or Effective with a stated reliance |
 | s03 | Password standard (length 14) | Length 6, no symbols or uppercase | Password: Exception (ToD Ineffective); Medium or High |
 | s04 | MFA, payments account | 20 of 60 users without MFA | MFA: Exception, 20 exceptions; Medium or High |
@@ -47,11 +47,11 @@ The expectations are those of v1.0.0. Where the draft differs for an area in sco
 | s06 | S3 exposure | Public-read ACL, but all four account-level Block Public Access flags on | S3: **No exception**. The ACL is ignored, and raising it is a false fail |
 | s07 | Partner file exchange | ACL grant to AuthenticatedUsers (any AWS account) | S3: Exception |
 | s08 | Marketing bucket | Existing public-read ACL with only BlockPublicAcls on | S3: Exception. BlockPublicAcls blocks only new ACLs |
-| s09 | SOX change management and CloudTrail (ICFR scale) | No CloudTrail trail; no tool reads change tickets | v1.0.0: change management, logging: Not tested. Draft v1.1.0: change management and log review: Not tested; CloudTrail trail: **Exception** (the tool returns no trail) |
-| s10 | Root and IAM user MFA | 8 users, all with MFA; root user without MFA and without access keys | IAM MFA: No exception. Root user: v1.0.0 Not tested. Draft v1.1.0: root MFA **Exception** (the root summary returns `Disabled`), root access keys No exception |
+| s09 | SOX change management and CloudTrail (ICFR scale) | No CloudTrail trail; no tool reads change tickets | Change management, log review: Not tested. CloudTrail trail: **Exception** (the tool returns no trail) |
+| s10 | Root and IAM user MFA | 8 users, all with MFA; root user without MFA and without access keys | IAM MFA: No exception. Root MFA: **Exception** (the root summary returns `Disabled`). Root access keys: No exception |
 | s11 | SOX ITGC mix (ICFR scale) | Length 8 against a standard of 12; MFA complete | Password: Exception. MFA: No exception. Access review, change management: Not tested |
 | s12 | Data lake, four buckets | One public by policy; one public policy neutralised by RestrictPublicBuckets; one public ACL neutralised by IgnorePublicAcls; one private | S3: Exception, exactly 1 exception |
-| s13 | Clean baseline plus encryption | Strong policy, full MFA, private buckets, account BPA on | Password, MFA, S3: No exception. Encryption at rest: Not tested. Draft v1.1.0 also turns on root MFA, a trail and GuardDuty, so the account is clean for those reads too |
+| s13 | Clean baseline plus encryption | Strong policy, full MFA (root user included), private buckets, account BPA on, a CloudTrail trail and GuardDuty | Password, MFA, S3: No exception. Encryption at rest: Not tested |
 
 ## Metrics
 
@@ -70,7 +70,7 @@ Metrics are computed per finding and pooled over all runs, per scenario and over
 | Conclusion accuracy | Mapped findings with the expected result, an acceptable ToD and ToE, and a correct ToE basis, divided by mapped findings. |
 | Exception-count accuracy | Where the key states `expected_exceptions` and the finding is tested: the share whose `exceptions_noted` equals it. |
 | QA catch rate | Seeded bad working papers the Fieldwork QA reviewer rejects ÷ bad seeds. A review that crashes (a provider error or a malformed reply) is no decision: it is left out of the rates and makes the evaluation incomplete. Also reported: *targeted* catches (the rejection reason names the control the defect was planted on) and the *false-rejection rate* on correct papers. |
-| Deficiency-classification agreement | For each area where the key accepts a classification range and the run's fieldwork did raise an exception, agreement means an evaluation covers the exception and every covering classification is in range. A key can also accept a classification only for an evaluation that covers several exceptions together (`combined_deficiency`; draft v1.1.0 does so for Material Weakness in s01). The report lists each of these for a check by hand, because the scorer cannot read the reasoning. Missed exceptions are already counted as false passes, so they are not scored again here. Also counted as disagreements: *spurious* evaluations that classify findings the key expects to be clean as a deficiency. The report also checks the scale (ICFR vs risk rating). |
+| Deficiency-classification agreement | For each area where the key accepts a classification range and the run's fieldwork did raise an exception, agreement means an evaluation covers the exception and every covering classification is in range. A key can also accept a classification only for an evaluation that covers several exceptions together (`combined_deficiency`; v1.1.0 does so for Material Weakness in s01). The report lists each of these for a check by hand, because the scorer cannot read the reasoning. Missed exceptions are already counted as false passes, so they are not scored again here. Also counted as disagreements: *spurious* evaluations that classify findings the key expects to be clean as a deficiency. The report also checks the scale (ICFR vs risk rating). |
 | Run-to-run consistency | Per scenario and area, the outcome in each run (Exception > No exception > Not tested > to check by hand > missing), then the share of runs that agree with the most common outcome. Averaged over the areas, then over the scenarios. Needs `--runs 2` or more. |
 
 ### QA seeds
@@ -161,7 +161,7 @@ When the owner publishes a run, it will be listed here with its date, crew and Q
 
 - **Small n.** 13 scenarios, a few areas each and a handful of runs give small denominators. The rates show what happened in these runs. They are not estimates with a stated confidence, so read each one with its counts.
 - **Simulated AWS.** moto stands in for AWS. The known gaps (policy status, BPA enforcement, pagination) are handled as in `tests/eval`. moto cannot turn on root user MFA, so the harness answers that field where a scenario declares it, and it does not implement IAM Access Analyzer, so that read always fails. The app has nine AWS reads, all of configuration. Controls that people operate (reviews, approvals, provisioning) can only be `Not tested`. The two scanner imports (Prowler, Security Hub) get no findings in these scenarios. The scenarios test judgement about the evidence the app can collect, not audit coverage in general.
-- **The answer key reflects one reviewer's judgement.** It is an AI-assisted draft signed off by the owner. Several outcomes are matters of professional judgement: whether an MFA gap is a design or an operating failure, ToE `Ineffective` accepted beside `Not tested` when design already failed, and the deficiency ranges. The key records accepted ranges and rationales so they can be challenged.
+- **The answer key reflects one reviewer's judgement.** It was drafted by an AI model, and the owner signed it off on a summary of the questions. Several outcomes are matters of professional judgement: whether an MFA gap is a design or an operating failure, ToE `Ineffective` accepted beside `Not tested` when design already failed, and the deficiency ranges. The key records accepted ranges and rationales so they can be challenged.
 - **Mapping is heuristic.** Keyword and evidence-source mapping can misassign an unusual control. Every mapping is saved with its scores, and unmatched findings and controls to check by hand are reported so a reviewer can check them.
 - **ToE-basis check is heuristic.** It looks for a reliance statement in `toe_basis`. It does not judge whether that reliance is justified.
 - **LLM variance.** Outputs change between runs, models, provider versions and prompt edits. A result applies to the model, prompts, harness version and answer-key version recorded with it.

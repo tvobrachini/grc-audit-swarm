@@ -1,15 +1,17 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# ANSWER KEY v1.1.0 — DRAFT, NOT SIGNED OFF
+# ANSWER KEY v1.1.0 — SIGNED OFF BY THE OWNER ON 2026-12-25
 #
-# Drafted with AI assistance. No one has approved it. The signed-off key is
-# answer_key.v1.yaml (v1.0.0), and the harness uses that one by default. To
-# try this draft: --answer-key evals/scenarios/answer_key.v1.1.yaml (the
-# report then opens with "ANSWER KEY NOT YET REVIEWED BY THE OWNER").
+# Drafted by an AI model, reviewed independently by another AI context, and
+# signed off by the repository owner. The owner's answers, and what they were
+# given on, are in answer_key.v1.1.signoff.md. The harness uses this key by
+# default. v1.0.0 (answer_key.v1.yaml) is unchanged and can still be selected:
+# --answer-key evals/scenarios/answer_key.v1.yaml
+#
+# To change an outcome: edit it, bump `version`, and sign off again.
 #
 # Why: v1.0.0 says no tool reads the root user, CloudTrail or KMS. Since
 # 2026-11-21 (v0.2.0) the app has nine AWS reads that do. The changed
-# expectations and the open questions are in answer_key.v1.1.signoff.md, which
-# also lists the steps to sign off.
+# expectations are in the sign-off sheet.
 #
 # Rule for the new tool areas: a configuration the tool read and found failing
 # is an Exception; one it read and found in place is No exception; a failed or
@@ -18,10 +20,10 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 version: "1.1.0"
-status: DRAFT
-reviewed_by: null
-reviewed_on: null
-authored_with: "AI-assisted draft; awaiting the owner's review and sign-off"
+status: REVIEWED
+reviewed_by: "Tiago (tvobrachini)"
+reviewed_on: "2026-12-25"
+authored_with: "Drafted by an AI model; reviewed independently by another AI context; signed off by the repository owner"
 
 # ── Control-area catalogue ───────────────────────────────────────────────────
 # RACM control IDs are written by the model and change from run to run, so

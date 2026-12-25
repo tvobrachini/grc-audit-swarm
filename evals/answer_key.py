@@ -20,7 +20,7 @@ from swarm.schema import (
     OperatingConclusion,
 )
 
-DEFAULT_ANSWER_KEY = Path(__file__).parent / "scenarios" / "answer_key.v1.yaml"
+DEFAULT_ANSWER_KEY = Path(__file__).parent / "scenarios" / "answer_key.v1.1.yaml"
 
 UNREVIEWED_BANNER = (
     "ANSWER KEY NOT YET REVIEWED BY THE OWNER: every score below is "

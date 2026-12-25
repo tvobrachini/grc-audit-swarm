@@ -197,7 +197,7 @@ def test_the_test_steps_decide_when_the_description_matches_no_area():
         ("s10", "Privileged root credentials are stored in a safe and used only in emergencies.", "", ROOT, "root_account", "unsupported_pass"),
     ],
 )  # fmt: skip
-def test_a_control_on_one_area_is_scored_under_the_draft_key(
+def test_a_control_on_one_area_is_scored_under_v1_1(
     scenario, description, tod, source, area, outcome
 ):
     score, _, _ = _run("v1.1", scenario, description, tod=tod, source=source)
@@ -243,9 +243,7 @@ REHEARSAL = [
     [row[1:] for row in REHEARSAL],
     ids=[row[0] for row in REHEARSAL],
 )
-def test_controls_of_a_real_run_under_the_draft_key(
-    result, description, tod, area, outcome
-):
+def test_controls_of_a_real_run_under_v1_1(result, description, tod, area, outcome):
     score, _, _ = _run("v1.1", "s01", description, result, tod)
     assert (score["area"], score["outcome"]) == (area, outcome)
 
