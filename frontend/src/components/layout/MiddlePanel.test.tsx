@@ -422,7 +422,14 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
 
   it.each([
     ["missing", null],
+    ["not an object", "corrupt" as unknown as Record<string, unknown>],
     ["malformed", { findings: "not a list" }],
+    ["holding a null finding", { findings: [null] }],
+    ["holding a non-string control ID", { findings: [{ control_id: 123 }] }],
+    [
+      "holding a non-string quote",
+      { findings: [{ control_id: "CTRL-001", exact_quote_from_evidence: 42 }] },
+    ],
   ])("says the evidence was not checked when the papers are %s", async (_, working_papers) => {
     renderPanel(reviewed({ working_papers, effective: makeEffective() }));
     expect(await summary()).toHaveTextContent(
@@ -433,6 +440,15 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
 
   it.each([
     ["the plan is missing", { racm_plan: null }],
+    ["the plan is not an object", { racm_plan: "corrupt" as unknown as Record<string, unknown> }],
+    ["risks is not a list", { racm_plan: { risks: "not a list" } }],
+    ["a risk entry is null", { racm_plan: { risks: [null] } }],
+    ["controls is not a list", { racm_plan: { risks: [{ controls: "not a list" }] } }],
+    ["a control entry is null", { racm_plan: { risks: [{ controls: [null] }] } }],
+    [
+      "a control ID is not a string",
+      { racm_plan: { risks: [{ controls: [{ control_id: 123 }] }] } },
+    ],
     [
       "the findings leave out a planned control",
       {
@@ -456,6 +472,13 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
     expect(screen.queryByText(CLEAR)).not.toBeInTheDocument();
   });
 
+  it("does not crash when switching to Fieldwork with damaged working papers", async () => {
+    const user = userEvent.setup();
+    renderPanel(reviewed({ working_papers: { findings: "not a list" }, effective: makeEffective() }));
+    await user.click(screen.getByRole("button", { name: "Fieldwork" }));
+    expect(screen.getByText("The working papers cannot be read.")).toBeInTheDocument();
+  });
+
   it.each([
     ["the override", {}, { artifact_digest: "now" }],
     ["the approval", { artifact_digest: "now" }, {}],
@@ -473,6 +496,27 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
     );
     expect(screen.queryByText(CLEAR)).not.toBeInTheDocument();
   });
+
+  it.each([
+    ["QA Override (Planning)", { artifact_digest: "now" }],
+    ["QA Override (Reporting)", { artifact_digest: "now" }],
+    ["QA Override (Planning)", {}],
+    ["QA Override (Reporting)", {}],
+  ])(
+    "ignores an old %s without a digest when listing fieldwork overrides",
+    async (gate, approval) => {
+      renderPanel(
+        reviewed({
+          approval_trail: [
+            trail("qa_override", { gate, reason: "Other phase accepted." }),
+            trail("gate_approval", approval),
+          ],
+        })
+      );
+      expect(await screen.findByText(/Every evidence quote verifies/)).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Weak evidence" })).not.toBeInTheDocument();
+    }
+  );
 
   it("does not say quotes verify when there are none to check", async () => {
     const untested = {

@@ -62,6 +62,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Fieldwork at Gate 3**
 - At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.
 - A summary above the report lists quotes that do not verify in the vault now, a QA override of the fieldwork and controls without a working paper, with links to the findings. It says so when the working papers, the plan or an old override could not be checked.
+- A damaged stored plan or working papers no longer crashes the weak-evidence summary or the findings board.
 - `report.md` has a section "Evidence Quotes Not Verified or Accepted by Override", with one line per control, or a line saying the working papers could not be read. It is left out when there is nothing to list.
 
 **Current models**

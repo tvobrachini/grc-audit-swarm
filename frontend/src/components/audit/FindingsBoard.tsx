@@ -27,9 +27,107 @@ interface AuditFinding {
   legacy_severity?: string | null;
 }
 
-interface WorkingPapers {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asText(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+/** Normalise one stored finding so damaged fields cannot crash rendering.
+ * Marks a field as damaged when it is present with the wrong type (a null
+ * optional field is treated as absent). */
+function parseFinding(
+  value: unknown
+): { finding: AuditFinding; damaged: boolean } | null {
+  if (!isRecord(value) || typeof value.control_id !== "string") return null;
+  let damaged = false;
+  const text = (raw: unknown): string | undefined => {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "string") return raw;
+    damaged = true;
+    return undefined;
+  };
+  const number = (raw: unknown): number | undefined => {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    damaged = true;
+    return undefined;
+  };
+  const bool = (raw: unknown): boolean | undefined => {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "boolean") return raw;
+    damaged = true;
+    return undefined;
+  };
+  return {
+    finding: {
+      control_id: value.control_id,
+      vault_id_reference: text(value.vault_id_reference) ?? "",
+      exact_quote_from_evidence: text(value.exact_quote_from_evidence) ?? "",
+      test_conclusion: text(value.test_conclusion) ?? "",
+      tod_conclusion: text(value.tod_conclusion),
+      toe_conclusion: text(value.toe_conclusion),
+      toe_basis: text(value.toe_basis) ?? null,
+      items_tested: number(value.items_tested) ?? null,
+      exceptions_noted: number(value.exceptions_noted) ?? null,
+      result: text(value.result) ?? null,
+      preliminary_deficiency: bool(value.preliminary_deficiency) ?? null,
+      legacy_severity: text(value.legacy_severity) ?? null,
+    },
+    damaged,
+  };
+}
+
+function readWorkingPapers(raw: unknown): {
   theme?: string;
-  findings?: AuditFinding[];
+  findings: AuditFinding[];
+  unreadable: boolean;
+  droppedEntries: boolean;
+  damagedFields: boolean;
+} {
+  if (raw === null || raw === undefined) {
+    return {
+      findings: [],
+      unreadable: false,
+      droppedEntries: false,
+      damagedFields: false,
+    };
+  }
+  if (!isRecord(raw) || !Array.isArray(raw.findings)) {
+    return {
+      theme: isRecord(raw) ? asText(raw.theme) : undefined,
+      findings: [],
+      unreadable: true,
+      droppedEntries: false,
+      damagedFields: false,
+    };
+  }
+  let damagedFields = false;
+  let theme: string | undefined;
+  if (raw.theme !== undefined && raw.theme !== null) {
+    if (typeof raw.theme === "string") theme = raw.theme;
+    else damagedFields = true;
+  }
+  const findings: AuditFinding[] = [];
+  let droppedEntries = false;
+  for (const item of raw.findings) {
+    const parsed = parseFinding(item);
+    if (parsed) {
+      findings.push(parsed.finding);
+      if (parsed.damaged) damagedFields = true;
+    } else {
+      droppedEntries = true;
+    }
+  }
+  return {
+    theme,
+    findings,
+    unreadable: droppedEntries && findings.length === 0,
+    droppedEntries,
+    damagedFields,
+  };
 }
 
 const RESULT_CONFIG: Record<
@@ -325,11 +423,18 @@ interface Props {
 const RESULT_ORDER = ["Exception", "Not tested", "No exception"];
 
 export function FindingsBoard({ session }: Props) {
-  const papers = session.working_papers as WorkingPapers | null;
+  // Papers that no longer fit the schema arrive as they were stored, or not at all.
+  const {
+    theme,
+    findings: storedFindings,
+    unreadable,
+    droppedEntries,
+    damagedFields,
+  } = readWorkingPapers(session.working_papers);
   // A RACM control nobody wrote a working paper for is only in the effective
   // view, but still needs decisions, so it gets a card like any other.
   const findings: AuditFinding[] = [
-    ...(papers?.findings ?? []),
+    ...storedFindings,
     ...(session.effective?.findings ?? [])
       .filter((fv) => fv.has_working_paper === false)
       .map((fv) => ({
@@ -376,9 +481,9 @@ export function FindingsBoard({ session }: Props) {
         <div>
           <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
             Working Papers — Findings
-            {papers?.theme && (
+            {theme && (
               <span className="ml-2 font-normal text-[var(--color-text-muted)]">
-                — {papers.theme}
+                — {theme}
               </span>
             )}
           </h3>
@@ -446,9 +551,36 @@ export function FindingsBoard({ session }: Props) {
       )}
 
       <div className="shrink-0 space-y-2">
+        {unreadable && findings.length > 0 && (
+          <p
+            role="alert"
+            className="rounded-lg border border-red-700/40 bg-red-900/10 px-3 py-2 text-xs text-red-400"
+          >
+            The working papers cannot be read.
+          </p>
+        )}
+        {droppedEntries && !unreadable && findings.length > 0 && (
+          <p
+            role="alert"
+            className="rounded-lg border border-red-700/40 bg-red-900/10 px-3 py-2 text-xs text-red-400"
+          >
+            Some working paper entries could not be read.
+          </p>
+        )}
+        {damagedFields && !unreadable && !droppedEntries && (
+          <p
+            role="alert"
+            className="rounded-lg border border-red-700/40 bg-red-900/10 px-3 py-2 text-xs text-red-400"
+          >
+            Some working paper fields could not be read.
+          </p>
+        )}
         {findings.length === 0 ? (
-          <div className="flex h-40 items-center justify-center rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-muted)]">
-            No findings yet
+          <div
+            role={unreadable ? "alert" : undefined}
+            className="flex h-40 items-center justify-center rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-muted)]"
+          >
+            {unreadable ? "The working papers cannot be read." : "No findings yet"}
           </div>
         ) : (
           findings
