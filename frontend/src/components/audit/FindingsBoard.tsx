@@ -35,29 +35,48 @@ function asText(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function asNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-/** Normalise one stored finding so damaged fields cannot crash rendering. */
-function parseFinding(value: unknown): AuditFinding | null {
+/** Normalise one stored finding so damaged fields cannot crash rendering.
+ * Marks a field as damaged when it is present with the wrong type (a null
+ * optional field is treated as absent). */
+function parseFinding(
+  value: unknown
+): { finding: AuditFinding; damaged: boolean } | null {
   if (!isRecord(value) || typeof value.control_id !== "string") return null;
+  let damaged = false;
+  const text = (raw: unknown): string | undefined => {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "string") return raw;
+    damaged = true;
+    return undefined;
+  };
+  const number = (raw: unknown): number | undefined => {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    damaged = true;
+    return undefined;
+  };
+  const bool = (raw: unknown): boolean | undefined => {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "boolean") return raw;
+    damaged = true;
+    return undefined;
+  };
   return {
-    control_id: value.control_id,
-    vault_id_reference: asText(value.vault_id_reference) ?? "",
-    exact_quote_from_evidence: asText(value.exact_quote_from_evidence) ?? "",
-    test_conclusion: asText(value.test_conclusion) ?? "",
-    tod_conclusion: asText(value.tod_conclusion),
-    toe_conclusion: asText(value.toe_conclusion),
-    toe_basis: asText(value.toe_basis) ?? null,
-    items_tested: asNumber(value.items_tested) ?? null,
-    exceptions_noted: asNumber(value.exceptions_noted) ?? null,
-    result: asText(value.result) ?? null,
-    preliminary_deficiency:
-      typeof value.preliminary_deficiency === "boolean"
-        ? value.preliminary_deficiency
-        : null,
-    legacy_severity: asText(value.legacy_severity) ?? null,
+    finding: {
+      control_id: value.control_id,
+      vault_id_reference: text(value.vault_id_reference) ?? "",
+      exact_quote_from_evidence: text(value.exact_quote_from_evidence) ?? "",
+      test_conclusion: text(value.test_conclusion) ?? "",
+      tod_conclusion: text(value.tod_conclusion),
+      toe_conclusion: text(value.toe_conclusion),
+      toe_basis: text(value.toe_basis) ?? null,
+      items_tested: number(value.items_tested) ?? null,
+      exceptions_noted: number(value.exceptions_noted) ?? null,
+      result: text(value.result) ?? null,
+      preliminary_deficiency: bool(value.preliminary_deficiency) ?? null,
+      legacy_severity: text(value.legacy_severity) ?? null,
+    },
+    damaged,
   };
 }
 
@@ -66,9 +85,15 @@ function readWorkingPapers(raw: unknown): {
   findings: AuditFinding[];
   unreadable: boolean;
   droppedEntries: boolean;
+  damagedFields: boolean;
 } {
   if (raw === null || raw === undefined) {
-    return { findings: [], unreadable: false, droppedEntries: false };
+    return {
+      findings: [],
+      unreadable: false,
+      droppedEntries: false,
+      damagedFields: false,
+    };
   }
   if (!isRecord(raw) || !Array.isArray(raw.findings)) {
     return {
@@ -76,20 +101,32 @@ function readWorkingPapers(raw: unknown): {
       findings: [],
       unreadable: true,
       droppedEntries: false,
+      damagedFields: false,
     };
+  }
+  let damagedFields = false;
+  let theme: string | undefined;
+  if (raw.theme !== undefined && raw.theme !== null) {
+    if (typeof raw.theme === "string") theme = raw.theme;
+    else damagedFields = true;
   }
   const findings: AuditFinding[] = [];
   let droppedEntries = false;
   for (const item of raw.findings) {
     const parsed = parseFinding(item);
-    if (parsed) findings.push(parsed);
-    else droppedEntries = true;
+    if (parsed) {
+      findings.push(parsed.finding);
+      if (parsed.damaged) damagedFields = true;
+    } else {
+      droppedEntries = true;
+    }
   }
   return {
-    theme: asText(raw.theme),
+    theme,
     findings,
     unreadable: droppedEntries && findings.length === 0,
     droppedEntries,
+    damagedFields,
   };
 }
 
@@ -392,6 +429,7 @@ export function FindingsBoard({ session }: Props) {
     findings: storedFindings,
     unreadable,
     droppedEntries,
+    damagedFields,
   } = readWorkingPapers(session.working_papers);
   // A RACM control nobody wrote a working paper for is only in the effective
   // view, but still needs decisions, so it gets a card like any other.
@@ -513,18 +551,35 @@ export function FindingsBoard({ session }: Props) {
       )}
 
       <div className="shrink-0 space-y-2">
-        {(unreadable || droppedEntries) && findings.length > 0 && (
+        {unreadable && findings.length > 0 && (
           <p
             role="alert"
             className="rounded-lg border border-red-700/40 bg-red-900/10 px-3 py-2 text-xs text-red-400"
           >
-            {unreadable
-              ? "The working papers cannot be read."
-              : "Some working paper entries could not be read."}
+            The working papers cannot be read.
+          </p>
+        )}
+        {droppedEntries && !unreadable && findings.length > 0 && (
+          <p
+            role="alert"
+            className="rounded-lg border border-red-700/40 bg-red-900/10 px-3 py-2 text-xs text-red-400"
+          >
+            Some working paper entries could not be read.
+          </p>
+        )}
+        {damagedFields && !unreadable && !droppedEntries && (
+          <p
+            role="alert"
+            className="rounded-lg border border-red-700/40 bg-red-900/10 px-3 py-2 text-xs text-red-400"
+          >
+            Some working paper fields could not be read.
           </p>
         )}
         {findings.length === 0 ? (
-          <div className="flex h-40 items-center justify-center rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-muted)]">
+          <div
+            role={unreadable ? "alert" : undefined}
+            className="flex h-40 items-center justify-center rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-muted)]"
+          >
             {unreadable ? "The working papers cannot be read." : "No findings yet"}
           </div>
         ) : (

@@ -340,7 +340,42 @@ describe("FindingsBoard", () => {
         })}
       />
     );
-    expect(screen.getByText("The working papers cannot be read.")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("The working papers cannot be read.");
+  });
+
+  it("warns when a finding with a valid control ID has damaged fields", () => {
+    const damaged = {
+      theme: { bad: true },
+      findings: [
+        {
+          control_id: "CTRL-001",
+          vault_id_reference: { bad: true },
+          exact_quote_from_evidence: { bad: true },
+          test_conclusion: { bad: true },
+          tod_conclusion: { bad: true },
+          toe_conclusion: { bad: true },
+          toe_basis: { bad: true },
+          items_tested: { bad: true },
+          exceptions_noted: { bad: true },
+          result: { bad: true },
+          preliminary_deficiency: { bad: true },
+          legacy_severity: { bad: true },
+        },
+      ],
+    };
+    renderWithClient(
+      <FindingsBoard
+        session={makeSession({
+          status: "WAITING_HUMAN_GATE_2",
+          phase: 2,
+          working_papers: damaged,
+        })}
+      />
+    );
+    expect(screen.getByRole("button", { name: /CTRL-001/ })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Some working paper fields could not be read."
+    );
   });
 
   it("renders readable findings and warns when another entry or field is damaged", () => {
