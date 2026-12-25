@@ -141,12 +141,16 @@ function FindingCard({
   // collapsed, so a half-written challenge survives.
   const [opened, setOpened] = useState(open);
   const cfg = resultConfig(result);
-  const { data: vaultCheck } = useVaultCheck(finding, session.session_id);
+  const { data: vaultCheck, isError: uncheckable } = useVaultCheck(
+    finding,
+    session.session_id
+  );
   const objection = result === "No exception" ? vaultCheck?.pass_objection : undefined;
   // In the header: a "No exception" card starts collapsed.
   const warnings = [
     COLLECTION_WARNING[vaultCheck?.collection_status ?? ""],
     objection && 'Evidence does not support "No exception"',
+    uncheckable ? "Evidence could not be checked" : undefined,
   ].filter(Boolean);
 
   return (

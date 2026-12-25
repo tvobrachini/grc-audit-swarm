@@ -106,6 +106,14 @@ describe("FindingsBoard", () => {
     expect(screen.queryByText("Quote not verified")).not.toBeInTheDocument();
   });
 
+  it("says in the collapsed header that the evidence could not be checked", async () => {
+    vi.mocked(api.evidence.verify).mockRejectedValueOnce(new Error("offline"));
+    renderWithClient(<FindingsBoard session={sessionWithFindings([passed])} />);
+    const card = screen.getByRole("button", { name: /CTRL-001/ });
+    expect(await within(card).findByText("Evidence could not be checked")).toBeVisible();
+    expect(card).toHaveAttribute("aria-expanded", "false");
+  });
+
   it.each([
     ["No exception", true],
     ["Not tested", false],
