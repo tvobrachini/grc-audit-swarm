@@ -11,6 +11,7 @@ import os
 import socket
 import sys
 import threading
+import uuid
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,12 +35,14 @@ from flow_builders import (  # type: ignore[import-not-found]
     run_phase,
 )
 
+from api.job_store import get_flow, remove_flow, set_flow
 from api.models import GenerationRunSummary
+from api.routers import sessions
 from evals import run as eval_run
 from evals.answer_key import load_answer_key, select_scenarios
 from evals.pipeline import ReplayCrews, run_scenario
 from evals.qa_seeding import run_qa_seeding
-from swarm import client_evidence
+from swarm import client_evidence, session_manager
 from swarm.audit_flow import AuditFlow
 from swarm.client_evidence import (
     ClientEvidenceRefusedError,
@@ -53,6 +56,7 @@ from swarm.llm_gateway import ZeroFrameworkLLMGateway
 from swarm.model_routing import EffortLevel, ModelFamily, ModelSpec
 from swarm.provenance import start_generation_run
 from swarm.schema import QA_PushbackSchema
+from swarm.state.repository import FlowRepository
 from swarm.tools import aws_tools, findings_tools
 
 SETTING = "ALLOW_CLIENT_EVIDENCE_TO_LLM"
@@ -533,6 +537,75 @@ class TestFieldwork:
         assert flow.state.status == "WAITING_HUMAN_GATE_1"
         assert flow.state.generation_runs[-1].evidence_source == "none"
         assert local_models.seen
+
+
+class TestStoredBeforeTheFirstRequest:
+    """A killed process must not lose that an audit sent client evidence."""
+
+    @pytest.fixture
+    def audit(self, env):
+        env.setattr("swarm.audit_flow.collected_evidence_source", lambda: "client")
+        env.setenv(SETTING, "1")
+        flow = make_flow(2)
+        sid = str(uuid.uuid4())
+        session_manager.save_session(sid, "S3 audit")
+        FlowRepository().save(sid, flow)
+        set_flow(sid, flow)
+        yield sid
+        remove_flow(sid)
+
+    def _stored(self, sid: str) -> dict:
+        return session_manager._load()[sid]["state_snapshot"]
+
+    def test_killed_process_leaves_the_audit_marked(self, env, local_models, audit):
+        class Killed(BaseException):
+            """Passes every ``except Exception``, so nothing is saved after it."""
+
+        at_first_request = []
+
+        def killed(*args, **kwargs):
+            at_first_request.append(self._stored(audit))
+            raise Killed
+
+        env.setattr("swarm.llm_gateway.httpx.post", killed)
+        with pytest.raises(Killed):
+            sessions._run_phase(audit, "job", 2)
+
+        assert at_first_request[0]["status"] == "RUNNING_PHASE_2"
+        assert at_first_request[0]["evidence_source"] == "client"
+        assert at_first_request[0]["generation_runs"][-1]["evidence_source"] == "client"
+
+        remove_flow(audit)
+        sessions.recover_interrupted_sessions()
+        flow = get_flow(audit)
+        assert flow is not None
+        assert flow.state.status == "ERROR_PHASE_2"
+        assert flow.state.generation_runs[-1].outcome == "error"
+        env.delenv(SETTING)
+        env.setattr("swarm.audit_flow.collected_evidence_source", lambda: "simulated")
+        flow.retry_phase(2, "Ivan In-Charge")
+        flow.generate_fieldwork()
+        assert flow.state.status == "ERROR_PHASE_2"
+        assert SETTING in flow.state.current_human_dossier
+
+    @pytest.mark.parametrize("cause", ["disk full", "audit deleted"])
+    def test_crew_does_not_start_when_it_cannot_be_stored(
+        self, env, local_models, aws_reads, audit, cause
+    ):
+        flow = get_flow(audit)
+        assert flow is not None
+        if cause == "disk full":
+            env.setattr(session_manager, "_save", MagicMock(side_effect=OSError(28)))
+        else:
+            session_manager.delete_session(audit)
+
+        sessions._run_phase(audit, "job", 2)
+
+        assert flow.state.status == "ERROR_PHASE_2"
+        assert aws_reads == []
+        assert local_models.seen == []
+        # Nothing was read, so a retry against the emulator stays possible.
+        assert flow.state.evidence_source == "none"
 
 
 class TestLaterPhases:

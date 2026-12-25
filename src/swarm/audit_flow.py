@@ -258,6 +258,9 @@ class AuditFlow:
         # the Gate 2 quote check only accepts evidence bound to it (or
         # unbound legacy records). None outside the API: no session check.
         self.session_id: str | None = None
+        # Writes this audit to disk while a phase runs, or raises. Set by the API's
+        # phase job. None outside the API, where nothing is stored.
+        self.save_running: Callable[[], None] | None = None
 
     def _commit_status(self) -> None:
         """When a phase ends, its last step: actions are possible from here on."""
@@ -381,12 +384,23 @@ class AuditFlow:
         return collected_evidence_source()
 
     def _keep_evidence_source(self, source: str) -> None:
-        """Record what a Fieldwork crew is about to collect, if it may run."""
-        if may_go_to_a_model(source):
-            held = self._held_evidence_source()
-            self.state.evidence_source = (
-                source if is_free_of_client_data(held) else held
-            )
+        """Record what a Fieldwork crew is about to collect, if it may run.
+
+        Possible client data is also recorded on disk, so that a process killed
+        during the run does not lose it. If that fails, the crew must not run.
+        """
+        if not may_go_to_a_model(source):
+            return
+        before, held = self.state.evidence_source, self._held_evidence_source()
+        kept = source if is_free_of_client_data(held) else held
+        self.state.evidence_source = kept
+        if self.save_running is None or is_free_of_client_data(kept):
+            return
+        try:
+            self.save_running()
+        except Exception:
+            self.state.evidence_source = before
+            raise
 
     def _latest_run_for_phase(self, phase: int) -> GenerationRun | None:
         return latest_run_for_phase(self.state.generation_runs, phase)
@@ -1266,7 +1280,7 @@ class AuditFlow:
                     )
                 gen_run.evidence_source = source
                 enforce_cross_family()
-                if phase == 2:
+                if phase == 2 and attempt == 1:
                     # Before the crew runs: it can fail after it has read AWS.
                     self._keep_evidence_source(source)
                 with prompts_hold(source):
