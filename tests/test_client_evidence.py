@@ -22,6 +22,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from flow_builders import (  # type: ignore[import-not-found]
