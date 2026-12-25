@@ -324,4 +324,55 @@ describe("FindingsBoard", () => {
     );
     expect(card()).toHaveAttribute("aria-expanded", "true");
   });
+
+  it.each([
+    ["not an object", "corrupt" as unknown as Record<string, unknown>],
+    ["a string findings field", { findings: "not a list" }],
+    ["an object findings field", { findings: { bad: true } }],
+    ["null and primitive finding entries", { findings: [null, "bad", { control_id: 123 }] }],
+  ])("does not crash when working_papers has %s", (_, working_papers) => {
+    renderWithClient(
+      <FindingsBoard
+        session={makeSession({
+          status: "WAITING_HUMAN_GATE_2",
+          phase: 2,
+          working_papers,
+        })}
+      />
+    );
+    expect(screen.getByText("The working papers cannot be read.")).toBeInTheDocument();
+  });
+
+  it("renders readable findings and warns when another entry or field is damaged", () => {
+    const damaged = {
+      theme: { bad: true },
+      findings: [
+        {
+          control_id: "CTRL-001",
+          vault_id_reference: { bad: true },
+          exact_quote_from_evidence: { bad: true },
+          test_conclusion: { bad: true },
+          tod_conclusion: { bad: true },
+          toe_conclusion: { bad: true },
+          toe_basis: { bad: true },
+          items_tested: { bad: true },
+          exceptions_noted: { bad: true },
+          result: { bad: true },
+          legacy_severity: { bad: true },
+        },
+        null,
+      ],
+    };
+    renderWithClient(
+      <FindingsBoard
+        session={makeSession({
+          status: "WAITING_HUMAN_GATE_2",
+          phase: 2,
+          working_papers: damaged,
+        })}
+      />
+    );
+    expect(screen.getByRole("button", { name: /CTRL-001/ })).toBeInTheDocument();
+    expect(screen.getByText("Some working paper entries could not be read.")).toBeInTheDocument();
+  });
 });
