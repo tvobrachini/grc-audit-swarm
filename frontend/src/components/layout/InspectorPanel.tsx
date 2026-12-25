@@ -67,6 +67,7 @@ function panelConfig(
       title: "Audit Trail",
       tabs: [
         { id: "trail", label: "Approvals" },
+        { id: "vault", label: "Vault" },
         { id: "files", label: "Files" },
       ],
     };
@@ -76,6 +77,7 @@ function panelConfig(
     title: "Details",
     tabs: [
       { id: "trail", label: "Approvals" },
+      { id: "vault", label: "Vault" },
       { id: "log", label: "Log" },
       { id: "files", label: "Files" },
     ],

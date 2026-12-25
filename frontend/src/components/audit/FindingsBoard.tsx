@@ -7,6 +7,7 @@ import { resultText } from "@/api/status";
 import { findingCardKey, useDraft } from "@/hooks/unsavedWork";
 import { approvalNote } from "@/api/status";
 import { ApprovalGate } from "./ApprovalGate";
+import { OpenEvidenceRecord } from "./EvidenceRecord";
 import { FindingDecisions } from "./decisions/FindingDecisions";
 import { NoWorkingPaper } from "./decisions/NoWorkingPaper";
 
@@ -292,6 +293,12 @@ function FindingCard({
                 {finding.vault_id_reference}
               </span>
               <VaultBadge finding={finding} sessionId={session.session_id} />
+              <OpenEvidenceRecord
+                sessionId={session.session_id}
+                vaultId={finding.vault_id_reference}
+                controlId={finding.control_id}
+                quote={finding.exact_quote_from_evidence ?? ""}
+              />
               {objection && (
                 <span className="text-[11px] text-amber-400">
                   The "No exception" {objection}.

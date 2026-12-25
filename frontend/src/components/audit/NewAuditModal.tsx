@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, describeError } from "@/api/client";
+import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
 import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
 
@@ -75,29 +76,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
     onClose();
   }, [launching, clearDrafts, onClose]);
 
-  useEffect(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    themeRef.current?.focus();
-    return () => opener?.focus();
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-      if (e.key !== "Tab") return;
-      const items = dialogRef.current!.querySelectorAll<HTMLElement>(
-        "button:not(:disabled), input, textarea"
-      );
-      const [first, last] = [items[0], items[items.length - 1]];
-      const inside = dialogRef.current!.contains(document.activeElement);
-      if (!inside || document.activeElement === (e.shiftKey ? first : last)) {
-        e.preventDefault();
-        (e.shiftKey ? last : first).focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [close]);
+  useDialogFocus(dialogRef, close, themeRef);
 
   const toggleFramework = (fw: string) =>
     setFrameworks(

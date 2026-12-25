@@ -47,3 +47,22 @@ body,
   background: var(--color-border);
   border-radius: 3px;
 }
+
+/* One line of an evidence record: as it is stored, wrapped, with its number.
+   The number is generated, so it is neither copied nor read out. */
+.evidence-line {
+  position: relative;
+  min-height: 18px;
+  padding: 0 12px 0 60px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.evidence-line::before {
+  content: attr(data-line);
+  content: attr(data-line) / "";
+  position: absolute;
+  left: 0;
+  width: 48px;
+  text-align: right;
+  color: var(--color-text-muted);
+}
