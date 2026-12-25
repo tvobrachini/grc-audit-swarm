@@ -36,6 +36,14 @@ GATE_1 = "Gate 1 (Planning)"
 GATE_2 = "Gate 2 (Fieldwork)"
 GATE_3 = "Gate 3 (Reporting)"
 CONCLUSION = "engagement_conclusion"
+RESPONSE = {
+    "text": "Agreed.",
+    "agreement": "agree",
+    "received_from": "Omar",
+    "received_on": "2026-01-05",
+    "action_owner_role": "Cloud lead",
+    "target_date": "2027-01-31",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -309,20 +317,29 @@ def test_an_unreadable_artifact_is_verified_as_stored(monkeypatch, edited):
     assert _get(sid, "/trail/verify").json()["status"] == status
 
 
+@pytest.mark.parametrize("field", audit_trail.ARTIFACT_PHASE)
+def test_a_changed_artifact_that_cannot_be_read_is_reported(key, field):
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    broken = {**_dump(getattr(flow.state, field)), "theme": ["x"]}
+    broken |= {"risks": "x", "findings": "x", "executive_summary": ["x"]}
+    sid, flow = _edited_on_disk(flow, status="COMPLETED", **{field: broken})
+    assert flow.unreadable_artifacts == {field: broken}
+    result = flow.verify_trail()
+    assert result["status"] == "artifact_changed"
+    assert _get(sid, "/trail/verify").json()["status"] == "artifact_changed"
+    for name in ("racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json"):
+        r = _get(sid, f"/export/{name}")
+        assert r.status_code == 409 and "artifact_changed" in r.json()["detail"]
+
+
 def _respond(flow: AuditFlow) -> None:
     assert flow.state.final_report is not None
     flow.record_decision(
         decision_type="management_response",
         subject_id=flow.state.final_report.deficiency_evaluations[0].deficiency_id,
         decided_by=MANAGER,
-        values={
-            "text": "Agreed.",
-            "agreement": "agree",
-            "received_from": "Omar",
-            "received_on": "2026-01-05",
-            "action_owner_role": "Cloud lead",
-            "target_date": "2027-01-31",
-        },
+        values=RESPONSE,
     )
 
 
@@ -503,20 +520,69 @@ def test_audit_completed_before_gate_3_was_recorded(last):
 
 
 @pytest.mark.parametrize("last", [(), (OLD_OVERRIDE,)], ids=["no gate 3", "override"])
-def test_old_completed_audit_with_a_follow_up_decision(key, last):
+def test_a_stripped_trail_with_a_follow_up_decision_is_reported(key, last):
+    """Only a report with deficiencies takes one, so the audit is not old."""
     flow = _at_gate_3()
     flow.state.review_decisions = []
-    flow.state.review_decisions_required = False
     flow.state.approval_trail = _bare(GATE_1, GATE_2, *last)
     sid, flow = _edited_on_disk(flow, status="COMPLETED")
     _respond(flow)
     result = flow.verify_trail()
-    assert result["status"] == "ok"  # as before: sealed from the response on
-    assert "No approval of Gate 3 (Reporting) is recorded" in result["detail"]
-    for name in ("racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json"):
-        assert _get(sid, f"/export/{name}").status_code == 200
-    text = _get(sid, "/export/report.md").text
-    assert "Report status: No approval in force at Gate 3" in text
+    assert result["status"] == "approval_missing" and GATE_3 in result["detail"]
+    assert _get(sid, "/export/report.md").status_code == 409
+
+
+FOLLOW_UPS = {
+    "management_response": RESPONSE,
+    "remediation_verification": {
+        "status": "remediated",
+        "verified_on": "2026-01-05",
+    },
+}
+
+
+@pytest.mark.parametrize("dtype", FOLLOW_UPS)
+def test_a_real_old_report_takes_no_follow_up_decision(dtype):
+    """As stored before 2026-09-17: no deficiency evaluations to decide on."""
+    from api.main import app
+
+    flow = AuditFlow(initial_status="COMPLETED")
+    flow.state.racm_plan = _at_gate_2().state.racm_plan
+    flow.state.approval_trail = _bare(GATE_1, GATE_2)
+    finding = {
+        "control_id": "CTRL-01",
+        "vault_id_reference": "v",
+        "exact_quote_from_evidence": "q",
+        "test_conclusion": "Not enforced.",
+        "severity": "Material Weakness",
+    }
+    report = {
+        "executive_summary": "Summary.",
+        "detailed_report": "Details.",
+        "compliance_tone_approved": True,
+    }
+    sid, flow = _edited_on_disk(
+        flow,
+        status="COMPLETED",
+        working_papers={"theme": "S3", "findings": [finding]},
+        final_report=report,
+    )
+    for subject in ("CTRL-01", "DEF-01"):
+        r = TestClient(app).post(
+            f"/api/sessions/{sid}/decisions",
+            headers=AUTH,
+            json={
+                "decision_type": dtype,
+                "subject_id": subject,
+                "decided_by": MANAGER,
+                "values": FOLLOW_UPS[dtype],
+                "rationale": "r",
+            },
+        )
+        assert r.status_code == 422
+        assert "no deficiency evaluation" in r.json()["detail"]
+    assert _get(sid, "/trail/verify").json()["status"] == "legacy_unchained"
+    assert _get(sid, "/export/report.md").status_code == 200
 
 
 @pytest.mark.parametrize(

@@ -41,8 +41,8 @@ Approvals a report rests on
     The same holds for an audit whose stored status is COMPLETED, which also
     needs the approval of Gate 3. Versions before 2026-09-17 completed an
     audit without recording one, and so did a QA override in the Streamlit UI
-    until 2026-09-25. Such a trail verifies as if Gate 3 had been recorded,
-    and the detail says that it was not (:func:`_predates_gate_3`).
+    until 2026-09-25. Such a trail stays ``legacy_unchained``, and the detail
+    says that no Gate 3 approval is recorded (:func:`_predates_gate_3`).
 
 What it does not detect on its own
     * a missing Gate 3 approval in a trail stripped to the fields of those old
@@ -391,7 +391,7 @@ def verify_trail(
                 anchored=anchored,
                 detail=(
                     f"Entry {i} is keyed (hmac-sha256) but VAULT_ENCRYPTION_KEY is "
-                    "not set, so the trail cannot be verified." + gate_3_note
+                    "not set, so the trail cannot be verified."
                 ),
             )
         if expected_prev is None:
@@ -455,7 +455,6 @@ def verify_trail(
                 f"Entries from index {last_plain} carry an unkeyed sha256 chain "
                 "although a key is configured: they may predate the key, or were "
                 "recomputed without it — they cannot be verified as untampered."
-                + gate_3_note
             ),
         )
 
@@ -520,7 +519,6 @@ def verify_trail(
             + ("" if anchored else "; head not anchored")
             + "."
             + note
-            + gate_3_note
         ),
     )
 
@@ -561,19 +559,10 @@ def _predates_gate_3(
     trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any]
 ) -> bool:
     """Whether a version that completed audits without recording Gate 3 can have
-    written the trail. Decisions recorded later on the completed audit may
-    follow its entries."""
-    first = next((i for i, e in enumerate(trail) if _is_chained(e)), len(trail))
-    return (
-        artifacts.get("final_report") is not None
-        and all(
-            e.keys() <= _FIELDS_BEFORE_GATE_3 and approved_gate(e) != 3
-            for e in trail[:first]
-        )
-        and all(
-            e.get("action") == "review_decision" and _after_completion(e)
-            for e in trail[first:]
-        )
+    written the trail. Nothing can follow its entries: a completed audit only
+    takes decisions on deficiencies, which its report does not have."""
+    return artifacts.get("final_report") is not None and all(
+        e.keys() <= _FIELDS_BEFORE_GATE_3 and approved_gate(e) != 3 for e in trail
     )
 
 
