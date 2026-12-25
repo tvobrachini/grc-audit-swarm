@@ -307,6 +307,15 @@ class TestEvidenceRecord:
         assert body["citations"][0]["quote_lines"] == []
         assert "PUBLIC" not in r.text.replace(json.dumps(QUOTE)[1:-1], "")
 
+    def test_null_state_snapshot_returns_record_without_citations(self, client):
+        sid = str(uuid.uuid4())
+        vid = _register(sid)
+        session_manager.save_session(sid, "S3 audit", "ctx", state_snapshot=None)
+        remove_flow(sid)
+        r = _get(client, sid, vid)
+        assert r.status_code == 200
+        assert r.json()["citations"] == []
+
     @pytest.mark.parametrize("content", ["{", "[]", "null", "", "[" * 200_000])
     def test_unreadable_record_is_reported_where_it_is_cited(self, client, content):
         sid = str(uuid.uuid4())

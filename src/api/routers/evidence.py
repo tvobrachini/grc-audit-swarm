@@ -58,7 +58,7 @@ def _findings(session_id: str) -> list[dict]:
         _artifact_dict(flow.state.working_papers)
         if flow
         else _migrated_snapshot_artifact(
-            WorkingPaperSchema, data.get("state_snapshot", {}).get("working_papers")
+            WorkingPaperSchema, (data.get("state_snapshot") or {}).get("working_papers")
         )
     )
     findings = papers.get("findings") if isinstance(papers, dict) else None
