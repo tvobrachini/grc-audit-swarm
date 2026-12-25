@@ -307,6 +307,8 @@ Identities are compared after case folding and collapsing whitespace. Audits cre
 
 **Note, 2026-12-24 (correction).** The last sentence above is no longer true. `scripts/capture_screenshots.mjs` records the sign-offs Gate 2 needs, and the classifications, scope limitations and engagement conclusion Gate 3 needs, through the API before it approves each gate.
 
+**Note, 2026-12-25 (conclusions that contradict each other).** Default 6 only asked that a conclusion exists, so a Material Weakness and "Satisfactory" passed Gate 3 together. Gate 3 now refuses "Satisfactory" while a deficiency's classification of record is the most severe level of its scale: Material Weakness, or High on the risk rating scale (`MOST_SEVERE_CLASSIFICATIONS`, `conclusion_contradicts`). The check runs at the gate on the decisions in force, not when a decision is recorded: the classification can change after the conclusion, and a reviewer may correct the two in either order. Until then the contradiction is listed with what the gate still needs. It also applies to audits without `review_decisions_required`, once a conclusion is recorded on them. The levels below the top carry no rule: whether a Significant Deficiency allows "Satisfactory" is the reviewer's judgement.
+
 ---
 
 ## ADR-012: Opt-in per-reviewer tokens

@@ -490,16 +490,19 @@ class AuditFlow:
         missing = view.missing_for_gate.get(str(gate), [])
         if not self.review_decisions_required():
             # Older audits need no decisions, except to report a RACM control
-            # that has no working paper.
+            # that has no working paper and to correct a recorded conclusion
+            # that contradicts a classification.
             no_paper = {f.control_id for f in view.findings if not f.has_working_paper}
             missing = [
                 m
                 for m in missing
-                if m.required == ["scope_limitation"] and m.subject_id in no_paper
+                if (m.required == ["scope_limitation"] and m.subject_id in no_paper)
+                or (m.subject_type == "engagement" and view.engagement_conclusion)
             ]
         if missing:
             listed = "; ".join(
                 f"{m.subject_type} {m.subject_id}: {' or '.join(m.required)}"
+                + (f" ({m.reason})" if m.subject_type == "engagement" else "")
                 for m in missing
             )
             raise MissingReviewDecisionsError(

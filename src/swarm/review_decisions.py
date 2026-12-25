@@ -927,6 +927,26 @@ def _missing(
                     ),
                 )
             )
+        rating = conclusion.values.get("conclusion") if conclusion else None
+        contradicting = [
+            f"{d.deficiency_id} ({d.effective.classification})"
+            for d in deficiencies
+            if policy.conclusion_contradicts(rating, d.effective.classification)
+        ]
+        if contradicting:
+            gate3.append(
+                MissingDecision(
+                    gate=3,
+                    subject_type="engagement",
+                    subject_id=ENGAGEMENT_SUBJECT_ID,
+                    required=["engagement_conclusion"],
+                    reason=(
+                        f"'{rating}' contradicts the classification of "
+                        + ", ".join(contradicting)
+                        + ": change the engagement conclusion or the classification."
+                    ),
+                )
+            )
         out["3"] = gate3
     return out
 

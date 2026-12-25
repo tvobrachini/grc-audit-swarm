@@ -209,6 +209,10 @@ GATE_3_CLASSIFY_EVERY_DEFICIENCY = True
 GATE_3_ENGAGEMENT_CONCLUSION = True
 # Scale of the engagement conclusion (values of schema.EngagementRating).
 ENGAGEMENT_CONCLUSION_SCALE = ("Satisfactory", "Needs improvement", "Unsatisfactory")
+# The most severe classification of each scale (schema.SCALE_CLASSIFICATIONS).
+# "Satisfactory" cannot stand beside one at Gate 3; which conclusion fits the
+# levels between is the reviewer's judgement.
+MOST_SEVERE_CLASSIFICATIONS = frozenset({"Material Weakness", "High"})
 # A key control left "Not tested" must be reported as a scope limitation
 # before Gate 3 (the only alternative, extending testing, means returning
 # Fieldwork for rework, from Gate 2 or from Gate 3).
@@ -255,6 +259,15 @@ def conclusion_change_allowed(draft: str, new: str) -> bool:
     if new == draft:
         return True
     return new == CONCLUSION_DOWNGRADE_TARGET and draft in CONCLUSION_DOWNGRADE_FROM
+
+
+def conclusion_contradicts(conclusion: str | None, classification: str) -> bool:
+    """Whether the engagement conclusion cannot stand beside a deficiency of
+    this classification."""
+    return (
+        conclusion == ENGAGEMENT_CONCLUSION_SCALE[0]
+        and classification in MOST_SEVERE_CLASSIFICATIONS
+    )
 
 
 def finding_needs_review(result: str | None, key_control: bool | None) -> bool:

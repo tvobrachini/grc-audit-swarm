@@ -166,6 +166,20 @@ class TestPolicy:
         assert not policy.classification_differs(draft, dict(draft))
         assert policy.classification_differs(draft, {**draft, "magnitude": "High"})
 
+    @pytest.mark.parametrize(
+        "conclusion,classification,contradicts",
+        [
+            ("Satisfactory", "Material Weakness", True),
+            ("Satisfactory", "High", True),
+            ("Satisfactory", "Significant Deficiency", False),
+            ("Satisfactory", "Medium", False),
+            ("Needs improvement", "Material Weakness", False),
+            ("Unsatisfactory", "High", False),
+        ],
+    )
+    def test_conclusion_contradicts(self, conclusion, classification, contradicts):
+        assert policy.conclusion_contradicts(conclusion, classification) is contradicts
+
     def test_change_rate_is_not_published(self):
         assert policy.REVIEWER_CHANGE_RATE_PUBLISHED is False
 
@@ -575,6 +589,77 @@ class TestGatePreconditions:
             ("engagement", "engagement"),
             ("finding", "CTRL-03"),
         ]
+
+    @pytest.mark.parametrize(
+        "theme,classification",
+        [
+            ("S3 exposure", "High"),
+            ("SOX ITGC financial reporting", "Material Weakness"),
+        ],
+    )
+    @pytest.mark.parametrize("classified_last", [False, True])
+    def test_satisfactory_does_not_stand_beside_the_most_severe_class(
+        self, theme, classification, classified_last
+    ):
+        flow = _at_gate_3(theme=theme)
+        view = flow.effective_view().model_dump(mode="json")
+        for body in demo_review_decisions("gate3", view):
+            if body["decision_type"] == "scope_limitation":
+                flow.record_decision(decided_by=MANAGER, **body)
+
+        def classify(value: str, **kw):
+            values = {
+                "classification": value,
+                "likelihood": "High",
+                "magnitude": "High",
+            }
+            return _decide(
+                flow, "classify", "DEF-01", values=values, rationale="r", **kw
+            )
+
+        def conclude(value: str, **kw):
+            values = {"conclusion": value}
+            return _decide(
+                flow, "engagement_conclusion", "", values=values, rationale="ok", **kw
+            )
+
+        if classified_last:
+            first = classify("Not a deficiency")
+            conclusion = conclude("Satisfactory")
+            assert flow.effective_view().missing_for_gate["3"] == []
+            classify(classification, supersedes=first.decision_id)
+        else:
+            classify(classification)
+            conclusion = conclude("Satisfactory")
+        entries = len(flow.state.approval_trail)
+        with pytest.raises(MissingReviewDecisionsError) as exc:
+            flow.finalize_audit(MANAGER)
+        assert f"DEF-01 ({classification})" in str(exc.value)
+        [missing] = exc.value.missing
+        assert missing["required"] == ["engagement_conclusion"]
+        assert flow.state.status == "WAITING_HUMAN_GATE_3"
+        assert len(flow.state.approval_trail) == entries
+
+        conclude("Needs improvement", supersedes=conclusion.decision_id)
+        flow.finalize_audit(MANAGER)
+        assert flow.verify_trail()["ok"]
+
+    def test_contradiction_is_refused_on_an_audit_that_needs_no_decisions(self):
+        flow = _at_gate_2(required=False)
+        flow.begin_phase_3(IN_CHARGE)
+        flow.generate_reporting()
+        assert flow.state.final_report is not None
+        flow.state.final_report.deficiency_evaluations[0].classification = "High"
+        _decide(
+            flow,
+            "engagement_conclusion",
+            "",
+            values={"conclusion": "Satisfactory"},
+            rationale="ok",
+        )
+        # Nobody classified DEF-01, so the draft is the classification of record.
+        with pytest.raises(MissingReviewDecisionsError, match=r"DEF-01 \(High\)"):
+            flow.finalize_audit(MANAGER)
 
     def test_sod_is_still_checked_first(self):
         flow = _at_gate_3()
