@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -19,7 +20,7 @@ from swarm.schema import (
     OperatingConclusion,
 )
 
-DEFAULT_ANSWER_KEY = Path(__file__).parent / "scenarios" / "answer_key.v1.yaml"
+DEFAULT_ANSWER_KEY = Path(__file__).parent / "scenarios" / "answer_key.v1.1.yaml"
 
 UNREVIEWED_BANNER = (
     "ANSWER KEY NOT YET REVIEWED BY THE OWNER: every score below is "
@@ -77,7 +78,24 @@ class Area(BaseModel):
                     "an area with no evidence tool needs default_expectation "
                     "'Not tested'"
                 )
+        if (self.evidence_kind == "none") == bool(self.evidence_sources):
+            raise ValueError(
+                "evidence_sources must name the tools' sources when a tool "
+                "covers the area, and be empty when none does"
+            )
         return self
+
+
+class CombinedDeficiency(BaseModel):
+    """Classifications a reviewer accepts only from one deficiency evaluation
+    that covers the exceptions of all these areas, and then checks by hand."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    areas: list[str]
+    classifications: list[DeficiencyClassification] = Field(min_length=1)
+    rationale: str = ""
+    check_by_hand: str = Field(pattern=r"\S")
 
 
 class Scenario(BaseModel):
@@ -91,13 +109,14 @@ class Scenario(BaseModel):
     deficiency_scale: DeficiencyScale
     aws: dict[str, Any] = Field(default_factory=dict)
     areas: dict[str, Expectation]
+    combined_deficiency: CombinedDeficiency | None = None
 
 
 class AnswerKey(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: str
-    status: str
+    status: Literal["DRAFT", "REVIEWED"]
     reviewed_by: str | None = None
     reviewed_on: str | None = None
     authored_with: str = ""
@@ -106,6 +125,12 @@ class AnswerKey(BaseModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> AnswerKey:
+        signed = [bool((v or "").strip()) for v in (self.reviewed_by, self.reviewed_on)]
+        if signed != [self.status == "REVIEWED"] * 2:
+            raise ValueError(
+                "status REVIEWED needs reviewed_by and reviewed_on, and a DRAFT "
+                "must have neither"
+            )
         ids = [s.id for s in self.scenarios]
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate scenario id")
@@ -135,6 +160,22 @@ class AnswerKey(BaseModel):
                         f"{s.id}/{name}: no evidence tool covers this area, so "
                         "the only supported outcome is 'Not tested'"
                     )
+            if combined := s.combined_deficiency:
+                where = f"{s.id}/combined_deficiency"
+                if len(set(combined.areas)) < 2:
+                    raise ValueError(f"{where}: needs two or more areas")
+                for name in combined.areas:
+                    if name not in s.areas or not s.areas[name].deficiency_acceptable:
+                        raise ValueError(
+                            f"{where}: {name!r} is not an area of this scenario "
+                            "with an expected Exception and deficiency_acceptable"
+                        )
+                stray = set(combined.classifications) - allowed
+                if stray:
+                    raise ValueError(
+                        f"{where}: {sorted(stray)} not on the "
+                        f"'{s.deficiency_scale}' scale"
+                    )
         return self
 
     @property
@@ -149,6 +190,12 @@ class AnswerKey(BaseModel):
                 + "."
             )
         return UNREVIEWED_BANNER
+
+    def uncovered_sources(self, sources: Iterable[str]) -> list[str]:
+        """The evidence sources that no control area of this key cites: the
+        key was written before those tools existed and must be updated."""
+        cited = {s for a in self.areas.values() for s in a.evidence_sources}
+        return sorted(set(sources) - cited)
 
     def scenario(self, scenario_id: str) -> Scenario:
         for s in self.scenarios:

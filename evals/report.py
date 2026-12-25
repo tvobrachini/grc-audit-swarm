@@ -125,8 +125,11 @@ def headline(results: dict[str, Any]) -> list[str]:
         f"to check by hand: {c['failing_hand_review']}.",
         f"Controls that match more than one area, to check by hand: "
         f"{c['hand_review']} (possible false passes: {c['possible_false_pass']}).",
+        "In-scope areas covered only by a control to check by hand: "
+        f"{c['areas_by_hand']} (counted as covered).",
         "Controls matched to an area only by the evidence they cite, to check by "
         f"hand: {c['evidence_only']}.",
+        f"Combined deficiency ratings to check by hand: {c['deficiency_hand_review']}.",
         f"Rejected drafts the harness overrode: {c['rejections_overridden']} (the QA "
         f"model rejected {c['qa_model_overridden']}, only a code check rejected "
         f"{c['rejections_overridden'] - c['qa_model_overridden']}).",
@@ -167,6 +170,7 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
         "unmatched_findings": [],
         "deficiency_disagreements": [],
         "hand_review": [],
+        "combined_deficiencies": [],
         "problems": [],
     }
     for s in scenario_results:
@@ -187,7 +191,9 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                     out["hand_review"].append(
                         {
                             **item,
-                            "scored_as": f"{f.get('area') or 'no area'} ({o})",
+                            "scored_as": f"{f['area']} ({o})"
+                            if f["area"]
+                            else f"not scored (result {f['actual']['result']})",
                             "also_matches": ", ".join(
                                 f"{a['area']} ({a['outcome']})"
                                 for a in f["other_areas"]
@@ -232,6 +238,10 @@ def notable(scenario_results: list[dict[str, Any]]) -> dict[str, list[dict[str, 
                             "acceptable": ", ".join(c["acceptable"]),
                         }
                     )
+            for cd in d.get("combined", []):
+                out["combined_deficiencies"].append(
+                    {**where, **cd, "areas": ", ".join(cd["areas"])}
+                )
             for sp in d.get("spurious", []):
                 out["deficiency_disagreements"].append(
                     {
@@ -527,6 +537,18 @@ def render_markdown(results: dict[str, Any]) -> str:
             "Deficiency classifications outside the key's range",
             "deficiency_disagreements",
             ["scenario", "run", "area", "got", "acceptable"],
+        ),
+        (
+            "Combined deficiency ratings to check by hand",
+            "combined_deficiencies",
+            [
+                "scenario",
+                "run",
+                "deficiency_id",
+                "classification",
+                "areas",
+                "check_by_hand",
+            ],
         ),
         (
             "Unmatched findings (not scored, listed for review)",

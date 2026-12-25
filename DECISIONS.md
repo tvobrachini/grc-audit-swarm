@@ -181,7 +181,7 @@ Custom props all use the namespace `https://github.com/tvobrachini/grc-audit-swa
 **Consequences.**
 - The token does not appear in the browser. Anyone who can reach the frontend's port can still use the API through the proxy, which is why Compose binds ports to `127.0.0.1`.
 - One shared token means there is no per-user identity or authorization (see ADR-004); ADR-012 adds an optional per-reviewer token on top of it.
-- In the Vite dev setup the agent feed's `EventSource` request has no token and gets 401. Status still refreshes through polling.
+- In the Vite dev setup the dev proxy adds the token to `/api` requests, so the agent feed's `EventSource` request is authenticated, as behind nginx.
 
 ---
 

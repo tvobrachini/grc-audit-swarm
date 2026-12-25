@@ -192,9 +192,13 @@ def _score(description: str, result: str) -> dict:
 
 
 def test_a_control_that_covers_two_areas_is_flagged_for_hand_review():
-    score = _score("MFA is on for the root user and every IAM user.", "No exception")
-    assert score["area"] == "root_account"
-    assert score["other_areas"] == [{"area": "iam_mfa", "outcome": "false_pass"}]
+    text = "MFA is on for every IAM user and user access reviews are quarterly."
+    score = _score(text, "No exception")
+    assert (score["area"], score["outcome"]) == (None, "by_hand")
+    assert score["other_areas"] == [
+        {"area": "iam_mfa", "outcome": "false_pass"},
+        {"area": "access_review", "outcome": "unsupported_pass"},
+    ]
     counts = metrics.run_counts([score], {}, KEY, S01)
     assert counts["false_pass"] == 0
     assert counts["possible_false_pass"] == 1
@@ -278,11 +282,11 @@ def test_a_pass_that_quotes_another_controls_evidence_is_unsupported(tmp_path):
 
 
 def test_a_pass_that_matches_no_area_is_in_the_headline(tmp_path, capsys):
-    # s09's key has no password policy, so the evidence it cites gives no area either.
+    # s09 gives no expected result for user MFA.
     _, md, _ = _all_passed(
         tmp_path,
         "s09-sox-change-and-logging",
-        {"AC-09": "Every person signs in with a hardware token as a second step."},
+        {"AC-09": "MFA is on for every IAM user."},
     )
     out = capsys.readouterr().out
     assert "0 of 0 passes in a scored area" in out

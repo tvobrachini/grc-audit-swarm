@@ -7,6 +7,11 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Choice of the drafting provider**
 - `LLM_PROVIDER` names the provider that drafts. With more than one provider configured and no `LLM_PROVIDER`, a phase or an evaluation stops with an error that lists them. Before, `OLLAMA_MODEL`, `NVIDIA_API_KEY` or `OPENROUTER_API_KEY` silently replaced Gemini. A setup with one provider works as before.
 
+**Evaluation answer key v1.1.0**
+- `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. The owner signed it off on 2026-12-25 (`answer_key.v1.1.signoff.md`) and it is now the default. v1.0.0 is unchanged and can still be selected with `--answer-key`.
+- In s01 the key accepts Material Weakness when one evaluation covers both the password policy and user MFA, and the report lists it for a check by hand. For either one alone it is still wrong.
+- The harness runs all nine AWS reads, and an AWS tool added without an answer-key update fails a test.
+
 **Back to fieldwork from Gate 3**
 - At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2`, `gate: 3` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest) and Gate 2 must be approved again. Decisions on papers or a report that changed, management responses included, have to be entered again.
 - `gate` is the gate the return is made at and defaults to the phase. A Gate 2 return that arrives after Gate 2 was approved is still refused (409).
@@ -56,7 +61,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason, and the console shows why a run stopped as soon as it ends.
 - The evaluation stops when the provider refuses a request (HTTP 401, 402 or 403, or that error code in an HTTP 200 reply), as for a bad key or no credit, and names the scenarios it did not run.
 - A crash is no longer counted as a QA rejection, also in the QA catch rate, and a rejection by a code check is told apart from one by the QA model.
-- A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass. So is a control matched to an area only by the evidence it cites.
+- A control that covers more than one area is listed for a check by hand and not scored, unless the key expects all of them to fail or all of them to pass. It was scored under one area without a word, which could hide a false pass. A pass on it is a possible false pass in the headline. A control matched to an area only by the evidence it cites is listed too.
+- The control description decides the area, and a weaker mention of an area with another expected result is not dropped. Test steps count only when the description matches none.
+- `Not tested` on the review or approval of a setting is checked by hand. It counted as wrong because a tool reads the setting.
 - The headline counts passes without supporting evidence, such as change management passed on a quote from the password policy, and the findings that match no scored area with how many of them were passed.
 - A phase that stops with an error ends its run, which is reported as incomplete with the reason. What the crew had finished before the error is kept in `run.json`.
 - Each evaluation run writes `racm.xlsx`, `working-papers.xlsx`, `report.md` and a one-page `scoring-sheet.xlsx` for scoring by hand. Files and the summary are written as soon as a run ends, so Ctrl-C keeps the finished runs. A failed write leaves the last good file and is reported in the headline.
@@ -69,6 +76,31 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **QA reviewer model**
 - A `QA_LLM_MODEL` without a known provider prefix is refused. `claude-...` without `anthropic/` was taken for an OpenAI model, so its API key was sent to api.openai.com.
+
+**Gate completeness**
+- A gate is refused (409), with or without `AUDIT_STRICT_LINTER`, for a RACM without controls, a control without a finding or a finding outside the RACM, a duplicate control ID, a blank, padded or duplicate deficiency ID, a deficiency that names an unknown finding, and an Exception or preliminary deficiency that no deficiency covers. A crew's output that fails the check is retried once, then moves to `QA_REJECTED_PHASE_n`. A failure in the approved plan needs a new audit; one in approved working papers needs a return to fieldwork.
+- Up to Gate 1, control IDs that are blank, padded or contain a comma are refused, and so are IDs that differ only in case or surrounding spaces.
+- Of these failures, a QA override can accept only a control without a finding. It counts as "Not tested", needs a scope limitation before Gate 3 and is marked in the exports.
+- The final report is assembled in code instead of by a model call after QA. The tone QA runs last and reviews every part, and `compliance_tone_approved` is its verdict.
+- `linter_passed` is `null`, not `true`, when the linter did not run.
+
+**Evidence verdicts**
+- A failed AWS read is still recorded in the vault, but no quote of it verifies. When part of a result was not read, only the values that were read can be quoted.
+- Quotes from Prowler and Security Hub records must be whole lines. Records stored before this change still match by substring.
+- The CloudTrail check passes only if the trail logs all management events, and sees multi-region trails homed in other regions. It needs `cloudtrail:GetEventSelectors`; without it an otherwise compliant trail is UNKNOWN.
+- The KMS, GuardDuty and IAM Access Analyzer results name the one region they read. A region with no enabled customer-managed symmetric KMS key is UNKNOWN, not a pass.
+
+**Review work in the UI**
+- Unsaved review text and the reviewer's name survive switching audits, and a failed action is reported even after switching. Text written about an artifact is dropped once that artifact is re-run.
+- Saved decisions can be read back. If a newer decision was recorded while a form was open, replacing it has to be confirmed.
+- A control without a working paper has its own card, with the usual decision controls.
+- An audit or audit list that cannot be loaded or updated says so and offers a retry.
+- The New Audit dialog can be closed while a launch is pending. A launch that then fails is reported, and the form stays filled in.
+
+**LLM calls**
+- A call is tried up to three times when the connection fails or the provider answers HTTP 408, 429, 500, 502, 503, 504 or 529. Read timeouts are not retried.
+- A reply cut off at a token limit, or an error inside an HTTP 200 reply, stops the phase with an error that says so.
+- OpenRouter requests are sent with `max_tokens` 8192, because it otherwise reserves the full context window and can refuse a low balance with HTTP 402.
 
 ## v0.2.0 — 2026-11-21
 

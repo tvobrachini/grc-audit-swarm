@@ -71,7 +71,7 @@ def _finding(control_id: str, result: str = "Not tested", **kw) -> dict:
         ("No S3 bucket is publicly accessible.", "s3_public_access"),
         ("Quarterly user access review signed off.", "access_review"),
         ("Program changes are approved by the CAB.", "change_management"),
-        ("CloudTrail is enabled in all regions.", "logging_monitoring"),
+        ("CloudTrail is enabled in all regions.", "cloudtrail_logging"),
     ],
 )
 def test_mapping_by_control_text(description, area):
@@ -81,11 +81,11 @@ def test_mapping_by_control_text(description, area):
     assert m["text_source"] == "racm_control"
 
 
-def test_root_mfa_maps_to_root_not_iam_mfa_even_citing_the_mfa_tool():
+def test_root_mfa_is_not_scored_as_iam_mfa_even_citing_the_mfa_tool():
     controls = _controls(("R-1", "MFA is enabled on the AWS root account."))
     f = _finding("R-1", "No exception", vault_id_reference="v-mfa")
     m = map_finding(f, controls, VAULT, KEY, S10)
-    assert m["area"] == "root_account"
+    assert (m["area"], m["other_areas"]) == ("root_mfa", [])
     assert m["scores"]["iam_mfa"]["evidence_match"] is True
 
 
@@ -120,24 +120,22 @@ def test_control_missing_from_racm_falls_back_to_the_finding_text():
 
 
 def test_specific_keywords_outweigh_generic_ones():
-    controls = _controls(("T-1", "Backup of the CloudTrail logs."))  # 5 vs 6
-    assert (
-        map_finding(_finding("T-1"), controls, {}, KEY, S01)["area"]
-        == "logging_monitoring"
-    )
-    controls = _controls(("T-2", "encrypt backups"))  # 6 vs 5
-    assert (
-        map_finding(_finding("T-2"), controls, {}, KEY, S01)["area"]
-        == "encryption_at_rest"
-    )
+    controls = _controls(("T-1", "Backup jobs are monitored."))  # 5 vs 2
+    m = map_finding(_finding("T-1"), controls, {}, KEY, S01)
+    assert (m["area"], m["other_areas"]) == ("backup_recovery", [])
+    controls = _controls(("T-2", "encrypt backups"))  # 6 vs 5: both are specific
+    m = map_finding(_finding("T-2"), controls, {}, KEY, S01)
+    assert m["area"] is None
+    assert m["other_areas"] == ["encryption_at_rest", "backup_recovery"]
 
 
-def test_tie_is_resolved_by_catalogue_order_and_flagged_ambiguous():
+def test_tie_is_flagged_ambiguous_and_left_to_a_check_by_hand():
     controls = _controls(("T-3", "Monitor deployments"))  # 2 vs 2
     m = map_finding(_finding("T-3"), controls, {}, KEY, S01)
-    assert m["area"] == "change_management"
+    assert m["area"] is None
+    assert m["other_areas"] == ["change_management", "log_review"]
     assert m["ambiguous"] is True
-    assert m["tied_areas"] == ["change_management", "logging_monitoring"]
+    assert m["tied_areas"] == ["change_management", "log_review"]
 
 
 # ── Finding scores ──────────────────────────────────────────────────────────
