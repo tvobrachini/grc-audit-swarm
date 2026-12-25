@@ -740,6 +740,18 @@ def _incomplete_collections_section(collections: Mapping[str, str]) -> list[str]
     return lines
 
 
+def _evidence_file_section(ctx: ExportContext) -> list[str]:
+    return [
+        "## Evidence Records",
+        "",
+        "The records the findings cite, with the text of each one that verifies "
+        "and its digest, are in a separate "
+        f"file, `{export_filename(ctx, 'evidence', 'zip')}` "
+        f"(`GET /api/sessions/{ctx.session_id}/export/evidence.zip`).",
+        "",
+    ]
+
+
 _WRITEUP_PARTS = ("criteria", "condition", "cause", "effect", "recommendation")
 _AGREEMENT_TEXT = {
     "agree": "Management agrees",
@@ -935,13 +947,15 @@ def report_markdown(
     unsupported: Mapping[str, str] | None = None,
     accepted_passes: Collection[str] = (),
     collections: Mapping[str, str] | None = None,
+    cites_evidence: bool = False,
 ) -> str:
     """``unverified``: controls whose quote does not verify now, or None if the
     working papers could not be read. ``accepted``: controls whose unverified
     quote an override accepted. ``unsupported``: controls whose evidence cannot
     support their "No exception", with the reason; ``accepted_passes``: those an
     override accepted. ``collections``: controls whose cited record was not
-    collected in full, with its status."""
+    collected in full, with its status. ``cites_evidence``: the findings cite
+    vault records, which the evidence export holds."""
     exec_summary_heading = (
         "## Executive Summary (AI-drafted summary)"
         if _has_reviewer_decisions(view)
@@ -968,6 +982,7 @@ def report_markdown(
         *_unverified_quotes_section(unverified, accepted),
         *_unsupported_passes_section(unsupported or {}, accepted_passes),
         *_incomplete_collections_section(collections or {}),
+        *(_evidence_file_section(ctx) if cites_evidence else []),
         *(_finding_review_section(view) if view else []),
         "## Approval Trail",
         "",
@@ -1008,7 +1023,11 @@ def oscal_json(
     approval trail; it validates against NIST's official OSCAL
     assessment-results JSON schema (see tests/test_oscal_ar.py).
     """
-    from swarm.evidence import EvidenceAssuranceProtocol, collection_status
+    from swarm.evidence import (
+        EvidenceAssuranceProtocol,
+        collection_status,
+        read_evidence,
+    )
     from swarm.oscal_ar import build_assessment_results
 
     document = build_assessment_results(
@@ -1030,6 +1049,10 @@ def oscal_json(
             vid, quote, session_id=ctx.session_id
         ),
         collection_status=lambda vid: collection_status(vid, session_id=ctx.session_id),
+        text_exported=lambda vid: bool(
+            (record := read_evidence(vid, session_id=ctx.session_id, cited=True))
+            and record.verified
+        ),
         trail_verification=trail_verification,
     )
     return json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")

@@ -382,7 +382,13 @@ class TestAccess:
 
 # ── Trail verification at export ────────────────────────────────────────────
 
-ALL_EXPORTS = ["racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json"]
+ALL_EXPORTS = [
+    "racm.xlsx",
+    "working-papers.xlsx",
+    "report.md",
+    "oscal.json",
+    "evidence.zip",
+]
 
 
 def _chained_session(*, cache: bool = True) -> tuple[str, AuditFlow]:

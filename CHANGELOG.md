@@ -11,6 +11,11 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - The evaluation harness ignores configured AWS endpoints (`AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in a config file). Before, its calls went to such an endpoint instead of the simulated account.
 - The generation record and the approval trail hold the evidence source and whether the setting was on, and the trail also names the QA model.
 
+**Evidence records**
+- `GET /api/sessions/{id}/evidence/{vault_id}` returns one evidence record of an audit: its text as stored, source, operation, region, collection time, caller, collection status, the lines that rest on a failed read, the digest and whether it verifies now, and the findings that cite it with the lines of their quotes. An unknown ID, a malformed ID and a record of another audit get the same 404. A record that does not verify is returned without its text, with the reason.
+- `GET /api/sessions/{id}/export/evidence.zip` holds every record that a finding cites: `evidence.md` with the fields above and how to recompute the digests, and one text file per record. Records that are missing or do not verify are listed. It follows the same trail checks as the other exports. `report.md` and `oscal.json` point to it.
+- A stored record with a field of the wrong type no longer makes the quote check fail with a 500. It does not verify.
+
 **Choice of the drafting provider**
 - `LLM_PROVIDER` names the provider that drafts. With more than one provider configured and no `LLM_PROVIDER`, a phase or an evaluation stops with an error that lists them. Before, `OLLAMA_MODEL`, `NVIDIA_API_KEY` or `OPENROUTER_API_KEY` silently replaced Gemini. A setup with one provider works as before.
 
