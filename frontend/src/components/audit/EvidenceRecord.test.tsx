@@ -147,6 +147,19 @@ describe("evidence record", () => {
     ]);
   });
 
+  it.each([`${QUOTE}\n`, `\n${QUOTE}`])("highlights only the text of %j", async (quote) => {
+    getRecord.mockResolvedValue(
+      record({ citations: [{ control_id: "CTRL-001", quote, quote_lines: [[3, 3]] }] })
+    );
+    const { dialog } = await open(quote);
+    await within(dialog).findByText(/Quote cited by CTRL-001: line 3/);
+    expect(dialog.querySelector("mark")).toHaveTextContent(
+      `(quote starts: ${QUOTE} quote ends)`
+    );
+    expect(dialog.querySelector("mark")!.previousSibling).toHaveTextContent("");
+    expect(dialog.querySelector("mark")!.nextSibling).toHaveTextContent(",");
+  });
+
   it("marks the lines that rest on a failed read in words", async () => {
     const { dialog } = await open();
     const failed = await within(dialog).findByRole("group", {

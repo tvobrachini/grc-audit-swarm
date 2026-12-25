@@ -30,13 +30,15 @@ interface Mark {
  * whole lines whatever the spaces around them; those are highlighted whole. */
 function quoteMarks(lines: string[], quote: string, places: LineRange[]): Map<number, Mark[]> {
   const marks = new Map<number, Mark[]>();
+  // As in _quote_lines (src/swarm/evidence.py): a line break at an end is no line.
+  const wanted = quote.replace(/^[\r\n]+|[\r\n]+$/g, "");
   let from = 0;
   places.forEach(([first, last], i) => {
     const text = lines.slice(first - 1, last).join("\n");
     if (places[i - 1]?.[0] !== first) from = 0;
-    const found = text.indexOf(quote, from);
+    const found = text.indexOf(wanted, from);
     const start = found < 0 ? 0 : found;
-    const end = found < 0 ? text.length : found + quote.length;
+    const end = found < 0 ? text.length : found + wanted.length;
     from = end;
     let offset = 0;
     for (let n = first; n <= last; n++) {
