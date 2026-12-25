@@ -53,7 +53,8 @@ export interface TrailEntry {
 /** Result of recomputing the approval trail's hash chain
  * (GET /api/sessions/{id}/trail/verify). `status` is one of ok |
  * legacy_unchained | broken | truncated | anchor_mismatch | unkeyed |
- * key_unavailable | artifact_changed | decision_changed. `ok` is true only for "ok". */
+ * key_unavailable | artifact_changed | decision_changed | approval_missing.
+ * `ok` is true only for "ok". */
 export interface TrailVerification {
   ok: boolean;
   status: string;
@@ -444,11 +445,18 @@ export const api = {
         { method: "POST", body: JSON.stringify({ phase, human_id, reason }) },
         reviewerHeaders()
       ),
-    /** At Gate 3, phase 3 reworks the report and 2 goes back to fieldwork. */
-    returnForRework: (id: string, phase: number, human_id: string, notes: string) =>
+    /** `gate` is the gate the form was opened at: phase 2 with gate 3 sends the
+     * audit back to fieldwork, and with gate 2 is refused once Gate 2 is approved. */
+    returnForRework: (
+      id: string,
+      phase: number,
+      human_id: string,
+      notes: string,
+      gate: number
+    ) =>
       request<SessionSummary>(
         `/api/sessions/${id}/return`,
-        { method: "POST", body: JSON.stringify({ phase, human_id, notes }) },
+        { method: "POST", body: JSON.stringify({ phase, human_id, notes, gate }) },
         reviewerHeaders()
       ),
     verifyTrail: (id: string) =>

@@ -108,7 +108,8 @@ function ApprovalGateInner({ session }: Props) {
         session.session_id,
         reworkPhase,
         name.trim(),
-        notes.trim()
+        notes.trim(),
+        gateInfo.gate
       ),
     onSuccess: () => {
       clearDrafts(draftKey);
@@ -117,6 +118,7 @@ function ApprovalGateInner({ session }: Props) {
           ? {
               ...old,
               status: `RUNNING_PHASE_${reworkPhase}`,
+              phase: reworkPhase,
               needs_input: false,
               final_report: toFieldwork ? null : old.final_report,
             }
@@ -234,8 +236,8 @@ function ApprovalGateInner({ session }: Props) {
           {toFieldwork && (
             <p className="mb-3 text-xs text-amber-300">
               The report draft is dropped and Gate 2 must be approved again on the
-              new working papers. Decisions recorded at Gates 2 and 3, including
-              management responses, no longer count and must be entered again.
+              new working papers. Decisions on papers or a report that changed,
+              including management responses, must be entered again.
             </p>
           )}
           <label className="mb-1 block text-xs font-medium text-red-300">

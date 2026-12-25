@@ -69,6 +69,16 @@ describe("AuditTrailPane", () => {
     expect(screen.getByText(/First problem at entry 2/)).toBeInTheDocument();
   });
 
+  it("renders an 'approval_missing' badge that names the gate", () => {
+    const detail = "There is a report, but no approval at Gate 2 (Fieldwork).";
+    const session = makeSession({
+      trail_verification: verification({ status: "approval_missing", detail }),
+    });
+    render(<AuditTrailPane session={session} />);
+    expect(screen.getByText("Gate approval missing")).toBeInTheDocument();
+    expect(screen.getByText(detail)).toBeInTheDocument();
+  });
+
   it("renders an 'anchor_mismatch' badge", () => {
     const session = makeSession({
       trail_verification: verification({ status: "anchor_mismatch" }),

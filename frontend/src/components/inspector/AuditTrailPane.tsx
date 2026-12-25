@@ -184,6 +184,14 @@ const BADGE_CONFIG: Record<
       "The hash chain is intact, but a reviewer decision no longer matches " +
       "the digest sealed by the gate approval that covered it.",
   },
+  approval_missing: {
+    label: "Gate approval missing",
+    icon: ShieldAlert,
+    color: "text-red-400 border-red-700/40 bg-red-900/10",
+    tooltip:
+      "The audit has a report that does not rest on an approval of every " +
+      "earlier gate.",
+  },
 };
 
 function VerificationBadge({ verification }: { verification: TrailVerification }) {
@@ -206,6 +214,9 @@ function VerificationBadge({ verification }: { verification: TrailVerification }
       <div>
         <p className="font-semibold">{cfg.label}</p>
         <p className="mt-0.5 text-[11px] opacity-80">{cfg.tooltip}</p>
+        {verification.status === "approval_missing" && (
+          <p className="mt-0.5 text-[11px] opacity-80">{verification.detail}</p>
+        )}
         {verification.first_broken_index != null && (
           <p className="mt-0.5 text-[11px] opacity-80">
             First problem at entry {verification.first_broken_index}.
