@@ -39,6 +39,9 @@ export interface TrailEntry {
   artifact_digest?: string;
   /** Control IDs, comma-joined, or a JSON list when an ID is blank or holds a comma. */
   unverified_controls?: string;
+  /** "No exception" findings accepted though the evidence does not support
+   * them; same format. */
+  unsupported_passes?: string;
   /** RACM controls accepted without a working paper; same format. */
   missing_findings?: string;
   decision_id?: string;
@@ -245,6 +248,17 @@ export interface AppConfig {
   demo_mode: boolean;
   /** True when the server requires per-reviewer tokens (ADR-012). */
   reviewer_tokens?: boolean;
+}
+
+export interface EvidenceCheck {
+  vault_id: string;
+  verified: boolean;
+  /** How much of the record's collection succeeded: complete | partial |
+   * failed. Absent for a record that does not say. */
+  collection_status?: string;
+  /** Why the record and quote cannot support a "No exception"; completes a
+   * sentence that starts with the conclusion. Absent when they can. */
+  pass_objection?: string;
 }
 
 export interface AuditEvent {
@@ -487,7 +501,7 @@ export const api = {
   },
   evidence: {
     verify: (vault_id: string, exact_quote: string, session_id?: string) =>
-      request<{ vault_id: string; verified: boolean }>("/api/evidence/verify", {
+      request<EvidenceCheck>("/api/evidence/verify", {
         method: "POST",
         body: JSON.stringify({ vault_id, exact_quote, session_id }),
       }),
