@@ -54,10 +54,10 @@ describe("ReportView", () => {
     expect(screen.getByText(/reviewer's classification/)).toBeInTheDocument();
   });
 
-  it("asks for a scope limitation on a control tested for design only", () => {
-    const view = (control_id: string, toe_conclusion: string) => {
+  it("asks for a scope limitation on a control tested for design or operation only", () => {
+    const view = (control_id: string, toe_conclusion: string, tod_conclusion = "Effective") => {
       const conclusions = {
-        tod_conclusion: "Effective",
+        tod_conclusion,
         toe_conclusion,
         result: "No exception",
         preliminary_deficiency: false,
@@ -69,13 +69,18 @@ describe("ReportView", () => {
       phase: 3,
       final_report: { executive_summary: "Summary." },
       effective: makeEffective({
-        findings: [view("CTRL-01", "Not tested"), view("CTRL-02", "Effective")],
+        findings: [
+          view("CTRL-01", "Not tested"),
+          view("CTRL-02", "Effective"),
+          view("CTRL-03", "Effective", "Not tested"),
+        ],
       }),
     });
     renderWithClient(<ReportView session={session} />);
     expect(document.getElementById("decision-finding-CTRL-01")).toBeInTheDocument();
     expect(document.getElementById("decision-finding-CTRL-02")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: /record scope limitation/i })).toHaveLength(1);
+    expect(document.getElementById("decision-finding-CTRL-03")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /record scope limitation/i })).toHaveLength(2);
   });
 
   it("renders nothing about deficiencies when there are none", () => {

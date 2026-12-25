@@ -49,6 +49,7 @@ from swarm.state.repository import FlowRepository
 
 AUTH = {"Authorization": "Bearer test-token"}
 DESIGN_ONLY = "No exception (design only; operation not tested)"
+OPERATION_ONLY = "No exception (operation only; design not tested)"
 PREPARER = "Pat Preparer"
 IN_CHARGE = "Ivan In-Charge"
 MANAGER = "Mona Manager"
@@ -149,24 +150,57 @@ class TestPolicy:
         assert not policy.finding_needs_scope_limitation("Exception", True)
 
     @pytest.mark.parametrize(
-        "result,toe,key,needed",
+        "result,tod,toe,key,needed,shown",
         [
-            ("No exception", "Not tested", True, True),
-            ("No exception", "Not tested", False, False),
-            ("No exception", "Effective", True, False),
-            ("Exception", "Not tested", True, False),
+            ("No exception", "Effective", "Not tested", True, True, DESIGN_ONLY),
+            ("No exception", "Effective", "Not tested", False, False, DESIGN_ONLY),
+            ("No exception", "Not tested", "Effective", True, True, OPERATION_ONLY),
+            ("No exception", "Not tested", "Effective", False, False, OPERATION_ONLY),
+            ("No exception", "Effective", "Effective", True, False, "No exception"),
+            ("Exception", "Effective", "Not tested", True, False, "Exception"),
+            ("Exception", "Not tested", "Ineffective", True, False, "Exception"),
+            ("Not tested", "Not tested", "Not tested", True, True, "Not tested"),
         ],
     )
-    def test_untested_operation_needs_a_scope_limitation(
-        self, result, toe, key, needed
+    def test_an_untested_part_needs_a_scope_limitation(
+        self, result, tod, toe, key, needed, shown
     ):
         assert (
-            policy.finding_needs_scope_limitation(result, key, toe_conclusion=toe)
+            policy.finding_needs_scope_limitation(
+                result, key, tod_conclusion=tod, toe_conclusion=toe
+            )
             is needed
         )
-        shown = policy.result_text(result, toe)
-        design_only = result == "No exception" and toe == "Not tested"
-        assert shown == (DESIGN_ONLY if design_only else result)
+        assert policy.result_text(result, tod, toe) == shown
+
+    def test_a_control_tested_for_operation_only(self):
+        flow = _at_gate_3()
+        papers = flow.state.working_papers
+        assert papers is not None
+        raw = papers.findings[0].model_dump()
+        raw |= {"tod_conclusion": "Not tested", "toe_conclusion": "Effective"}
+        raw |= {"result": None, "exceptions_noted": 0}
+        papers.findings[0] = type(papers.findings[0]).model_validate(raw)
+        [missing] = [
+            m
+            for m in flow.effective_view().missing_for_gate["3"]
+            if m.subject_id == "CTRL-01"
+        ]
+        assert missing.required == ["scope_limitation"]
+        assert missing.reason.startswith("Design of a key control not tested")
+        _decide(flow, "scope_limitation", "CTRL-01", rationale="Design not tested.")
+        assert flow.state.final_report is not None
+        ctx = ExportContext("sid", "Demo", flow.state.status)
+        doc = json.loads(
+            oscal_json(flow.state.final_report, papers, flow.state.racm_plan, [], ctx)
+        )
+        [finding] = [
+            f
+            for f in doc["assessment-results"]["results"][0]["findings"]
+            if f["title"].startswith("CTRL-01")
+        ]
+        assert finding["title"] == f"CTRL-01: {OPERATION_ONLY}"
+        assert "design was not tested" in finding["target"]["status"]["remarks"]
 
     @pytest.mark.parametrize("dtype", sorted(policy.PREPARER_EXCLUDED_DECISIONS))
     def test_preparer_excluded(self, dtype):
@@ -929,7 +963,7 @@ class TestEffectiveViewAndExports:
             ):
                 flow.record_decision(decided_by=MANAGER, **body)
 
-        def old_rule(result, key, has_paper=True, toe_conclusion=None):
+        def old_rule(result, key, has_paper=True, **conclusions):
             return not has_paper or bool(key and result == "Not tested")
 
         with patch.object(policy, "finding_needs_scope_limitation", old_rule):

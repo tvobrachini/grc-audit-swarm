@@ -1,5 +1,7 @@
 /** Helpers over the backend AuditStatus strings (src/swarm/state/machine.py). */
 
+import type { FindingConclusions } from "@/api/client";
+
 export type PhaseProblem = { kind: "qa_rejected" | "error"; phase: number };
 
 /** QA_REJECTED_PHASE_n / ERROR_PHASE_n → {kind, phase}; otherwise null. */
@@ -27,19 +29,22 @@ export const DECISION_LABELS: Record<string, string> = {
   remediation_verification: "Remediation verification",
 };
 
-/** Whether "No exception" rests on the design alone. Mirrors
- * swarm.review_policy.design_only. */
-function designOnly(result: string, toe?: string | null): boolean {
-  return result === "No exception" && toe === "Not tested";
+/** What "No exception" leaves out ("" if nothing). Mirrors
+ * swarm.review_policy.untested_part. */
+function untestedPart(result: string, tod?: string | null, toe?: string | null): string {
+  if (result !== "No exception") return "";
+  if (toe === "Not tested") return "design only; operation not tested";
+  return tod === "Not tested" ? "operation only; design not tested" : "";
 }
 
 /** The result as shown to people. Mirrors swarm.review_policy.result_text. */
-export function resultText(result: string, toe?: string | null): string {
-  return designOnly(result, toe) ? `${result} (design only; operation not tested)` : result;
+export function resultText(result: string, tod?: string | null, toe?: string | null): string {
+  const part = untestedPart(result, tod, toe);
+  return part ? `${result} (${part})` : result;
 }
 
 /** Whether a finding can be reported as a scope limitation. Mirrors
  * swarm.review_policy.scope_limitation_allowed. */
-export function leavesUntested(result: string, toe?: string | null): boolean {
-  return result === "Not tested" || designOnly(result, toe);
+export function leavesUntested({ result, tod_conclusion, toe_conclusion }: FindingConclusions) {
+  return result === "Not tested" || untestedPart(result, tod_conclusion, toe_conclusion) !== "";
 }

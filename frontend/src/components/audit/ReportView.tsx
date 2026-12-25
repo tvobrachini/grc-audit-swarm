@@ -209,18 +209,18 @@ export function ReportView({ session, onOpenFinding }: Props) {
   );
 }
 
-/** Controls not tested, or tested for design only, where Gate 3 asks for a scope limitation decision
- * (always for a key control). Shown here as well as on the findings board,
+/** Controls not tested, or tested for design or operation only, where Gate 3
+ * asks for a scope limitation decision (always for a key control). Shown here as well as on the findings board,
  * next to the report that has to state them. */
 function ScopeLimitations({ session }: { session: SessionDetail }) {
   const untested = (session.effective?.findings ?? []).filter((f) =>
-    leavesUntested(f.effective.result, f.effective.toe_conclusion)
+    leavesUntested(f.effective)
   );
   if (untested.length === 0) return null;
   return (
     <div className="space-y-2">
       <p className="text-[11px] font-semibold text-[var(--color-text-muted)]">
-        Controls not tested, or tested for design only — scope limitations
+        Controls not tested, or tested for design or operation only — scope limitations
       </p>
       {untested.map((f) => (
         <div key={f.control_id} id={`decision-finding-${f.control_id}`} className="space-y-1">

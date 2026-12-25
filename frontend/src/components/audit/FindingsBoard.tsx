@@ -132,8 +132,8 @@ function FindingCard({
   // Once opened, the body is hidden rather than unmounted when the card is
   // collapsed, so a half-written challenge survives.
   const [opened, setOpened] = useState(open);
-  // Without a colour of its own: a result that rests on the design is not green.
-  const shown = resultText(result, toeConclusion);
+  // Without a colour of its own: a result that rests on one part is not green.
+  const shown = resultText(result, todConclusion, toeConclusion);
   const cfg = resultConfig(shown);
 
   return (
@@ -305,6 +305,8 @@ export function FindingsBoard({ session }: Props) {
 
   const effectiveResult = (f: AuditFinding) =>
     effectiveByControl.get(f.control_id)?.effective.result ?? f.result ?? "Not tested";
+  const effectiveTod = (f: AuditFinding) =>
+    effectiveByControl.get(f.control_id)?.effective.tod_conclusion ?? f.tod_conclusion;
   const effectiveToe = (f: AuditFinding) =>
     effectiveByControl.get(f.control_id)?.effective.toe_conclusion ?? f.toe_conclusion;
   const effectiveDeficiency = (f: AuditFinding) => {
@@ -314,7 +316,7 @@ export function FindingsBoard({ session }: Props) {
 
   const counts = findings.reduce(
     (acc, f) => {
-      const key = resultText(effectiveResult(f), effectiveToe(f));
+      const key = resultText(effectiveResult(f), effectiveTod(f), effectiveToe(f));
       acc[key] = (acc[key] ?? 0) + 1;
       return acc;
     },

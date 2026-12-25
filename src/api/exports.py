@@ -291,7 +291,9 @@ def decided_by_text(ref: DecisionRef) -> str:
 
 
 def _result_text(f: AuditFindingSchema | FindingConclusions) -> str:
-    return review_policy.result_text(_text(f.result), _text(f.toe_conclusion))
+    return review_policy.result_text(
+        _text(f.result), _text(f.tod_conclusion), _text(f.toe_conclusion)
+    )
 
 
 def _draft_text(view: FindingView) -> str:

@@ -113,6 +113,7 @@ describe("FindingsBoard", () => {
           { ...base, control_id: "C1", tod_conclusion: "Effective", toe_conclusion: "Not tested", result: "No exception" },
           { ...base, control_id: "C2", tod_conclusion: "Effective", toe_conclusion: "Effective", result: "No exception" },
           { ...base, control_id: "C3", tod_conclusion: "Not tested", toe_conclusion: "Not tested", result: "Not tested" },
+          { ...base, control_id: "C4", tod_conclusion: "Not tested", toe_conclusion: "Effective", result: "No exception" },
         ])}
       />
     );
@@ -122,6 +123,9 @@ describe("FindingsBoard", () => {
     expect(screen.getByRole("button", { name: /^C1/ })).toHaveTextContent(designOnly);
     expect(screen.getByRole("button", { name: /^C2/ })).not.toHaveTextContent("design only");
     expect(screen.getByText(`1 × ${designOnly}`)).toBeInTheDocument();
+    const operationOnly = "No exception (operation only; design not tested)";
+    expect(screen.getByRole("button", { name: /^C4/ })).toHaveTextContent(operationOnly);
+    expect(screen.getByText(`1 × ${operationOnly}`)).toBeInTheDocument();
     expect(screen.getByText("1 × No exception")).toBeInTheDocument();
   });
 

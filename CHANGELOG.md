@@ -7,8 +7,8 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Consistent conclusions at Gate 3**
 - Gate 3 refuses the engagement conclusion "Satisfactory" while the classification of record of any deficiency is Material Weakness or, on the risk rating scale, High. The refusal names the deficiency. It checks the decisions in force at approval, so a classification raised after the conclusion was recorded counts too. No other combination is restricted.
 - The engagement conclusion form no longer preselects "Satisfactory". Nothing is selected, and saving needs a choice.
-- A control with an effective design whose operation was not tested is shown as "No exception (design only; operation not tested)" in the sign-off table of `report.md`, the spreadsheets, the OSCAL finding title and the findings board. The stored result and the OSCAL `result` prop stay "No exception".
-- Gate 3 needs a scope limitation for a key control tested for design only, as for one not tested at all. An Exception still needs none: it is reported as a deficiency. Audits already completed verify and export as before.
+- A control with an effective design whose operation was not tested is shown as "No exception (design only; operation not tested)", and one with effective operation whose design was not tested as "No exception (operation only; design not tested)", in the sign-off table of `report.md`, the spreadsheets, the OSCAL finding title and the findings board. The stored result and the OSCAL `result` prop stay "No exception".
+- Gate 3 needs a scope limitation for a key control tested for design or operation only, as for one not tested at all. An Exception still needs none: it is reported as a deficiency. Audits already completed verify and export as before.
 
 **Evaluation answer key v1.1.0**
 - `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. The owner signed it off on 2026-12-25 (`answer_key.v1.1.signoff.md`) and it is now the default. v1.0.0 is unchanged and can still be selected with `--answer-key`.

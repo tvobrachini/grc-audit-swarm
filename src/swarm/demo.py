@@ -514,7 +514,7 @@ def demo_final_report(
         papers = demo_working_papers(theme)
     counts: dict[str, int] = {}
     for f in papers.findings:
-        shown = result_text(str(f.result), str(f.toe_conclusion))
+        shown = result_text(str(f.result), str(f.tod_conclusion), str(f.toe_conclusion))
         counts[shown] = counts.get(shown, 0) + 1
     tally = ", ".join(f"{n} × {res}" for res, n in sorted(counts.items())) or "none"
     # Same rule as linters.deficiency_completeness, which Gate 3 enforces.

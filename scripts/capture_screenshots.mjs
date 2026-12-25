@@ -167,7 +167,7 @@ async function recordGate2Decisions(page, authHeader, sessionId, decidedBy) {
 }
 
 /** Same idea for Gate 3: a classification for every deficiency, a scope
- * limitation for every key control not tested or tested for design only, and
+ * limitation for every key control not tested or tested for design or operation only, and
  * the engagement conclusion. */
 async function recordGate3Decisions(page, authHeader, sessionId, decidedBy) {
   const detail = await apiFetch(page, authHeader, `/api/sessions/${sessionId}`);

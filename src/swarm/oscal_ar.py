@@ -868,10 +868,14 @@ def _build_observations_and_findings(
                 "Design and implementation only: operating effectiveness over "
                 "the period was not tested."
             )
+        elif satisfied and tod == DesignConclusion.NOT_TESTED:
+            status["remarks"] = ctx.markup(
+                "Operating effectiveness only: the design was not tested."
+            )
         finding: dict[str, Any] = {
             "uuid": element_uuid(ctx.sid, "finding", key),
             "title": ctx.markup(
-                f"{_line(f.control_id)}: {result_text(result_of_record, toe)}"
+                f"{_line(f.control_id)}: {result_text(result_of_record, tod, toe)}"
             ),
             "description": ctx.markup(f.test_conclusion),
             "props": _props(
