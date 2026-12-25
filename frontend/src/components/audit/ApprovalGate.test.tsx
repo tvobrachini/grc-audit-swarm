@@ -90,9 +90,92 @@ describe("ApprovalGate", () => {
         "s1",
         1,
         "M. Alvarez",
-        "Fix the sample size."
+        "Fix the sample size.",
+        1
       )
     );
+  });
+
+  describe("at Gate 3", () => {
+    const openReturn = async () => {
+      const user = userEvent.setup();
+      mockedApi.sessions.returnForRework.mockReturnValue(new Promise(() => {}));
+      const session = makeSession({ status: "WAITING_HUMAN_GATE_3", phase: 3 });
+      const client = newTestQueryClient();
+      client.setQueryDefaults(["session"], { gcTime: Infinity });
+      renderWithClient(<ApprovalGate session={session} />, client);
+      client.setQueryData(["session", "s1"], { ...session, final_report: {} });
+      await user.type(screen.getByPlaceholderText("Your name / ID"), "M. Alvarez");
+      await user.click(screen.getByRole("button", { name: /return for rework/i }));
+      await user.type(screen.getByPlaceholderText(/what must change/i), "Larger sample.");
+      return { user, client };
+    };
+
+    it("reworks the report unless fieldwork is chosen", async () => {
+      const { user } = await openReturn();
+      expect(screen.getByLabelText(/what needs rework/i)).toHaveValue("3");
+      expect(screen.queryByText(/must be entered again/i)).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /^return for rework$/i }));
+      const call = ["s1", 3, "M. Alvarez", "Larger sample.", 3];
+      expect(mockedApi.sessions.returnForRework).toHaveBeenCalledWith(...call);
+    });
+
+    it("warns before it sends the audit back to fieldwork", async () => {
+      const { user, client } = await openReturn();
+      mockedApi.sessions.returnForRework.mockResolvedValue({} as never);
+      await user.selectOptions(screen.getByLabelText(/what needs rework/i), "2");
+      const warning = screen.getByText(/must be entered again/i);
+      expect(warning).toHaveTextContent(/report draft is dropped/i);
+      expect(warning).toHaveTextContent(/Gate 2 must be approved again/i);
+      expect(warning).toHaveTextContent(/papers or a report that changed/i);
+      expect(warning).toHaveTextContent(/management responses/i);
+      await user.click(screen.getByRole("button", { name: /^send back to fieldwork$/i }));
+      const call = ["s1", 2, "M. Alvarez", "Larger sample.", 3];
+      expect(mockedApi.sessions.returnForRework).toHaveBeenCalledWith(...call);
+      await waitFor(() =>
+        expect(client.getQueryData(["session", "s1"])).toMatchObject({
+          status: "RUNNING_PHASE_2",
+          phase: 2,
+          final_report: null,
+        })
+      );
+    });
+  });
+
+  it("sends the gate the form was opened at when the audit has moved on", async () => {
+    const user = userEvent.setup();
+    mockedApi.sessions.returnForRework.mockRejectedValue(
+      new ApiError(409, "Cannot return phase 2 (status=WAITING_HUMAN_GATE_3)")
+    );
+    const session = makeSession({ status: "WAITING_HUMAN_GATE_2", phase: 2 });
+    const { rerender } = renderWithClient(<ApprovalGate session={session} />);
+    await user.type(screen.getByPlaceholderText("Your name / ID"), "M. Alvarez");
+    await user.click(screen.getByRole("button", { name: /return for rework/i }));
+    await user.type(screen.getByPlaceholderText(/what must change/i), "Late.");
+
+    // Gate 2 was approved elsewhere and this tab has not heard of it yet.
+    await user.click(screen.getByRole("button", { name: /^return for rework$/i }));
+    const call = ["s1", 2, "M. Alvarez", "Late.", 2];
+    expect(mockedApi.sessions.returnForRework).toHaveBeenCalledWith(...call);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/cannot return phase 2/i);
+
+    // Once it has, the Gate 2 form is gone and nothing carries over to Gate 3.
+    rerender(
+      <QueryClientProvider client={newTestQueryClient()}>
+        <ApprovalGate session={{ ...session, status: "WAITING_HUMAN_GATE_3", phase: 3 }} />
+      </QueryClientProvider>
+    );
+    expect(screen.queryByPlaceholderText(/what must change/i)).not.toBeInTheDocument();
+    expect(mockedApi.sessions.returnForRework).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers fieldwork rework only at Gate 3", async () => {
+    const user = userEvent.setup();
+    renderWithClient(
+      <ApprovalGate session={makeSession({ status: "WAITING_HUMAN_GATE_2" })} />
+    );
+    await user.click(screen.getByRole("button", { name: /return for rework/i }));
+    expect(screen.queryByLabelText(/what needs rework/i)).not.toBeInTheDocument();
   });
 
   it("shows the 409 message verbatim on a blocked approval", async () => {

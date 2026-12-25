@@ -31,6 +31,10 @@ export interface TrailEntry {
   qa_rejection_reason?: string;
   previous_status?: string;
   previous_reason?: string;
+  /** Set on a return to fieldwork: the gate it came from, "Gate 3 (Reporting)". */
+  returned_from?: string;
+  /** Digest of the report draft that return dropped. */
+  discarded_report_digest?: string;
   artifact?: string;
   artifact_digest?: string;
   /** Control IDs, comma-joined, or a JSON list when an ID is blank or holds a comma. */
@@ -49,7 +53,8 @@ export interface TrailEntry {
 /** Result of recomputing the approval trail's hash chain
  * (GET /api/sessions/{id}/trail/verify). `status` is one of ok |
  * legacy_unchained | broken | truncated | anchor_mismatch | unkeyed |
- * key_unavailable | artifact_changed | decision_changed. `ok` is true only for "ok". */
+ * key_unavailable | artifact_changed | decision_changed | approval_missing.
+ * `ok` is true only for "ok". */
 export interface TrailVerification {
   ok: boolean;
   status: string;
@@ -440,10 +445,18 @@ export const api = {
         { method: "POST", body: JSON.stringify({ phase, human_id, reason }) },
         reviewerHeaders()
       ),
-    returnForRework: (id: string, phase: number, human_id: string, notes: string) =>
+    /** `gate` is the gate the form was opened at: phase 2 with gate 3 sends the
+     * audit back to fieldwork, and with gate 2 is refused once Gate 2 is approved. */
+    returnForRework: (
+      id: string,
+      phase: number,
+      human_id: string,
+      notes: string,
+      gate: number
+    ) =>
       request<SessionSummary>(
         `/api/sessions/${id}/return`,
-        { method: "POST", body: JSON.stringify({ phase, human_id, notes }) },
+        { method: "POST", body: JSON.stringify({ phase, human_id, notes, gate }) },
         reviewerHeaders()
       ),
     verifyTrail: (id: string) =>

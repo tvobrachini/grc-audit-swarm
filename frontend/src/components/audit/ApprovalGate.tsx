@@ -69,6 +69,11 @@ function ApprovalGateInner({ session }: Props) {
   const draftKey = `${draftScope(session, gateInfo?.gate)}gate/`;
   const [showReturn, setShowReturn] = useDraft(`${draftKey}showReturn`, false);
   const [notes, setNotes] = useDraft(`${draftKey}notes`, "");
+  const [reworkPhase, setReworkPhase] = useDraft(
+    `${draftKey}reworkPhase`,
+    gateInfo?.gate
+  );
+  const toFieldwork = gateInfo?.gate === 3 && reworkPhase === 2;
   const nameId = useId();
   const { name, setName, token, setToken } = useReviewerIdentity();
   const missing = gateInfo ? missingDecisions(session, gateInfo.gate) : undefined;
@@ -101,15 +106,22 @@ function ApprovalGateInner({ session }: Props) {
     mutationFn: () =>
       api.sessions.returnForRework(
         session.session_id,
-        gateInfo.gate,
+        reworkPhase,
         name.trim(),
-        notes.trim()
+        notes.trim(),
+        gateInfo.gate
       ),
     onSuccess: () => {
       clearDrafts(draftKey);
       qc.setQueryData(["session", session.session_id], (old: SessionDetail | undefined) =>
         old
-          ? { ...old, status: `RUNNING_PHASE_${gateInfo.gate}`, needs_input: false }
+          ? {
+              ...old,
+              status: `RUNNING_PHASE_${reworkPhase}`,
+              phase: reworkPhase,
+              needs_input: false,
+              final_report: toFieldwork ? null : old.final_report,
+            }
           : old
       );
       refresh();
@@ -208,6 +220,26 @@ function ApprovalGateInner({ session }: Props) {
 
       {showReturn && (
         <div className="mt-4 rounded-lg border border-red-700/40 bg-red-900/10 p-3">
+          {gateInfo.gate === 3 && (
+            <label className="mb-3 block text-xs font-medium text-red-300">
+              What needs rework?
+              <select
+                value={reworkPhase}
+                onChange={(e) => setReworkPhase(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] px-2 py-1.5 text-xs text-[var(--color-text-primary)]"
+              >
+                <option value={3}>The report</option>
+                <option value={2}>Fieldwork</option>
+              </select>
+            </label>
+          )}
+          {toFieldwork && (
+            <p className="mb-3 text-xs text-amber-300">
+              The report draft is dropped and Gate 2 must be approved again on the
+              new working papers. Decisions on papers or a report that changed,
+              including management responses, must be entered again.
+            </p>
+          )}
           <label className="mb-1 block text-xs font-medium text-red-300">
             Reviewer notes (required) — fed back to the phase as rework feedback
           </label>
@@ -224,7 +256,7 @@ function ApprovalGateInner({ session }: Props) {
               disabled={!name.trim() || !notes.trim()}
               className="rounded-lg bg-red-700 px-4 py-2 text-sm font-medium text-white hover:bg-red-600 disabled:opacity-50"
             >
-              Return for rework
+              {toFieldwork ? "Send back to fieldwork" : "Return for rework"}
             </button>
             <button
               onClick={() => clearDrafts(draftKey)}
