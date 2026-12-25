@@ -787,6 +787,10 @@ def test_export_404_without_working_papers(demo_client):
     sid = str(uuid.uuid4())
     flow = AuditFlow(initial_status="COMPLETED")
     flow.state.final_report = _rich_report()
+    flow.state.approval_trail = [
+        {"gate": gate, "human": "alice", "timestamp": "2026-01-01T00:00:00+00:00"}
+        for gate in ("Gate 1 (Planning)", "Gate 2 (Fieldwork)")
+    ]
     session_manager.save_session(sid, "x", "ctx")
     FlowRepository().save(sid, flow)
     set_flow(sid, flow)

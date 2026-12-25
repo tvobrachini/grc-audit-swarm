@@ -5,11 +5,14 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 ## Unreleased
 
 **Back to fieldwork from Gate 3**
-- At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest), Gate 2 must be approved again, and decisions on the old drafts, management responses included, have to be entered again.
+- At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2`, `gate: 3` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest) and Gate 2 must be approved again. Decisions on papers or a report that changed, management responses included, have to be entered again.
+- `gate` is the gate the return is made at and defaults to the phase. A Gate 2 return that arrives after Gate 2 was approved is still refused (409).
 - The Gate 3 form asks whether the report or the fieldwork needs rework, and lists what has to be done again before the audit is sent back. The trail pane shows the return and that the earlier Gate 2 approval no longer counts.
 - Trail verification accepts the replaced working papers only with the matching return entry. It now checks every approval that was not cancelled, not only the latest one.
 - Only the approver of the new working papers is kept from approving Gate 3. `report.md` and `oscal.json` show the return and mark or leave out the cancelled approver.
 - Incomplete working papers found at Gate 3 can be sent back to fieldwork; before, they needed a new audit.
+- Gate 2 needs an approval of Gate 1 in the trail, and Gate 3 approvals of Gates 1 and 2, that are not cancelled and match the current artifact. An audit whose saved status had been edited could pass Gate 3 without them, and its trail verified as `ok`. Verification now reports a report without them as `approval_missing`, and such an audit is not exported.
+- `report.md` prints the review notes of every return.
 
 **Fieldwork at Gate 3**
 - At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.

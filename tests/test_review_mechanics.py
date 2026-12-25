@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from flow_builders import (  # type: ignore[import-not-found]
     APPROVED,
+    approve_earlier_gates,
     crew_result,
     make_flow,
     make_papers,
@@ -59,6 +60,7 @@ def _at_gate(phase: int, prepared_by: str = PREPARER) -> AuditFlow:
         flow.state.working_papers = make_verified_papers()
     if phase == 3:
         flow.state.final_report = make_report()
+    approve_earlier_gates(flow, phase)
     flow.machine = AuditStateMachine(AuditStatus(f"WAITING_HUMAN_GATE_{phase}"))
     flow._commit_status()
     return flow
@@ -337,6 +339,7 @@ class TestEvidenceCheck:
 
     def test_override_then_gate_2_approval(self):
         flow = make_flow(2)
+        approve_earlier_gates(flow, 2)
         run_phase(flow, 2, [crew_result(2, APPROVED, make_papers())] * 2)
         flow.override_qa_rejection(2, "Supervisor", "Evidence re-performed manually")
         entry = flow.state.approval_trail[-1]
@@ -363,7 +366,11 @@ class TestEvidenceCheck:
             os.remove(os.path.join(vault_dir, name))
         with pytest.raises(UnverifiedEvidenceError):
             flow.begin_phase_3("Reviewer")
-        assert flow.state.approval_trail[-1]["action"] == "audit_created"
+        # Nothing after the approval of Gate 1.
+        assert [e["action"] for e in flow.state.approval_trail] == [
+            "audit_created",
+            "gate_approval",
+        ]
 
     def test_empty_quote_allowed_only_when_not_tested(self):
         assert unverified_findings([_finding(result="Not tested")]) == []

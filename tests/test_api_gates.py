@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from flow_builders import (  # type: ignore[import-not-found]
     APPROVED,
+    approve_earlier_gates,
     crew_result,
     make_racm,
     make_report,
@@ -76,6 +77,8 @@ def _new_session(
         flow.state.working_papers = make_verified_papers()
     if report:
         flow.state.final_report = make_report()
+    if status == "WAITING_HUMAN_GATE_3":
+        approve_earlier_gates(flow, 3)
     session_manager.save_session(sid, "S3 audit", flow.state.business_context)
     FlowRepository().save(sid, flow)
     if cache:
@@ -160,6 +163,8 @@ class TestApproveIdempotency:
         extra = make_racm().risks[0].controls[0]
         extra.control_id = "CTRL-02"
         flow.state.racm_plan.risks[0].controls.append(extra)
+        flow.state.approval_trail = []
+        approve_earlier_gates(flow, 3)
         resp = _approve(client, sid, gate=3)
         assert resp.status_code == 409
         assert [

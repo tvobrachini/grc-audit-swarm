@@ -65,6 +65,7 @@ from swarm.review_decisions import (
     FindingView,
     with_missing_findings,
 )
+from swarm.review_policy import approved_gate
 from swarm.schema import (
     AuditFindingSchema,
     DesignConclusion,
@@ -990,6 +991,7 @@ def _build_assessment_log(
                 ("decisions-digest", e.get("decisions_digest")),
                 ("identity-source", e.get("identity_source")),
                 ("discarded-report-digest", e.get("discarded_report_digest")),
+                ("approval-cancelled", "true" if i in cancelled else None),
             ),
         }
         details = [
@@ -1005,6 +1007,8 @@ def _build_assessment_log(
             )
             if _line(e.get(k))
         ]
+        if i in cancelled:
+            details.append("No longer counts: the audit was sent back to fieldwork")
         entry["description"] = ctx.markup(
             "\n\n".join([f"{action or 'action'} by {human or 'unknown'}", *details])
         )
@@ -1137,12 +1141,12 @@ def build_assessment_results(
         if known_times
         else (oscal_datetime(sar.metadata.last_modified) if sar else None)
     ) or datetime.now(UTC).isoformat()
+    cancelled = cancelled_approvals(trail)
     gate2_time = next(
         (
-            oscal_datetime(e.get("timestamp"))
-            for e in reversed(trail)
-            if e.get("action") == "gate_approval"
-            and e.get("artifact") == "working_papers"
+            trail_times[i]
+            for i in reversed(range(len(trail)))
+            if approved_gate(trail[i]) == 2 and i not in cancelled
         ),
         None,
     )

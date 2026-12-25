@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from flow_builders import (  # type: ignore[import-not-found]
     APPROVED,
+    approve_earlier_gates,
     crew_result,
     make_flow,
     make_racm,
@@ -123,6 +124,8 @@ def _running(
     flow.state.racm_plan = racm if phase > 1 else None
     flow.state.working_papers = papers
     flow.record_preparer(PREPARER, require_review_decisions=required)
+    if phase == 2:
+        approve_earlier_gates(flow, 2)
     return flow
 
 
@@ -130,6 +133,7 @@ def _saved_at_gate(gate: int, racm, papers=None, report=None, *, required=False)
     """State as an older version could have saved it at ``gate``."""
     flow = _running(3, racm, papers, required=required)
     flow.state.final_report = report
+    approve_earlier_gates(flow, gate)
     flow.machine = AuditStateMachine(AuditStatus(f"WAITING_HUMAN_GATE_{gate}"))
     flow._commit_status()
     return flow
@@ -285,6 +289,7 @@ class TestContradictionsAlwaysBlock:
     def test_saved_state_is_refused_at_the_gate(self, case):
         phase, ids, papers, report, named = _contradiction(case)
         flow = _saved_at_gate(phase, _racm(*ids), papers, report)
+        entries = len(flow.state.approval_trail)
         approve = {
             1: flow.begin_phase_2,
             2: flow.begin_phase_3,
@@ -293,7 +298,7 @@ class TestContradictionsAlwaysBlock:
         with pytest.raises(ReviewBlockedError, match=named):
             approve(MANAGER)
         assert flow.state.status == f"WAITING_HUMAN_GATE_{phase}"
-        assert flow.state.approval_trail[-1]["action"] == "audit_created"
+        assert len(flow.state.approval_trail) == entries
 
 
 class TestControlWithoutWorkingPaper:

@@ -449,7 +449,14 @@ def test_replay_records_the_minimum_reviewer_decisions(replay_results):
                 d["decision_id"] for d in decisions
             }
             assert all(e["identity_source"] == "declared" for e in trail)
-            verify = audit_trail.verify_trail(trail, decisions=decisions)
+            artifacts = {
+                "racm_plan": raw["racm"],
+                "working_papers": raw["working_papers"],
+                "final_report": raw["final_report"],
+            }
+            verify = audit_trail.verify_trail(
+                trail, artifacts=artifacts, decisions=decisions
+            )
             assert verify["ok"], verify
 
 
