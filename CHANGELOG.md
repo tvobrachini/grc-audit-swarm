@@ -4,6 +4,11 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Evaluation answer key v1.1.0**
+- `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. The owner signed it off on 2026-12-25 (`answer_key.v1.1.signoff.md`) and it is now the default. v1.0.0 is unchanged and can still be selected with `--answer-key`.
+- In s01 the key accepts Material Weakness when one evaluation covers both the password policy and user MFA, and the report lists it for a check by hand. For either one alone it is still wrong.
+- The harness runs all nine AWS reads, and an AWS tool added without an answer-key update fails a test.
+
 **Back to fieldwork from Gate 3**
 - At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2`, `gate: 3` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest) and Gate 2 must be approved again. Decisions on papers or a report that changed, management responses included, have to be entered again.
 - `gate` is the gate the return is made at and defaults to the phase. A Gate 2 return that arrives after Gate 2 was approved is still refused (409).
@@ -53,7 +58,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason, and the console shows why a run stopped as soon as it ends.
 - The evaluation stops when the provider refuses a request (HTTP 401, 402 or 403, or that error code in an HTTP 200 reply), as for a bad key or no credit, and names the scenarios it did not run.
 - A crash is no longer counted as a QA rejection, also in the QA catch rate, and a rejection by a code check is told apart from one by the QA model.
-- A control that matches more than one area is listed for a check by hand. It was scored under one area without a word, which could hide a false pass. So is a control matched to an area only by the evidence it cites.
+- A control that covers more than one area is listed for a check by hand and not scored, unless the key expects all of them to fail or all of them to pass. It was scored under one area without a word, which could hide a false pass. A pass on it is a possible false pass in the headline. A control matched to an area only by the evidence it cites is listed too.
+- The control description decides the area, and a weaker mention of an area with another expected result is not dropped. Test steps count only when the description matches none.
+- `Not tested` on the review or approval of a setting is checked by hand. It counted as wrong because a tool reads the setting.
 - The headline counts passes without supporting evidence, such as change management passed on a quote from the password policy, and the findings that match no scored area with how many of them were passed.
 - A phase that stops with an error ends its run, which is reported as incomplete with the reason. What the crew had finished before the error is kept in `run.json`.
 - Each evaluation run writes `racm.xlsx`, `working-papers.xlsx`, `report.md` and a one-page `scoring-sheet.xlsx` for scoring by hand. Files and the summary are written as soon as a run ends, so Ctrl-C keeps the finished runs. A failed write leaves the last good file and is reported in the headline.

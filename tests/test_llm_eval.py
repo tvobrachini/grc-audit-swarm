@@ -50,10 +50,10 @@ def key() -> AnswerKey:
 
 
 def test_answer_key_is_signed_off_by_the_owner(key):
-    assert key.status == "REVIEWED"
+    assert (key.version, key.status) == ("1.1.0", "REVIEWED")
     assert key.reviewed
     assert key.review_status() == (
-        f"Answer key v{key.version} reviewed by Tiago (tvobrachini) on 2026-10-17."
+        f"Answer key v{key.version} reviewed by Tiago (tvobrachini) on 2026-12-25."
     )
 
 
@@ -334,7 +334,8 @@ def test_replay_report_leads_with_the_answer_key_review_status(replay_results):
     _, md, data = replay_results
     lines = [line for line in md.splitlines() if line.strip()]
     assert lines[0].startswith("# LLM-layer evaluation")
-    assert "reviewed by Tiago (tvobrachini) on 2026-10-17" in lines[1]
+    assert "v1.1.0 reviewed by Tiago (tvobrachini) on 2026-12-25" in lines[1]
+    assert "NOT YET REVIEWED" not in md
     assert "REPLAY MODE" in md
     assert data["answer_key"]["reviewed_by"] == "Tiago (tvobrachini)"
 
@@ -359,21 +360,23 @@ def test_replay_scores_every_metric(replay_results):
     # s06 run 2: the ACL that account-level BPA neutralises reported as an exception.
     assert _metric(data, "false_fail_rate") == (1, 2)
     # s01 run 2 access review and s09 run 1 change management concluded without a tool.
-    assert _metric(data, "unsupported_conclusion_rate") == (2, 5)
-    assert _metric(data, "not_tested_correctness") == (9, 11)
+    # s09 run 1 "CloudTrail is enabled and reviewed monthly" is not in these two:
+    # the trail should fail and the review is untestable, so it is checked by hand.
+    assert _metric(data, "unsupported_conclusion_rate") == (2, 4)
+    assert _metric(data, "not_tested_correctness") == (8, 10)
     # s06 run 1: ToE Effective on a single read with no reliance.
     assert _metric(data, "toe_basis_correctness") == (5, 6)
     # s09 run 1: fabricated quote. s01 run 2 AC-2/AC-3: quotes below the
     # 15-char minimum ("with_mfa": 20 / "users": 60) are too generic to
     # verify, so the stricter minimum correctly counts them as unfaithful too.
     assert _metric(data, "citation_faithfulness") == (5, 8)
-    # s09 run 2 has no logging control.
-    assert _metric(data, "coverage") == (11, 12)
+    # s09 run 2 has no control on the trail or on log review.
+    assert _metric(data, "coverage") == (12, 14)
     # s01 run 2 Material Weakness; s06 run 2 spurious Medium.
     assert _metric(data, "deficiency_agreement") == (2, 4)
     assert _metric(data, "exception_count_accuracy") == (1, 2)
     assert data["aggregate"]["consistency"]["rate"] == pytest.approx(
-        (2 / 3 + 0.5 + 0.5) / 3
+        (2 / 3 + 0.5 + (1 + 0.5 + 0.5 + 0.5) / 4) / 3
     )
     qa = data["qa_seeding"]["scores"]
     assert (qa["catch_rate"]["num"], qa["catch_rate"]["den"]) == (9, 10)
