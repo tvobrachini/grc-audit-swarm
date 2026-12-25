@@ -32,6 +32,12 @@ def _isolated_sessions_file(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_named_provider(monkeypatch):
+    """A test names the drafting provider itself, whatever the shell has set."""
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _reviewer_tokens_off(monkeypatch):
     """Per-reviewer tokens (ADR-012) are off unless a test turns them on, and
     no test inherits another's failed-attempt count or cached tokens file."""

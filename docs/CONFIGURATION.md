@@ -4,16 +4,18 @@ Set these in `.env` or in the environment. Compose and `run_monitor.py` read `.e
 
 ## LLM provider
 
-The factory (`src/swarm/llm_factory.py`) uses the first provider that is configured, in this order. If none is set, starting a crew raises a configuration error that lists these variables (`DEMO_MODE` does not need any).
+`LLM_PROVIDER` names the provider of the drafting agents (`src/swarm/llm_factory.py`). It can stay unset while only one provider in this table is configured. With several and no `LLM_PROVIDER`, the phase stops with an error that lists what was found. It also stops when none is configured, or when the named one is not. `DEMO_MODE` needs no provider.
 
-| Order | Variable | Model used |
+| `LLM_PROVIDER` | Variable that configures it | Model used |
 |---|---|---|
-| 1 | `OLLAMA_MODEL` (plus optional `OLLAMA_BASE_URL`, default `http://localhost:11434`) | the local Ollama model you name |
-| 2 | `NVIDIA_API_KEY` (plus optional `NVIDIA_BASE_URL`) | `meta/llama-3.3-70b-instruct` |
-| 3 | `OPENROUTER_API_KEY` | `meta-llama/llama-3.1-8b-instruct`, or `OPENROUTER_MODEL` if set |
-| 4 | `GEMINI_API_KEY` | `gemini-3.8-flash`, or `GEMINI_MODEL` if set |
-| 5 | `OPENAI_API_KEY` | `gpt-4o-mini` |
-| 6 | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| `ollama` | `OLLAMA_MODEL` (plus optional `OLLAMA_BASE_URL`, default `http://localhost:11434`) | the local Ollama model you name |
+| `nvidia_nim` | `NVIDIA_API_KEY` (plus optional `NVIDIA_BASE_URL`) | `meta/llama-3.3-70b-instruct` |
+| `openrouter` | `OPENROUTER_API_KEY` | `meta-llama/llama-3.1-8b-instruct`, or `OPENROUTER_MODEL` if set |
+| `gemini` | `GEMINI_API_KEY` | `gemini-3.8-flash`, or `GEMINI_MODEL` if set |
+| `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` |
+| `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+
+A key that only the QA model uses counts as well: with `GEMINI_API_KEY` for drafting and `QA_LLM_MODEL=openai/...` on `OPENAI_API_KEY`, set `LLM_PROVIDER=gemini` or pass the QA key as `QA_LLM_API_KEY`. `ANTHROPIC_API_KEY` does not count, because Anthropic is available for QA only.
 
 Gemini model names are retired regularly; set `GEMINI_MODEL` if the default stops working.
 

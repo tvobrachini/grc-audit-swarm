@@ -13,42 +13,84 @@ _NVIDIA_DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # thinking of a reasoning model. Used for the Gemini drafter and a separate QA model.
 _THINKING_TIMEOUT_SECONDS = 600
 
-_PROVIDER_ENV_VARS = (
-    "OLLAMA_MODEL",
-    "NVIDIA_API_KEY",
-    "OPENROUTER_API_KEY",
-    "GEMINI_API_KEY",
-    "OPENAI_API_KEY",
-    "GROQ_API_KEY",
-)
+# Drafting provider, as named in LLM_PROVIDER and the generation record, and the
+# variable that configures it.
+_PROVIDER_ENV_VARS = {
+    "ollama": "OLLAMA_MODEL",
+    "nvidia_nim": "NVIDIA_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "groq": "GROQ_API_KEY",
+}
 
 
 class LLMConfigurationError(RuntimeError):
     """Raised when the LLM settings in the environment are missing or contradictory."""
 
 
+def configured_providers() -> dict[str, str]:
+    """Drafting providers whose variable is set, as ``{name: variable}``."""
+    return {
+        name: var
+        for name, var in _PROVIDER_ENV_VARS.items()
+        if os.environ.get(var, "").strip()
+    }
+
+
+def _drafting_provider() -> str:
+    """The provider named by ``LLM_PROVIDER``, or the only one configured.
+
+    Raises:
+        LLMConfigurationError: if ``LLM_PROVIDER`` names an unknown provider or
+            one that is not configured, if it is unset and several are
+            configured, or if none is.
+    """
+    configured = configured_providers()
+    named = os.environ.get("LLM_PROVIDER", "").strip().lower()
+    if named:
+        if named not in _PROVIDER_ENV_VARS:
+            raise LLMConfigurationError(
+                f"LLM_PROVIDER is {named!r}, which is not a drafting provider. Use "
+                f"one of: {', '.join(_PROVIDER_ENV_VARS)}."
+            )
+        if named not in configured:
+            raise LLMConfigurationError(
+                f"LLM_PROVIDER is {named!r}, but {_PROVIDER_ENV_VARS[named]} is not set."
+            )
+        return named
+    if not configured:
+        raise LLMConfigurationError(
+            "No LLM provider configured. Set one of: "
+            + ", ".join(_PROVIDER_ENV_VARS.values())
+            + " (or run with DEMO_MODE=1 to bypass the crews)."
+        )
+    if len(configured) > 1:
+        found = ", ".join(f"{name} ({var})" for name, var in configured.items())
+        raise LLMConfigurationError(
+            f"More than one LLM provider is configured: {found}. Set LLM_PROVIDER "
+            "to the one that drafts, or unset the others."
+        )
+    return next(iter(configured))
+
+
 def get_crew_llm(temperature: float = 0.1, prefer_fast: bool = False) -> LLM:
     """
-    Dynamically instantiate an LLM based on environment variables.
-    Priority:
-      1. Ollama (Local - No limits, zero cost)
-      2. NVIDIA NIM (DeepSeek / Llama 3.3 via H100s)
-      3. OpenRouter (Multi-model provider)
-      4. Gemini (Most generous free-tier TPM)
-      5. OpenAI (Enterprise standard)
-      6. Groq (Fastest, but harsh TPM limits)
+    The LLM of the drafting agents, on the provider :func:`_drafting_provider` picks.
 
     Credentials are passed to the LLM object directly — this function never
     mutates ``os.environ``, so one provider's key cannot leak into another
     provider's client elsewhere in the process.
 
     Raises:
-        LLMConfigurationError: if none of the supported providers is configured.
+        LLMConfigurationError: if no single provider can be determined.
             There is deliberately no silent fallback: a crew run without a real
-            model would only fail later with a confusing authentication error.
+            model would only fail later with a confusing authentication error,
+            and a silent choice could send the audit to the wrong provider.
     """
-    ollama_model = os.environ.get("OLLAMA_MODEL")
-    if ollama_model:
+    provider = _drafting_provider()
+    if provider == "ollama":
+        ollama_model = os.environ["OLLAMA_MODEL"]
         # Local Ollama integration
         logger.info(f"[LLM Factory] Binding to Local Ollama: {ollama_model}.")
         return LLM(
@@ -58,19 +100,18 @@ def get_crew_llm(temperature: float = 0.1, prefer_fast: bool = False) -> LLM:
             timeout=120,
         )
 
-    nvidia_key = os.environ.get("NVIDIA_API_KEY")
-    if nvidia_key:
+    if provider == "nvidia_nim":
         model_name = "meta/llama-3.3-70b-instruct"
         logger.info(f"[LLM Factory] Binding to NVIDIA NIM: {model_name}.")
         return LLM(
             model=f"nvidia_nim/{model_name}",
-            api_key=nvidia_key,
+            api_key=os.environ["NVIDIA_API_KEY"],
             base_url=os.environ.get("NVIDIA_BASE_URL", _NVIDIA_DEFAULT_BASE_URL),
             temperature=temperature,
             timeout=120,
         )
 
-    if os.environ.get("OPENROUTER_API_KEY"):
+    if provider == "openrouter":
         openrouter_model = os.environ.get(
             "OPENROUTER_MODEL", "meta-llama/llama-3.1-8b-instruct"
         )
@@ -82,7 +123,7 @@ def get_crew_llm(temperature: float = 0.1, prefer_fast: bool = False) -> LLM:
             timeout=120,
         )
 
-    if os.environ.get("GEMINI_API_KEY"):
+    if provider == "gemini":
         gemini_model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
         logger.info(f"[LLM Factory] Binding to Gemini: {gemini_model}.")
         return LLM(
@@ -91,60 +132,46 @@ def get_crew_llm(temperature: float = 0.1, prefer_fast: bool = False) -> LLM:
             timeout=_THINKING_TIMEOUT_SECONDS,
         )
 
-    if os.environ.get("OPENAI_API_KEY"):
+    if provider == "openai":
         logger.info("[LLM Factory] Binding to OpenAI GPT-4o-mini.")
         return LLM(model="openai/gpt-4o-mini", temperature=temperature)
 
-    if os.environ.get("GROQ_API_KEY"):
-        logger.info("[LLM Factory] Binding to Groq Llama 3.3 70B Versatile.")
-        return LLM(model="groq/llama-3.3-70b-versatile", temperature=temperature)
-
-    raise LLMConfigurationError(
-        "No LLM provider configured. Set one of: "
-        + ", ".join(_PROVIDER_ENV_VARS)
-        + " (or run with DEMO_MODE=1 to bypass the crews)."
-    )
+    logger.info("[LLM Factory] Binding to Groq Llama 3.3 70B Versatile.")
+    return LLM(model="groq/llama-3.3-70b-versatile", temperature=temperature)
 
 
 def describe_crew_llm() -> dict[str, str]:
     """Non-secret ``{"provider", "model"}`` for what :func:`get_crew_llm` would
     build right now, with no API key, base URL or token in it.
 
-    Mirrors :func:`get_crew_llm`'s provider-selection order exactly (see its
-    docstring); the two must be kept in sync. Kept a separate, lightweight
-    lookup rather than deriving the metadata from a constructed ``LLM``
-    instance, so describing a run never itself makes a network call or
-    constructs a client.
+    Uses the same provider as :func:`get_crew_llm`; the model names in the two
+    must be kept in sync. Kept a separate, lightweight lookup rather than
+    deriving the metadata from a constructed ``LLM`` instance, so describing a
+    run never itself makes a network call or constructs a client.
 
     Raises:
-        LLMConfigurationError: if no supported provider is configured.
+        LLMConfigurationError: if no single provider can be determined.
     """
-    ollama_model = os.environ.get("OLLAMA_MODEL")
-    if ollama_model:
-        return {"provider": "ollama", "model": ollama_model}
-    if os.environ.get("NVIDIA_API_KEY"):
+    provider = _drafting_provider()
+    if provider == "ollama":
+        return {"provider": "ollama", "model": os.environ["OLLAMA_MODEL"]}
+    if provider == "nvidia_nim":
         return {"provider": "nvidia_nim", "model": "meta/llama-3.3-70b-instruct"}
-    if os.environ.get("OPENROUTER_API_KEY"):
+    if provider == "openrouter":
         return {
             "provider": "openrouter",
             "model": os.environ.get(
                 "OPENROUTER_MODEL", "meta-llama/llama-3.1-8b-instruct"
             ),
         }
-    if os.environ.get("GEMINI_API_KEY"):
+    if provider == "gemini":
         return {
             "provider": "gemini",
             "model": os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
         }
-    if os.environ.get("OPENAI_API_KEY"):
+    if provider == "openai":
         return {"provider": "openai", "model": "gpt-4o-mini"}
-    if os.environ.get("GROQ_API_KEY"):
-        return {"provider": "groq", "model": "llama-3.3-70b-versatile"}
-    raise LLMConfigurationError(
-        "No LLM provider configured. Set one of: "
-        + ", ".join(_PROVIDER_ENV_VARS)
-        + " (or run with DEMO_MODE=1 to bypass the crews)."
-    )
+    return {"provider": "groq", "model": "llama-3.3-70b-versatile"}
 
 
 def describe_qa_llm() -> dict[str, str]:
@@ -182,10 +209,10 @@ def get_qa_llm(temperature: float = 0.0) -> LLM:
 
     Raises:
         LLMConfigurationError: if ``ENFORCE_DISJOINT_QA_FAMILY`` is on and
-            ``QA_LLM_MODEL`` is unset, if no provider is configured, or if
-            ``QA_LLM_MODEL`` has no known provider prefix. The gateway would
-            take it for an OpenAI model and send the QA key, and the audit
-            content, to api.openai.com.
+            ``QA_LLM_MODEL`` is unset, if it is unset and no single drafting
+            provider can be determined, or if it has no known provider prefix.
+            The gateway would take such a model for OpenAI's and send the QA
+            key, and the audit content, to api.openai.com.
         SameFamilyBiasError: if enforcement is on and both models are of one family.
     """
     model = os.environ.get("QA_LLM_MODEL", "").strip()

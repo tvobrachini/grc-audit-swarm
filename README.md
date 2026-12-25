@@ -56,7 +56,7 @@ Open http://localhost:5173. The dev server adds the token to the `/api` requests
 
 Optional demo settings: `DEMO_QA_REJECT_PHASE=1|2|3` makes the demo QA reviewer reject that phase until a person retries it, so the retry and override paths can be tried. `DEMO_STEP_DELAY` sets the pause between demo steps in seconds (default 0.4, capped at 5).
 
-To run a real audit, set one LLM provider (see [Configuration](docs/CONFIGURATION.md)) and, for live evidence, AWS credentials with the read-only policy in [Security and data handling](docs/SECURITY-AND-DATA.md). Leave `DEMO_MODE` unset.
+To run a real audit, set one LLM provider (see [Configuration](docs/CONFIGURATION.md); with several set, name one in `LLM_PROVIDER`) and, for live evidence, AWS credentials with the read-only policy in [Security and data handling](docs/SECURITY-AND-DATA.md). Leave `DEMO_MODE` unset.
 
 ### Try with the local AWS emulator (no AWS account)
 
