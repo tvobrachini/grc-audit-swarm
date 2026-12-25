@@ -1,6 +1,7 @@
 # Security and data handling
 
 - **Read-only AWS access.** The tools call only read APIs, and the policy below is all they need. The agents' prompts also say not to change anything, but the IAM policy and the tool code are what enforce read-only access.
+- **Client evidence and models.** Evidence from a real AWS account or a scanner file is not sent to any model unless `ALLOW_CLIENT_EVIDENCE_TO_LLM=1` — see [Client evidence and models](#client-evidence-and-models).
 - **Redaction.** 12-digit numbers in AWS account-ID form (`123456789012` or `1234-5678-9012`) are replaced with `[REDACTED]` before evidence is stored and before tool output is returned to the agents. Any other standalone 12-digit number is redacted as well. Evidence metadata (region, API operation, tool name, app version, caller ARN) is redacted the same way before it is stored.
 - **Evidence vault.** One JSON file per evidence record, with a SHA-256 digest covering the payload and, when present, the collection metadata. With `VAULT_ENCRYPTION_KEY` set, records are Fernet-encrypted and carry an HMAC-SHA256 digest keyed from that key. Records written during an audit's crews (and API imports) record that audit's session id in their metadata, covered by the digest; the Gate 2 quote check does not accept a record bound to a different audit. Records without a session id (written before this) are still accepted. A read that failed is stored too, as a trace that collection was attempted, but its error text, its unknown values and any totals computed without them are marked in the metadata (`collection_status`, `failed_lines`) and never verify as a quote. The tool output tells the agent which parts cannot be quoted. See [Limitations](LIMITATIONS.md) for what this does and does not detect.
 - **Reading evidence.** `GET /api/sessions/{id}/evidence/{vault_id}` returns the text of one record to anyone who has the API token, like the rest of the audit. It answers only for records of that audit: the same 404 covers an unknown ID, a malformed one and a record of another audit. A record written before records carried a session id is returned only if a finding of the audit cites it. The same holds for a stored file that cannot be read: it does not say which audit it belongs to, so an audit that cites its ID is told that the record cannot be read, even if it was another audit's. The text and the caller ARN are shown as stored, with account IDs already redacted. No endpoint lists the vault or changes a stored record; the Prowler import only adds records.
@@ -53,6 +54,29 @@
 These map to the boto3 calls in `src/swarm/tools/aws_checks.py`: `iam.get_account_password_policy`, `iam.get_account_summary`, `iam.list_users`, `iam.list_mfa_devices`, `iam.list_access_keys`, `s3.list_buckets`, `s3control.get_public_access_block` (account-level Block Public Access), `s3.get_public_access_block`, `s3.get_bucket_policy_status`, `s3.get_bucket_acl`, `cloudtrail.describe_trails`, `cloudtrail.get_trail_status`, `cloudtrail.get_event_selectors`, `kms.list_keys`, `kms.describe_key`, `kms.get_key_rotation_status`, `guardduty.list_detectors`, `guardduty.get_detector`, `accessanalyzer.list_analyzers`, and `accessanalyzer.list_findings`. The S3 check also calls `sts.get_caller_identity` to get the account ID for the S3 Control call, and (since generation provenance was added) to record the caller's ARN as evidence metadata with the account ID redacted; that call needs no IAM permission of its own. If one of the S3 read permissions is missing, the affected buckets are reported as UNKNOWN (with the reason) rather than public or not public. Without `cloudtrail:GetEventSelectors`, a trail that is otherwise compliant is reported as UNKNOWN, because the tool cannot see whether it logs management events. `securityhub:GetFindings` is the one call `src/swarm/tools/findings_tools.py` makes for the "Get Security Hub Findings" tool (paginated, filtered to active/non-suppressed findings) — see [Integrations](INTEGRATIONS.md). The Prowler import reads a local JSON file and calls no AWS API at all. The separate `aws_safety_heartbeat.py` script (a cost check for a lab account) also uses `sts:GetCallerIdentity`, `ec2:DescribeInstances` and `rds:DescribeDBInstances`, which the audit itself does not need.
 
 </details>
+
+## Client evidence and models
+
+The Fieldwork prompts hold what the tools read: user names, bucket names, access key ages, findings. Only account IDs are redacted. They go to the drafting model and to the QA model, and quotes from them go to both again in Reporting. `ALLOW_CLIENT_EVIDENCE_TO_LLM` decides whether that may happen with client data. It is off by default (DECISIONS.md, ADR-014).
+
+| Evidence | Setting needed |
+|---|---|
+| None yet (Planning) | no |
+| Demo mode, the AWS emulator, the evaluation harness | no |
+| A real AWS account, Security Hub in it, or a file in `PROWLER_FINDINGS_PATH` | yes |
+| Source not certain, or not recorded because an older version started the fieldwork (a rerun of Fieldwork, and Reporting) | yes |
+
+Without the setting, Fieldwork ends in `ERROR_PHASE_2` before AWS or the file is read, and can be retried after the setting or the AWS endpoint has changed. Once an audit may have collected client evidence, also in a run that failed halfway or whose process was killed, all its later runs need the setting. The API stores this before the evidence is read, and Fieldwork stops if it cannot. The source is checked again before the second attempt of a phase, which stops if it changed. The gateway (`src/swarm/llm_gateway.py`) checks again before each request and refuses a prompt whose evidence source the calling code has not declared. Each generation record and the trail entry of each review action hold the evidence source and whether the setting was on.
+
+**Local models are not exempt.** A model on `localhost` can be a server that forwards to an outside provider, and the app cannot see that.
+
+**How the emulator is recognised.** boto3 must resolve one endpoint for every service the tools read, on a loopback address or a host name without a dot, and that endpoint must report the fixed account ID of moto (`123456789012`) or LocalStack (`000000000000`). A real account behind a local proxy reports its own ID. A number is read as the address it stands for (`167772165` is `10.0.0.5`). A name without a dot, such as the Compose service `moto`, is accepted without looking up its address, so it must be the name of your own emulator. What this does not catch: an endpoint that changes after the check at the start of an attempt, while that attempt reads; a local endpoint built to report the emulator's ID while it passes other calls to AWS, as an emulator with a proxy feature may do, and an emulator into which someone copied client data.
+
+**Not covered:**
+
+- Text that people type or upload: the scope, its document, review notes and decisions. It goes to the models in every real run, whatever the setting. Leave client names and data out of it.
+- A Prowler file uploaded through the API. It is stored in the vault and shown to reviewers; no prompt includes it.
+- The standalone MCP server (`src/swarm/mcp_server.py`). It gives AWS data to the MCP client that calls it, and that client may use any model.
 
 ## Approval trail: hash chain and anchor file
 

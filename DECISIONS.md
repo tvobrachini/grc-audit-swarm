@@ -406,3 +406,27 @@ The check runs in the crew loop (one retry, then `QA_REJECTED_PHASE_n`) and agai
 - *Retries.* There is no single-control retry. A rejection re-runs the whole crew once. `merge_surgical_finding_retries` exists in `src/swarm/llm_gateway.py`, but no phase calls it.
 - *Tier 1.* No phase calls the primitives in `src/swarm/decision_engine.py`. `cascade_tier` on a `GenerationRun` says only whether the QA model is of another family (`tier_2_cross_family`) or not (`tier_1_system1`); it does not mean that a System-1 check ran.
 - *Tier 2.* A separate QA family is optional. It is enforced only with `ENFORCE_DISJOINT_QA_FAMILY` or `AUDIT_ENFORCE_CROSS_FAMILY`, and no phase calls the jury helpers.
+
+---
+
+## ADR-014: Client evidence goes to a model only when a setting allows it
+
+**Status:** Accepted
+
+**Context.** The owner decided that no client evidence goes to a model provider yet. Nothing in the code enforced it: a review with a stubbed gateway found user names and bucket names in the request bodies of both the drafting and the QA model.
+
+**Decision.** `ALLOW_CLIENT_EVIDENCE_TO_LLM`, off by default, must be on before evidence from a real AWS account or a scanner file goes to a model. `src/swarm/client_evidence.py` holds the rule.
+
+- *Declared source.* `AuditFlow` works out the evidence source of each phase run and declares it around the crew. Planning has none. Fieldwork takes it from the environment. Reporting takes it from the audit, because the papers in it may come from an account the environment no longer points to. A source that is not known to be free of client data stays for the rest of the audit, since review notes can quote that evidence. The API writes it to disk before the crew runs, so a crew that fails halfway or a killed process leaves the audit marked. If that write fails, the crew does not start. Each attempt works out the source again, and the phase stops if it changed.
+- *Two checks.* The crew checks before its first task, so nothing is read or sent. The gateway checks in the one function that posts to a provider. A prompt without a declared source is refused there, so a new call path fails until someone states what it sends.
+- *Real or simulated.* An endpoint variable alone proves little: it can point one service elsewhere, or at a proxy to AWS. So boto3's resolved endpoint must be the same local address for every service the tools read, and must report the fixed account ID of moto or LocalStack. Any error on the way counts as not certain. An endpoint that is not local is treated as real without being contacted. The evaluation harness runs moto in its own process, where the endpoints look real, so it declares its account itself and has boto3 ignore configured endpoints, which moto does not intercept.
+- *No exemption for local models.* The first draft let Ollama on `localhost` through. A localhost server can forward to an outside provider, as the owner's own evaluation setup does, so the address does not show where the data ends up.
+- *Record.* A generation record holds `evidence_source` and `client_evidence_allowed`. Trail entries that name a run also carry both, and the QA model.
+
+**Consequences.**
+- An audit on a real account is planned first and stops at Fieldwork if the setting is off. Planning has by then sent the scope text to the provider.
+- An audit whose Fieldwork started before this change has no recorded source. Its Reporting and any new Fieldwork run need the setting even if the emulator was used, because an earlier QA rejection reason can quote evidence. Audits that recorded only demo runs do not need it.
+- The endpoint is checked at the start of an attempt. A change between that check and the reads of the same attempt is not noticed.
+- Scope text, uploaded scope documents and review notes are not covered, because blocking them would block every audit. Proposal, not decided: have the preparer confirm when creating an audit that the scope holds no client data, and record that in the trail.
+- The standalone MCP server is not covered. The model that receives its output belongs to the client that calls it.
+- The setting is all or nothing. Masking names before they are sent is separate work.

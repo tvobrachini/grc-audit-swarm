@@ -38,6 +38,18 @@ def _no_named_provider(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _prompts_hold_no_evidence(monkeypatch):
+    """Tests that call a crew or the gateway directly send made-up text. Without
+    this declaration both refuse. ``AuditFlow`` declares its own source."""
+    from swarm.client_evidence import EvidenceSource, prompts_hold
+
+    monkeypatch.delenv("ALLOW_CLIENT_EVIDENCE_TO_LLM", raising=False)
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    with prompts_hold(EvidenceSource.NONE):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _reviewer_tokens_off(monkeypatch):
     """Per-reviewer tokens (ADR-012) are off unless a test turns them on, and
     no test inherits another's failed-attempt count or cached tokens file."""

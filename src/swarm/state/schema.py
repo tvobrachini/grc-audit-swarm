@@ -45,6 +45,11 @@ class GenerationRun(BaseModel):
     # AuditFlow._MAX_QA_ATTEMPTS).
     attempts: int = 0
     demo_mode: bool = False
+    # Where the evidence in the run's prompts came from (swarm.client_evidence
+    # .EvidenceSource) and whether ALLOW_CLIENT_EVIDENCE_TO_LLM was on. Empty and
+    # None for runs recorded before these fields existed.
+    evidence_source: str = ""
+    client_evidence_allowed: bool | None = None
     # "running" | "qa_approved" | "qa_rejected" | "error"
     outcome: str = "running"
     # Audit Factory telemetry (Model SoD, Deterministic Linters D1-D14, Cascade Tier)
@@ -73,6 +78,11 @@ class AuditState(BaseModel):
     racm_plan: RiskControlMatrixSchema | None = None
     working_papers: WorkingPaperSchema | None = None
     final_report: FinalReportSchema | None = None
+
+    # Source of the evidence the working papers rest on (swarm.client_evidence
+    # .EvidenceSource). Gate 1 sets "none". Empty after Gate 1: an older version
+    # started Fieldwork.
+    evidence_source: str = ""
 
     # Human review routing and dossier state
     current_human_dossier: str = ""

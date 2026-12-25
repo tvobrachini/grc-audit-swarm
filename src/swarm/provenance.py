@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from swarm.client_evidence import client_evidence_allowed
 from swarm.demo import demo_mode_requested
 from swarm.evidence import app_version as evidence_app_version
 from swarm.model_routing import accepts_temperature
@@ -160,6 +161,7 @@ def start_generation_run(phase: int, skill_context: list[Any]) -> GenerationRun:
         prompt_fingerprint=prompt_fingerprint(phase, skill_context),
         started_at=_now(),
         demo_mode=demo,
+        client_evidence_allowed=client_evidence_allowed(),
         drafter_family=drafter_family,
         qa_family=qa_family,
         cross_family_verified=cross_family,
@@ -216,15 +218,25 @@ def run_provenance_extra(
     generation_runs: Sequence[GenerationRun], phase: int
 ) -> dict[str, str]:
     """Trail-entry fields tying an action to the generation run it acted
-    on: the run id, its prompt fingerprint, and its provider/model —
+    on: the run id, its prompt fingerprint, its provider/model, and (ADR-014)
+    the QA model, the evidence source and whether client evidence was allowed —
     enough to say exactly what was reviewed (see ADR-010). Empty when no
     run has been recorded yet for this phase (e.g. a snapshot from
     before this field existed)."""
     run = latest_run_for_phase(generation_runs, phase)
     if run is None:
         return {}
-    return {
+    extra = {
         "generation_run_id": run.run_id,
         "generation_prompt_fingerprint": run.prompt_fingerprint,
         "generation_model": f"{run.provider}/{run.model}",
     }
+    if run.evidence_source:
+        extra["generation_qa_model"] = _model_id(
+            {"provider": run.qa_provider, "model": run.qa_model}
+        )
+        extra["generation_evidence_source"] = run.evidence_source
+        extra["generation_client_evidence_allowed"] = (
+            "true" if run.client_evidence_allowed else "false"
+        )
+    return extra

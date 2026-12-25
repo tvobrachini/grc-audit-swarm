@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
+from swarm.client_evidence import refuse_client_evidence
 from swarm.linters import lint_distortion_traps
 from swarm.schema import (
     AuditFindingSchema,
@@ -241,6 +242,7 @@ class JevDecisionEngine(HeuristicLogprobDecisionEngine):
         try:
             import typesafe  # type: ignore[import-not-found]
 
+            refuse_client_evidence()
             client = typesafe.Client(api_key=self.api_key)
             full_prompt = f"{context}\n\n{prompt}".strip() if context else prompt
             resp = client.noul(prompt=full_prompt, model=self.model)
@@ -267,6 +269,7 @@ class JevDecisionEngine(HeuristicLogprobDecisionEngine):
         try:
             import typesafe  # type: ignore[import-not-found]
 
+            refuse_client_evidence()
             client = typesafe.Client(api_key=self.api_key)
             full_prompt = f"{context}\n\n{prompt}".strip() if context else prompt
             resp = client.choice(

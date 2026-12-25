@@ -17,6 +17,7 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
+from swarm.client_evidence import refuse_client_evidence
 from swarm.llm_gateway import ZeroFrameworkLLMGateway
 from swarm.model_routing import (
     DEFAULT_GEMINI_MODEL,
@@ -251,6 +252,7 @@ class Crew:
 
     def kickoff(self, inputs: dict[str, Any] | None = None) -> NativeCrewOutput:
         """Execute tasks sequentially using deterministic tools + ZeroFrameworkLLMGateway."""
+        refuse_client_evidence()  # before a tool reads what may not be sent
         inp = dict(inputs or {})
         receipt_start = len(self.gateway.receipts)
         completed_by_name: dict[str, NativeTaskOutput] = {}

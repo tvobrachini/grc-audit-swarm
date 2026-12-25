@@ -13,8 +13,11 @@ workarounds (see that module's docstring for the details):
   scenario that declares ``root_mfa: true`` gets an IAM client wrapped to
   answer that one GetAccountSummary field.
 
-The context manager also pins fake AWS credentials and removes AWS_PROFILE,
-so an evaluation run can never reach a real AWS account.
+The context manager also pins fake AWS credentials, removes AWS_PROFILE and has
+boto3 ignore configured endpoints. moto answers only for AWS's own host names, so a
+configured endpoint, such as a proxy that signs requests, would get the calls instead.
+So an evaluation run reaches no real AWS account, and its evidence is declared
+simulated: it may go to a model (``swarm.client_evidence``).
 """
 
 from __future__ import annotations
@@ -38,6 +41,8 @@ _FAKE_AWS_ENV = {
     "AWS_SESSION_TOKEN": "testing",
     "AWS_DEFAULT_REGION": "us-east-1",
     "AWS_REGION": "us-east-1",
+    # Covers AWS_ENDPOINT_URL, AWS_ENDPOINT_URL_<SERVICE> and the config file.
+    "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "true",
 }
 
 
@@ -220,13 +225,14 @@ def simulated_account(aws: dict[str, Any]) -> Iterator[dict[str, Any]]:
             "moto is required for the evaluation harness: run `uv sync` "
             "(it is in the dev dependency group)."
         ) from exc
+    from swarm.client_evidence import EvidenceSource, prompts_hold
     from swarm.tools import aws_tools
 
     saved = {k: os.environ.get(k) for k in [*_FAKE_AWS_ENV, "AWS_PROFILE"]}
     os.environ.update(_FAKE_AWS_ENV)
     os.environ.pop("AWS_PROFILE", None)
     try:
-        with mock_aws():
+        with mock_aws(), prompts_hold(EvidenceSource.SIMULATED):
             env: dict[str, Any] = {
                 s: boto3.client(s) for s in ("iam", "s3", "s3control", "sts")
             }

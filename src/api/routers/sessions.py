@@ -381,6 +381,7 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
     entries = len(flow.state.approval_trail)
     try:
         push_event(session_id, {"type": "status", "status": running_status})
+        flow.save_running = lambda: _save_running(session_id, flow)
         getattr(flow, method_name)(event_callback=_make_event_callback(session_id))
         with session_lock(session_id):
             saved = _repo.save(session_id, flow)
@@ -412,6 +413,13 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
         session_id,
         {"type": "complete", "status": flow.state.status, "artifact": artifact},
     )
+
+
+def _save_running(session_id: str, flow: AuditFlow) -> None:
+    """Save an audit whose phase is still running, or raise."""
+    with session_lock(session_id):
+        if not _repo.save(session_id, flow):
+            raise LookupError("the audit is no longer stored")
 
 
 def _stop_phase(

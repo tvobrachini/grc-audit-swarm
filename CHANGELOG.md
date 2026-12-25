@@ -4,6 +4,13 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Client evidence and models**
+- Evidence from a real AWS account or a scanner file goes to a model only with `ALLOW_CLIENT_EVIDENCE_TO_LLM=1`. Without it, Fieldwork stops in `ERROR_PHASE_2` before AWS or the file is read, and Reporting on such evidence stops too. The gateway checks again before every request. This applies to local models as well.
+- Demo mode, the AWS emulator and the evaluation harness need no setting. AWS counts as simulated only if every service uses one local endpoint that reports the account ID of moto or LocalStack.
+- An audit whose fieldwork started before this version has no recorded evidence source, so Reporting and a rerun of Fieldwork need the setting, also when the emulator was used. Audits recorded as demo runs do not.
+- The evaluation harness ignores configured AWS endpoints (`AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_<SERVICE>`, `endpoint_url` in a config file). Before, its calls went to such an endpoint instead of the simulated account.
+- The generation record and the approval trail hold the evidence source and whether the setting was on, and the trail also names the QA model.
+
 **Evidence records**
 - `GET /api/sessions/{id}/evidence/{vault_id}` returns one evidence record of an audit: its text as stored, source, operation, region, collection time, caller, collection status, the lines that rest on a failed read, the digest and whether it verifies now, and the findings that cite it with the lines of their quotes. An unknown ID, a malformed ID and a record of another audit get the same 404. A record that does not verify is returned without its text, with the reason.
 - `GET /api/sessions/{id}/export/evidence.zip` holds every record that a finding cites: `evidence.md` with the fields above and how to recompute the digests, and one text file per record. Records that are missing or do not verify are listed. It follows the same trail checks as the other exports. `report.md` and `oscal.json` point to it.

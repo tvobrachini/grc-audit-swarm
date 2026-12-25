@@ -52,6 +52,14 @@ def _complete(flow: AuditFlow, phase: int, field: str, artifact) -> None:
     flow._commit_status()
 
 
+def test_mock_papers_of_skip_aws_may_go_to_a_model(run_monitor):
+    flow = _flow()
+    flow.begin_phase_1()
+    _complete(flow, 1, "racm_plan", make_racm())
+    assert run_monitor.run_phase2(flow, skip_aws=True) is True
+    assert flow.state.evidence_source == "simulated"
+
+
 def test_openrouter_is_a_configured_provider(run_monitor, monkeypatch, capsys):
     for var in ("OLLAMA_MODEL", "NVIDIA_API_KEY", "GEMINI_API_KEY"):
         monkeypatch.delenv(var, raising=False)

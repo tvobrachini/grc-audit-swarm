@@ -27,6 +27,12 @@ The Gemini model and a model set with `QA_LLM_MODEL` have 600 seconds to answer,
 
 A call is tried up to three times when the connection fails or the provider answers HTTP 408, 429, 500, 502, 503, 504 or 529. The waits are 1 and 2 seconds, or the number of seconds in the provider's `Retry-After` header, up to 30. Other HTTP errors are not retried. Neither are read timeouts and connections lost mid-response, because the provider may already have billed the call. The retry values are fixed in `src/swarm/llm_gateway.py`, the 600 seconds in `src/swarm/llm_factory.py`. The error shown for an HTTP error holds the provider's own message, without the API key or any URL.
 
+## Client evidence
+
+| Variable | Purpose |
+|---|---|
+| `ALLOW_CLIENT_EVIDENCE_TO_LLM` | `1` (or `true`, `yes`, `on`) lets evidence from a real AWS account or a scanner file (`PROWLER_FINDINGS_PATH`, Security Hub) go to the drafting model and the QA model, local models included. Unset or any other value: Fieldwork stops before the evidence is read, and Reporting on such evidence stops too. Demo mode, the AWS emulator and the evaluation harness do not need it. See [Client evidence and models](SECURITY-AND-DATA.md#client-evidence-and-models). |
+
 ## QA reviewer model (optional)
 
 | Variable | Purpose |
@@ -67,7 +73,7 @@ If neither variable is set, the engine falls back to a local heuristic scorer.
 | `PHASE_EXECUTOR_MAX_WORKERS` | Worker threads for phase jobs in the API (default 10). |
 | `AUDIT_STRICT_LINTER` | Set to `1` to fail closed on deterministic audit-methodology linter errors (`src/swarm/audit_flow.py`), treating them as QA rejections that trigger a retry. |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION` | Standard boto3 credentials for live evidence collection. Any boto3 credential source works. `run_monitor.py`'s environment check also accepts `AWS_REGION` in place of `AWS_DEFAULT_REGION`. |
-| `AWS_ENDPOINT_URL` | Optional standard boto3 endpoint override for pointing AWS evidence collectors at a local emulator such as Moto (`docker-compose.emulator.yml`, `http://127.0.0.1:5000`) or LocalStack. |
+| `AWS_ENDPOINT_URL` | Optional standard boto3 endpoint override for pointing AWS evidence collectors at a local emulator such as Moto (`docker-compose.emulator.yml`, `http://127.0.0.1:5000`) or LocalStack. An emulator is recognised only on a loopback address or a host name without a dot (which must be your own emulator), with its default account ID and the same endpoint for every service; otherwise its evidence needs `ALLOW_CLIENT_EVIDENCE_TO_LLM`. |
 | `PROWLER_FINDINGS_PATH` | Optional local file path to a Prowler JSON export (OCSF or legacy) read by the Fieldwork Prowler evidence tool (`src/swarm/tools/findings_tools.py`). |
 | `SECURITYHUB_PRODUCT_NAME`, `SECURITYHUB_GENERATOR_ID`, `SECURITYHUB_COMPLIANCE_STATUS`, `SECURITYHUB_MAX_FINDINGS` | Optional filters and result cap (default `1000`) for the live AWS Security Hub findings tool (`src/swarm/tools/findings_tools.py`). |
 
