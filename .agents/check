@@ -9,13 +9,27 @@ step() { echo "== $*"; "$@" || { echo "FAILED: $*"; fail=1; }; }
 
 # A running sandboxed command puts empty read-only placeholder files (.bashrc, .mcp.json, ...) in
 # the checkout; pre-commit cannot open them. Skip untracked files that are both empty and read-only.
-untracked() { git ls-files --others --exclude-standard | while read -r f; do [ -s "$f" ] || [ -w "$f" ] && echo "$f"; done; }
+untracked() {
+  git ls-files -z --others --exclude-standard | while IFS= read -r -d '' f; do
+    if [ -s "$f" ] || [ -w "$f" ]; then printf '%s\0' "$f"; fi
+  done
+}
 
-mapfile -t changed < <( { git diff --name-only HEAD; untracked; } | sort -u | while read -r f; do [ -f "$f" ] && echo "$f"; done)
+mapfile -d '' -t changed < <(
+  { git diff -z --name-only HEAD; untracked; } | sort -zu | while IFS= read -r -d '' f; do
+    if [ -f "$f" ]; then printf '%s\0' "$f"; fi
+  done
+)
 [ ${#changed[@]} -gt 0 ] && step uv run --frozen pre-commit run --files "${changed[@]}"
 step uv run --frozen pyright src/ evals/
 step uv run --frozen pytest tests/ -q -x -p no:cacheprovider
-if printf "%s\n" "${changed[@]}" | grep -q "^frontend/"; then
+frontend_changed=0
+for f in "${changed[@]}"; do
+  case "$f" in
+    frontend/*) frontend_changed=1; break ;;
+  esac
+done
+if [ "$frontend_changed" -eq 1 ]; then
   if pushd frontend >/dev/null; then
     step npm run --silent lint
     step npm test --silent
