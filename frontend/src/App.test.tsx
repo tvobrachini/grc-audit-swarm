@@ -374,7 +374,9 @@ describe("App: drafts and the artifact they are about", () => {
 
     await save();
     expect(screen.getByDisplayValue("v1 and more")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Submit challenge" })).toBeEnabled();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Submit challenge" })).toBeEnabled()
+    );
     expect(mockedApi.sessions.decisions.record).toHaveBeenCalledOnce();
   });
 

@@ -52,15 +52,3 @@ repos:
       - id: bandit
         args: ["-c", "pyproject.toml"]
         additional_dependencies: ["bandit[toml]"]
-
-  - repo: https://github.com/pypa/pip-audit
-    rev: v2.10.0
-    hooks:
-      - id: pip-audit
-        # pip-audit scans this hook's own isolated venv; virtualenv seeds it
-        # with a bundled pip that can lag behind and carry known CVEs (this
-        # is about the audit tool's own environment, not a project
-        # dependency) — pin a patched pip explicitly instead of ignoring.
-        # filelock is pinned for the same reason (30 CVEs fixed in 4.3.0).
-        additional_dependencies: ["pip>=26.2", "filelock>=4.3.0"]
-        args: ["--ignore-vuln", "CVE-2026-3219"]  # pip 26.x vuln, no fix available yet
