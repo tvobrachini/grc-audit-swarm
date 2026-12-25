@@ -10,6 +10,12 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - "Open evidence record" on a finding card and in the Vault pane, and an icon in the weak-evidence summary at Gate 3, show the record with the quote highlighted and the lines that rest on a failed read labelled. The Vault pane is now also there at Gate 3 and after completion.
 - A stored record with a field of the wrong type no longer makes the quote check fail with a 500. It does not verify.
 
+**Consistent conclusions at Gate 3**
+- Gate 3 refuses the engagement conclusion "Satisfactory" while the classification of record of any deficiency is Material Weakness or, on the risk rating scale, High. The refusal names the deficiency. It checks the decisions in force at approval, so a classification raised after the conclusion was recorded counts too. No other combination is restricted.
+- The engagement conclusion form no longer preselects "Satisfactory". Nothing is selected, and saving needs a choice.
+- A control with an effective design whose operation was not tested is shown as "No exception (design only; operation not tested)", and one with effective operation whose design was not tested as "No exception (operation only; design not tested)", in the sign-off table of `report.md`, the spreadsheets, the OSCAL finding title and the findings board. The stored result and the OSCAL `result` prop stay "No exception".
+- Gate 3 needs a scope limitation for a key control tested for design or operation only, as for one not tested at all. An Exception still needs none: it is reported as a deficiency. Audits already completed verify and export as before.
+
 **Partial evidence**
 - A "No exception" is refused when any read behind the AWS record it cites failed. Before, a finding could pass on `"Bucket": "acme-payroll-2026"` when every other S3 read was denied. Correct passes are refused too, such as "a compliant trail exists" when another trail could not be read: collect again with the permission, conclude "Not tested", or override. Exceptions are not affected.
 - It is also refused when its quote shows no tested value (only a name, an ARN, an ID, a region or a tool's fixed note), or contains a verdict other than PASS or NOT_PUBLIC.

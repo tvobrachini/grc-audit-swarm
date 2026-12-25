@@ -167,7 +167,8 @@ async function recordGate2Decisions(page, authHeader, sessionId, decidedBy) {
 }
 
 /** Same idea for Gate 3: a classification for every deficiency, a scope
- * limitation for every untested key control, and the engagement conclusion. */
+ * limitation for every key control not tested or tested for design or operation only, and
+ * the engagement conclusion. */
 async function recordGate3Decisions(page, authHeader, sessionId, decidedBy) {
   const detail = await apiFetch(page, authHeader, `/api/sessions/${sessionId}`);
   const effective = detail.effective;
@@ -186,14 +187,15 @@ async function recordGate3Decisions(page, authHeader, sessionId, decidedBy) {
     });
   }
   for (const f of effective.findings) {
-    if (!f.key_control || f.effective.result !== "Not tested" || f.scope_limitation) continue;
+    const untested = f.effective.toe_conclusion === "Not tested" && f.effective.result !== "Exception";
+    if (!f.key_control || !untested || f.scope_limitation) continue;
     await apiFetch(page, authHeader, `/api/sessions/${sessionId}/decisions`, {
       method: "POST",
       data: {
         decision_type: "scope_limitation",
         subject_id: f.control_id,
         decided_by: decidedBy,
-        rationale: `${f.control_id} was not tested; reported as a scope limitation.`,
+        rationale: `Operation of ${f.control_id} was not tested; reported as a scope limitation.`,
       },
     });
   }

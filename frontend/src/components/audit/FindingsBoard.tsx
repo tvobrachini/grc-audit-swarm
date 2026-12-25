@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Quote } from "lucide-react";
 import { clsx } from "clsx";
 import { api, type FindingView, type SessionDetail } from "@/api/client";
+import { resultText } from "@/api/status";
 import { findingCardKey, useDraft } from "@/hooks/unsavedWork";
 import { ApprovalGate } from "./ApprovalGate";
 import { OpenEvidenceRecord } from "./EvidenceRecord";
@@ -141,7 +142,9 @@ function FindingCard({
   // Once opened, the body is hidden rather than unmounted when the card is
   // collapsed, so a half-written challenge survives.
   const [opened, setOpened] = useState(open);
-  const cfg = resultConfig(result);
+  // Without a colour of its own: a result that rests on one part is not green.
+  const shown = resultText(result, todConclusion, toeConclusion);
+  const cfg = resultConfig(shown);
   const { data: vaultCheck, isError: uncheckable } = useVaultCheck(
     finding,
     session.session_id
@@ -207,7 +210,7 @@ function FindingCard({
             "bg-black/20"
           )}
         >
-          {result}
+          {shown}
         </span>
         {open ? (
           <ChevronDown size={12} className="text-[var(--color-text-muted)] shrink-0" />
@@ -342,6 +345,8 @@ export function FindingsBoard({ session }: Props) {
 
   const effectiveResult = (f: AuditFinding) =>
     effectiveByControl.get(f.control_id)?.effective.result ?? f.result ?? "Not tested";
+  const effectiveTod = (f: AuditFinding) =>
+    effectiveByControl.get(f.control_id)?.effective.tod_conclusion ?? f.tod_conclusion;
   const effectiveToe = (f: AuditFinding) =>
     effectiveByControl.get(f.control_id)?.effective.toe_conclusion ?? f.toe_conclusion;
   const effectiveDeficiency = (f: AuditFinding) => {
@@ -351,7 +356,7 @@ export function FindingsBoard({ session }: Props) {
 
   const counts = findings.reduce(
     (acc, f) => {
-      const key = effectiveResult(f);
+      const key = resultText(effectiveResult(f), effectiveTod(f), effectiveToe(f));
       acc[key] = (acc[key] ?? 0) + 1;
       return acc;
     },

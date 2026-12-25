@@ -24,7 +24,7 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
   const [open, setOpen] = useDraft(`${draftKey}open`, false);
   // The decision on record when the form was opened.
   const [base, setBase] = useDraft<string | null>(`${draftKey}base`, null);
-  const [value, setValue] = useDraft(`${draftKey}value`, SCALE[0]);
+  const [value, setValue] = useDraft(`${draftKey}value`, "");
   const [rationale, setRationale] = useDraft(`${draftKey}rationale`, "");
 
   const record = useMutation({
@@ -87,7 +87,7 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
         <button
           onClick={() => {
             setBase(conclusion?.decision_id ?? null);
-            setValue(conclusion?.values.conclusion ?? SCALE[0]);
+            setValue(conclusion?.values.conclusion ?? "");
             setRationale(conclusion?.rationale ?? "");
             setOpen(true);
           }}
@@ -108,6 +108,9 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
               onChange={(e) => setValue(e.target.value)}
               className="mt-1 w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] px-2 py-1.5 text-xs text-[var(--color-text-primary)]"
             >
+              <option value="" disabled>
+                Choose a conclusion
+              </option>
               {SCALE.map((o) => (
                 <option key={o} value={o}>
                   {o}
@@ -125,7 +128,7 @@ export function EngagementConclusion({ session }: { session: SessionDetail }) {
           <div className="flex gap-2">
             <button
               onClick={submit}
-              disabled={!name.trim() || !rationale.trim() || !!newer || saving}
+              disabled={!name.trim() || !value || !rationale.trim() || !!newer || saving}
               className="rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-600 disabled:opacity-50"
             >
               Record conclusion

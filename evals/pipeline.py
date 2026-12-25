@@ -77,8 +77,9 @@ AUTOMATED_CLASSIFY = (
     "model's evaluation is what the harness scores."
 )
 AUTOMATED_SCOPE_LIMITATION = (
-    f"{_AUTOMATED}: the draft concluded this key control Not tested; recorded "
-    "as a scope limitation only so Gate 3 can be approved."
+    f"{_AUTOMATED}: the draft concluded this key control, or its design or "
+    "operation, Not tested; recorded as a scope limitation only so Gate 3 can be "
+    "approved."
 )
 AUTOMATED_CONCLUSION = (
     f"{_AUTOMATED}: set mechanically (Needs improvement if the draft has any "

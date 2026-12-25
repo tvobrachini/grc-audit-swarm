@@ -252,7 +252,7 @@ Identities are compared after case folding and collapsing whitespace. Audits cre
 |---|---|---|---|
 | `sign_off` | finding | none | optional |
 | `challenge` | finding | optional `tod_conclusion` / `toe_conclusion` (see policy default 3) | required |
-| `scope_limitation` | finding concluded Not tested | none | required (the limitation as reported) |
+| `scope_limitation` | finding concluded Not tested, or tested for design or operation only (note of 2026-12-25) | none | required (the limitation as reported) |
 | `classify` | deficiency | `classification` on the report's scale; `likelihood` / `magnitude` default to the draft's; the Material Weakness rule applies | required when it differs from the draft |
 | `writeup` | deficiency | `criteria`, `condition`, `cause`, `effect`, `recommendation` | optional |
 | `management_response` | deficiency | `text`, `agreement` (agree / partial / disagree), `received_from`, `received_on`; `action_owner_role` and `target_date` for agree / partial | required for disagree (the auditor's rebuttal) |
@@ -288,7 +288,7 @@ Identities are compared after case folding and collapsing whitespace. Audits cre
 | 12 | Identity source | `declared` by default; `authenticated` only when per-reviewer tokens (ADR-012) are configured | Confirmed, 2026-10-17 |
 | 13 | Reviewer change rate | Computed per session, exposed in the API, not published as a claim | Confirmed, 2026-10-17 |
 | 14 | Preparer exclusions | Preparer may not sign off, challenge, classify, record a scope limitation or the engagement conclusion; may draft a write-up or transcribe a management response | Confirmed, 2026-10-17 |
-| 15 | Scope limitation for untested key controls | Required before Gate 3 for any key control whose conclusion of record is Not tested | Confirmed, 2026-10-17 |
+| 15 | Scope limitation for untested key controls | Required before Gate 3 for any key control whose conclusion of record is Not tested; extended on 2026-12-25 to those tested for design or operation only (see the note) | Confirmed, 2026-10-17; extended on 2026-12-25, confirmation by the owner pending |
 
 1. Option B, append-only, drafts never change. *Alternative:* A (fields on the artifacts) or C (reviewer edits with diffs).
 2. A reviewer may change a classification without rework; a rationale is required when it differs from the draft (`classification_differs`). *Alternative:* only by return for rework.
@@ -317,6 +317,10 @@ Identities are compared after case folding and collapsing whitespace. Audits cre
 - The UI now records decisions (`frontend/src/components/audit/decisions/`: sign-off/challenge, scope limitation, classification, write-up, management response and the engagement conclusion), built on the API contract above. `scripts/capture_screenshots.mjs` still only approves gates, so on API-created audits it now stops at Gate 2 until it records sign-offs.
 
 **Note, 2026-12-24 (correction).** The last sentence above is no longer true. `scripts/capture_screenshots.mjs` records the sign-offs Gate 2 needs, and the classifications, scope limitations and engagement conclusion Gate 3 needs, through the API before it approves each gate.
+
+**Note, 2026-12-25 (conclusions that contradict each other).** Default 6 only asked that a conclusion exists, so a Material Weakness and "Satisfactory" passed Gate 3 together. Gate 3 now refuses "Satisfactory" while a deficiency's classification of record is the most severe level of its scale: Material Weakness, or High on the risk rating scale (`MOST_SEVERE_CLASSIFICATIONS`, `conclusion_contradicts`). The check runs at the gate on the decisions in force, not when a decision is recorded: the classification can change after the conclusion, and a reviewer may correct the two in either order. Until then the contradiction is listed with what the gate still needs. It also applies to audits without `review_decisions_required`, once a conclusion is recorded on them. The levels below the top carry no rule: whether a Significant Deficiency allows "Satisfactory" is the reviewer's judgement.
+
+**Note, 2026-12-25 (design or operation not tested; extends default 15, confirmation by the owner pending).** A finding with design Effective and operation Not tested has the result "No exception", and default 15 looked only at the result, so a key control whose operation nobody tested passed Gate 3 and read as clean in the report. The mirror case, operation Effective and design Not tested, has the same result and the same gap. Gate 3 now needs a `scope_limitation` for both (`untested_part`, `scope_limitation_allowed`), and one can be recorded for any such control, key or not. An Exception with untested operation still needs none: the control has already failed and is reported as a deficiency. *Alternative:* require one there as well. Renderers show the result through `result_text` as "No exception (design only; operation not tested)" or "No exception (operation only; design not tested)"; stored results, the schema enum and the OSCAL `result` prop do not change, so digests of existing audits still match. The gate rule applies only when Gate 3 is approved: completed audits are not checked against it.
 
 ---
 

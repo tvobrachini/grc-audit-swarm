@@ -147,6 +147,23 @@ describe("FindingsBoard", () => {
     ).toBeVisible();
   });
 
+  it("shows the untested part and the evidence warnings of a pass together", async () => {
+    vi.mocked(api.evidence.verify).mockResolvedValueOnce({
+      vault_id: "v1",
+      verified: true,
+      collection_status: "partial",
+      pass_objection: "cites a record whose collection was partial",
+    });
+    const designOnly = { ...passed, tod_conclusion: "Effective", toe_conclusion: "Not tested" };
+    renderWithClient(<FindingsBoard session={sessionWithFindings([designOnly])} />);
+    const card = screen.getByRole("button", { name: /CTRL-001/ });
+    expect(await within(card).findByText(/^Partial collection/)).toBeVisible();
+    expect(within(card).getByText('Evidence does not support "No exception"')).toBeVisible();
+    expect(
+      within(card).getByText("No exception (design only; operation not tested)")
+    ).toBeVisible();
+  });
+
   it("renders a 'Not tested' finding without a vault reference sensibly", () => {
     const finding = {
       control_id: "CTRL-002",
@@ -209,11 +226,20 @@ describe("FindingsBoard", () => {
           { ...base, control_id: "C1", tod_conclusion: "Effective", toe_conclusion: "Not tested", result: "No exception" },
           { ...base, control_id: "C2", tod_conclusion: "Effective", toe_conclusion: "Effective", result: "No exception" },
           { ...base, control_id: "C3", tod_conclusion: "Not tested", toe_conclusion: "Not tested", result: "Not tested" },
+          { ...base, control_id: "C4", tod_conclusion: "Not tested", toe_conclusion: "Effective", result: "No exception" },
         ])}
       />
     );
     const stat = screen.getByText("ToE not tested").parentElement!;
     expect(stat).toHaveTextContent("2");
+    const designOnly = "No exception (design only; operation not tested)";
+    expect(screen.getByRole("button", { name: /^C1/ })).toHaveTextContent(designOnly);
+    expect(screen.getByRole("button", { name: /^C2/ })).not.toHaveTextContent("design only");
+    expect(screen.getByText(`1 × ${designOnly}`)).toBeInTheDocument();
+    const operationOnly = "No exception (operation only; design not tested)";
+    expect(screen.getByRole("button", { name: /^C4/ })).toHaveTextContent(operationOnly);
+    expect(screen.getByText(`1 × ${operationOnly}`)).toBeInTheDocument();
+    expect(screen.getByText("1 × No exception")).toBeInTheDocument();
   });
 
   it("displays effective conclusions in badge and summary counters when challenged", () => {
