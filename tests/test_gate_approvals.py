@@ -1,8 +1,9 @@
-"""Gate 3 rests on the approvals of Gates 1 and 2.
+"""Gate 3 rests on the approvals of Gates 1 and 2, and COMPLETED on all three.
 
-A stored audit can be edited so that it reaches Gate 3 without them. The gate
-and the trail verification then refuse it, by the same rule. Old audits, whose
-approvals hold only a gate label, still verify.
+A stored audit can be edited so that it reaches Gate 3, or COMPLETED, without
+them. The gate and the trail verification then refuse it, by the same rule. Old
+audits, whose approvals hold only a gate label, still verify, and so do those
+completed before Gate 3 was recorded.
 """
 
 import base64
@@ -30,7 +31,9 @@ from swarm.state.repository import FlowRepository
 AUTH = {"Authorization": "Bearer test-token"}
 PREPARER, LEAD, IN_CHARGE, MANAGER = "Pat", "Lea", "Ivan", "Mona"
 KEY = base64.urlsafe_b64encode(b"k" * 32).decode()
+GATE_1 = "Gate 1 (Planning)"
 GATE_2 = "Gate 2 (Fieldwork)"
+GATE_3 = "Gate 3 (Reporting)"
 
 
 @pytest.fixture(autouse=True)
@@ -146,6 +149,56 @@ def test_an_audit_that_skipped_gate_2_is_not_exported():
     assert r.status_code == 409
 
 
+def _get(sid: str, path: str = ""):
+    from api.main import app
+
+    return TestClient(app).get(f"/api/sessions/{sid}{path}", headers=AUTH)
+
+
+@pytest.mark.parametrize("build", [_at_gate_2, _at_gate_3], ids=["gate 2", "gate 3"])
+def test_completed_without_a_gate_3_approval_is_reported(key, anchored, build):
+    flow = build()
+    assert flow.verify_trail()["status"] == "ok"
+    sid, flow = _edited_on_disk(flow, status="COMPLETED")
+    anchor = session_manager.get_trail_anchor(sid)
+    result = flow.verify_trail(anchor if anchored else None)
+    assert result["status"] == "approval_missing"
+    assert "COMPLETED" in result["detail"] and GATE_3 in result["detail"]
+    assert _get(sid, "/trail/verify").json()["status"] == "approval_missing"
+    assert _get(sid).json()["trail_verification"]["status"] == "approval_missing"
+    for name in ("racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json"):
+        assert _get(sid, f"/export/{name}").status_code == 409
+
+
+def test_the_gate_3_approval_must_match_the_report():
+    """Unchained entries are not compared with their artifact elsewhere."""
+    flow = _at_gate_3()
+    flow.finalize_audit(MANAGER)
+    for e in flow.state.approval_trail:
+        for f in audit_trail._HASH_FIELDS:
+            del e[f]
+    assert flow.verify_trail()["status"] == "legacy_unchained"
+    assert flow.state.final_report is not None
+    flow.state.final_report.executive_summary = "edited"
+    result = flow.verify_trail()
+    assert result["status"] == "approval_missing" and GATE_3 in result["detail"]
+
+
+def test_status_is_completed_only_once_the_approval_is_recorded(monkeypatch):
+    """The API reads the status and the trail while an approval is recorded."""
+    flow = _at_gate_3()
+    seen = []
+    append = audit_trail.append_entry
+
+    def spy(trail, entry):
+        seen.append(flow.state.status)
+        return append(trail, entry)
+
+    monkeypatch.setattr(audit_trail, "append_entry", spy)
+    flow.finalize_audit(MANAGER)
+    assert seen == ["WAITING_HUMAN_GATE_3"] and flow.state.status == "COMPLETED"
+
+
 def test_an_approval_after_the_report_approval_does_not_count():
     flow = _at_gate_3()
     flow.finalize_audit(MANAGER)
@@ -232,6 +285,61 @@ def test_old_approvals_count(drop, completed, chained):
             flow.finalize_audit(IN_CHARGE)  # approved Gate 2
         flow.finalize_audit(MANAGER)
         assert flow.verify_trail()["status"] == "ok"
+
+
+# What versions before 2026-09-25 could store with an audit they completed:
+# until 2026-09-17 the report completed it, and an override in the Streamlit UI
+# did so until 2026-09-25.
+def _bare(*gates: str) -> list[dict[str, str]]:
+    at = "2026-05-02T10:00:00+00:00"
+    return [{"gate": g, "human": LEAD, "timestamp": at} for g in gates]
+
+
+OLD_OVERRIDE = "Gate 3 (Reporting — QA Override)"
+
+
+@pytest.mark.parametrize("last", [(), (OLD_OVERRIDE,)], ids=["no gate 3", "override"])
+def test_audit_completed_before_gate_3_was_recorded(last):
+    flow = _at_gate_3()
+    flow.state.review_decisions = []
+    flow.state.review_decisions_required = False
+    flow.state.approval_trail = _bare(GATE_1, GATE_2, *last)
+    sid, flow = _edited_on_disk(flow, status="COMPLETED")
+    result = flow.verify_trail()
+    assert result["status"] == "legacy_unchained" and not result["ok"]
+    assert "No approval of Gate 3 (Reporting) is recorded" in result["detail"]
+    report = _get(sid, "/export/report.md")
+    assert report.status_code == 200
+    assert "Report status: No approval in force at Gate 3" in report.text
+    assert "approved at Gate 3 (see Approval Trail)" not in report.text
+    oscal = _get(sid, "/export/oscal.json")
+    assert oscal.status_code == 200
+    assert "No approval in force at Gate 3" in oscal.text
+    assert "approved with the report" not in oscal.text
+
+
+@pytest.mark.parametrize(
+    "edit", ["no gate 2", "named action", "chained", "chained later", "empty"]
+)
+def test_other_trails_without_gate_3_are_not_taken_for_old_ones(edit):
+    flow = _at_gate_3()
+    flow.state.review_decisions = []
+    flow.state.status = "COMPLETED"
+    old = _bare(GATE_1, GATE_2)
+    if edit == "no gate 2":
+        old = old[:1]
+    elif edit == "named action":  # recorded since 2026-09-25, with Gate 3
+        old[1]["action"] = "gate_approval"
+    elif edit == "empty":
+        old, flow.state.final_report = [], None
+    flow.state.approval_trail = [] if edit == "chained" else old
+    if edit == "chained":
+        for e in old:
+            audit_trail.append_entry(flow.state.approval_trail, e)
+    elif edit == "chained later":
+        later = {"gate": "x", "human": LEAD, "action": "retry"}
+        audit_trail.append_entry(flow.state.approval_trail, later)
+    assert flow.verify_trail()["status"] == "approval_missing"
 
 
 def test_legacy_snapshot_still_verifies():

@@ -61,6 +61,8 @@ def _session(status: str, *, racm=None, papers=None, report=None, cache=True) ->
     flow.state.working_papers = papers
     flow.state.final_report = report
     gates = ["Gate 1 (Planning)"] + (["Gate 2 (Fieldwork)"] if report else [])
+    if status == "COMPLETED":
+        gates.append("Gate 3 (Reporting)")
     flow.state.approval_trail = [
         {
             "gate": gate,
@@ -386,7 +388,7 @@ def _chained_session(*, cache: bool = True) -> tuple[str, AuditFlow]:
     flow.state.racm_plan = make_racm()
     flow.state.working_papers = make_papers()
     flow.state.final_report = demo_final_report("S3")
-    gates = ("Gate 1 (Planning)", "Gate 2 (Fieldwork)", "Note 3")
+    gates = ("Gate 1 (Planning)", "Gate 2 (Fieldwork)", "Gate 3 (Reporting)")
     for i, gate in enumerate(gates, 1):
         append_entry(
             flow.state.approval_trail,
@@ -394,7 +396,7 @@ def _chained_session(*, cache: bool = True) -> tuple[str, AuditFlow]:
                 "gate": gate,
                 "human": "alice",
                 "timestamp": f"2026-01-0{i}T00:00:00+00:00",
-                "action": "note" if i == 3 else "gate_approval",
+                "action": "gate_approval",
             },
         )
     session_manager.save_session(sid, "S3 audit", "ctx")

@@ -38,8 +38,15 @@ Approvals a report rests on
     a report needs an approval of Gates 1 and 2 that is not cancelled and
     matches the current artifact (:func:`missing_approvals`); without them
     the status is ``approval_missing``, also for an unchained trail.
+    The same holds for an audit whose stored status is COMPLETED, which also
+    needs the approval of Gate 3. Versions before 2026-09-17 completed an
+    audit without recording one, and so did a QA override in the Streamlit UI
+    until 2026-09-25. Their entries have neither an ``action`` nor hashes, and
+    such a trail stays ``legacy_unchained``.
 
 What it does not detect on its own
+    * a missing Gate 3 approval in a trail of entries without ``action`` and
+      hashes and without an anchor: it looks like one of those old audits;
     * removal of entries from the *end* of the trail, or of the whole trail
       (the remaining chain is still valid) — unless the head is anchored
       elsewhere: :func:`verify_trail` accepts an ``anchor`` (entry count and
@@ -255,6 +262,7 @@ def verify_trail(
     anchor: Mapping[str, Any] | None = None,
     artifacts: Mapping[str, Any] | None = None,
     decisions: Iterable[Any] | None = None,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Recompute the chain and report the first problem found.
 
@@ -272,6 +280,10 @@ def verify_trail(
             entry (else ``decision_changed``), and each gate approval's
             ``decisions_digest`` must still match the decisions it sealed
             (else ``artifact_changed`` for that gate).
+        status: optional stored status of the audit. With ``artifacts``,
+            COMPLETED without the approval of all three gates is reported as
+            ``approval_missing``, except in a trail from before Gate 3 was
+            recorded.
 
     Returns a dict with ``ok``, ``status`` (see the ``STATUS_*`` constants),
     ``first_broken_index`` and diagnostic fields.
@@ -283,15 +295,27 @@ def verify_trail(
     anchor_head = str((anchor or {}).get("head_hash", "") or "")
     anchored = anchor_count > 0
     first = next((i for i, e in enumerate(trail) if _is_chained(e)), None)
+    completed = status == "COMPLETED"
     missing: list[str] = []
+    gate_3_note = ""
     if artifacts is not None and (
-        artifacts.get("final_report") is not None
+        completed
+        or artifacts.get("final_report") is not None
         or any(approved_gate(e) == 3 for e in trail)
     ):
-        missing = missing_approvals(trail, artifacts, 3)
+        missing = missing_approvals(trail, artifacts, 4 if completed else 3)
+        if missing == [GATE_LABELS[3]] and _predates_gate_3(trail):
+            missing = []
+            gate_3_note = (
+                f" No approval of {GATE_LABELS[3]} is recorded: early versions "
+                "could complete an audit without one, so this cannot be told "
+                "from an approval that was removed."
+            )
     missing_detail = (
-        "There is a report, but no approval in force for the current artifact "
-        "at " + ", ".join(missing) + "."
+        ("The audit is COMPLETED" if completed else "There is a report")
+        + ", but there is no approval in force for the current artifact at "
+        + ", ".join(missing)
+        + "."
     )
 
     if first is None:
@@ -322,7 +346,7 @@ def verify_trail(
             legacy_entries=len(trail),
             detail=(
                 "Unchained (legacy): these entries were written before the trail "
-                "was hash-chained and cannot be verified."
+                "was hash-chained and cannot be verified." + gate_3_note
             ),
         )
 
@@ -517,10 +541,16 @@ def cancelled_approvals(trail: Sequence[Mapping[str, Any]]) -> set[int]:
     return cancelled
 
 
-def missing_approvals(
-    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any], gate: int
-) -> list[str]:
-    """Labels of the gates before ``gate`` without an approval in force.
+def _predates_gate_3(trail: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the trail can come from a version that completed audits without
+    recording Gate 3. None of those wrote an ``action`` or hashes."""
+    return not any("action" in e or _is_chained(e) for e in trail)
+
+
+def approvals_in_force(
+    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any]
+) -> frozenset[int]:
+    """Numbers of the gates with an approval in force.
 
     An approval is in force if it is not cancelled and its digest matches the
     current artifact; an old approval has no digest and counts by its label.
@@ -530,13 +560,21 @@ def missing_approvals(
     in_force: set[int] = set()
     for i, e in enumerate(trail):
         approved = approved_gate(e)
-        if approved == 3:
-            break
         if approved is None or i in cancelled:
             continue
         digest = e.get("artifact_digest")
         if not digest or digest == artifact_digest(artifacts.get(_FIELDS[approved])):
             in_force.add(approved)
+        if approved == 3:
+            break
+    return frozenset(in_force)
+
+
+def missing_approvals(
+    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any], gate: int
+) -> list[str]:
+    """Labels of the gates before ``gate`` without an approval in force."""
+    in_force = approvals_in_force(trail, artifacts)
     return [GATE_LABELS[n] for n in range(1, gate) if n not in in_force]
 
 

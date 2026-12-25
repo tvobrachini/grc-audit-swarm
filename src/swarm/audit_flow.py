@@ -339,13 +339,15 @@ class AuditFlow:
         """Verify the approval trail's hash chain (see :mod:`swarm.trail`).
 
         Also reports gate-approved artifacts that changed after approval, and a
-        report without the approvals of Gates 1 and 2.
+        report without the approvals of Gates 1 and 2, or a COMPLETED audit
+        without that of Gate 3.
         """
         return audit_trail.verify_trail(
             self.state.approval_trail,
             anchor=anchor,
             artifacts=self._artifacts(),
             decisions=self.state.review_decisions,
+            status=self.state.status,
         )
 
     def record_preparer(
@@ -649,6 +651,12 @@ class AuditFlow:
     def _artifacts(self) -> dict[str, Any]:
         return {f: getattr(self.state, f) for f in _ARTIFACT_FIELDS.values()}
 
+    def approvals_in_force(self) -> frozenset[int]:
+        """Numbers of the gates approved for the current artifacts."""
+        return audit_trail.approvals_in_force(
+            self.state.approval_trail, self._artifacts()
+        )
+
     def _check_earlier_approvals(self, gate: int) -> None:
         """Refuse a gate unless every earlier one was approved for the current
         artifacts, the rule :meth:`verify_trail` applies to a report."""
@@ -709,7 +717,6 @@ class AuditFlow:
             3: self.machine.approve_gate_3,
         }[gate]
         transition()
-        self._commit_status()
         self._stamp_trail(
             _GATE_LABELS[gate],
             human_id,
@@ -720,6 +727,9 @@ class AuditFlow:
             **sealed,
             **self._run_provenance_extra(gate),
         )
+        # After the stamp: a status read meanwhile must not say COMPLETED
+        # without its approval.
+        self._commit_status()
         if gate == 3:
             self.state.current_human_dossier = (
                 f"Audit completed: the final report was approved at "

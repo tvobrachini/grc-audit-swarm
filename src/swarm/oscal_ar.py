@@ -1162,7 +1162,8 @@ def build_assessment_results(
         session_status=session_status,
         report_state=report_state,
         theme=theme,
-        approved=session_status == "COMPLETED",
+        approved=session_status == "COMPLETED"
+        and any(approved_gate(e) == 3 for e in trail),
         report=report,
         papers=papers,
         racm=racm,

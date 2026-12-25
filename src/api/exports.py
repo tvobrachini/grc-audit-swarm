@@ -82,6 +82,8 @@ class ExportContext:
     session_id: str
     session_name: str
     status: str
+    # Gates with an approval in force (swarm.trail.approvals_in_force).
+    approvals: frozenset[int] = frozenset()
 
     def artifact_state(self, phase: int) -> str:
         """Human-readable review state of the phase-``phase`` artifact."""
@@ -92,7 +94,9 @@ class ExportContext:
             return "Previous draft — this phase is being re-run or failed"
         if status == f"WAITING_HUMAN_GATE_{phase}":
             return f"Awaiting human approval at Gate {phase}"
-        return f"Approved at Gate {phase}"
+        if phase in self.approvals:
+            return f"Approved at Gate {phase}"
+        return f"No approval in force at Gate {phase}"
 
 
 def _slug(session_id: str) -> str:
@@ -532,7 +536,7 @@ def _proposed_deficiency_section(
     report: FinalReportSchema, ctx: ExportContext
 ) -> list[str]:
     scale = _one_line(report.deficiency_scale) or "not stated"
-    if ctx.status == "COMPLETED":
+    if 3 in ctx.approvals:
         note = (
             "Engagement-level evaluation proposed by the reporting crew; the "
             "report containing it was approved at Gate 3 (see Approval Trail)."

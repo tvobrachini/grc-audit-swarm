@@ -14,6 +14,11 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Gate 2 needs an approval of Gate 1 in the trail, and Gate 3 approvals of Gates 1 and 2, that are not cancelled and match the current artifact. An audit whose saved status had been edited could pass Gate 3 without them, and its trail verified as `ok`. Verification now reports a report without them as `approval_missing`, and such an audit is not exported.
 - `report.md` prints the review notes of every return.
 
+**Completed audits need the Gate 3 approval**
+- Trail verification reports an audit whose stored status is `COMPLETED` as `approval_missing`, and refuses its exports, unless the trail holds approvals of all three gates that match the current artifacts. Editing the status to `COMPLETED` used to verify as `ok`.
+- Versions before 2026-09-17 completed an audit without recording Gate 3, and a QA override in the old Streamlit UI could do so until 2026-09-25. Those audits stay `legacy_unchained` and still export; the verification detail says that no Gate 3 approval is recorded.
+- Exports state "Approved at Gate n" only for an approval in the trail, otherwise "No approval in force at Gate n". Before, the text followed the status alone.
+
 **Fieldwork at Gate 3**
 - At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.
 - A summary above the report lists quotes that do not verify in the vault now, a QA override of the fieldwork and controls without a working paper, with links to the findings. It says so when the working papers, the plan or an old override could not be checked.

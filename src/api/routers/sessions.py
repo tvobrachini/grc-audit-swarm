@@ -193,6 +193,7 @@ def _snapshot_verification(
                 for f in ("racm_plan", "working_papers", "final_report")
             },
             decisions=snapshot.get("review_decisions") or [],
+            status=snapshot.get("status"),
         )
     )
 

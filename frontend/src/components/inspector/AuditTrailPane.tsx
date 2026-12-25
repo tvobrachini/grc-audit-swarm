@@ -189,8 +189,8 @@ const BADGE_CONFIG: Record<
     icon: ShieldAlert,
     color: "text-red-400 border-red-700/40 bg-red-900/10",
     tooltip:
-      "The audit has a report that does not rest on an approval of every " +
-      "earlier gate.",
+      "The audit has a report, or is marked as completed, without an " +
+      "approval of every gate that this needs.",
   },
 };
 
