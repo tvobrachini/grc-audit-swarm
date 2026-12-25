@@ -4,6 +4,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Choice of the drafting provider**
+- `LLM_PROVIDER` names the provider that drafts. With more than one provider configured and no `LLM_PROVIDER`, a phase or an evaluation stops with an error that lists them. Before, `OLLAMA_MODEL`, `NVIDIA_API_KEY` or `OPENROUTER_API_KEY` silently replaced Gemini. A setup with one provider works as before.
+
 **Consistent conclusions at Gate 3**
 - Gate 3 refuses the engagement conclusion "Satisfactory" while the classification of record of any deficiency is Material Weakness or, on the risk rating scale, High. The refusal names the deficiency. It checks the decisions in force at approval, so a classification raised after the conclusion was recorded counts too. No other combination is restricted.
 - The engagement conclusion form no longer preselects "Satisfactory". Nothing is selected, and saving needs a choice.
