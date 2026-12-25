@@ -728,7 +728,8 @@ def _evidence_file_section(ctx: ExportContext) -> list[str]:
     return [
         "## Evidence Records",
         "",
-        "The text and digest of every record the findings cite are in a separate "
+        "The records the findings cite, with the text of each one that verifies "
+        "and its digest, are in a separate "
         f"file, `{export_filename(ctx, 'evidence', 'zip')}` "
         f"(`GET /api/sessions/{ctx.session_id}/export/evidence.zip`).",
         "",
@@ -1006,7 +1007,11 @@ def oscal_json(
     approval trail; it validates against NIST's official OSCAL
     assessment-results JSON schema (see tests/test_oscal_ar.py).
     """
-    from swarm.evidence import EvidenceAssuranceProtocol, collection_status
+    from swarm.evidence import (
+        EvidenceAssuranceProtocol,
+        collection_status,
+        read_evidence,
+    )
     from swarm.oscal_ar import build_assessment_results
 
     document = build_assessment_results(
@@ -1027,6 +1032,10 @@ def oscal_json(
             vid, quote, session_id=ctx.session_id
         ),
         collection_status=lambda vid: collection_status(vid, session_id=ctx.session_id),
+        text_exported=lambda vid: bool(
+            (record := read_evidence(vid, session_id=ctx.session_id, cited=True))
+            and record.verified
+        ),
         trail_verification=trail_verification,
     )
     return json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")

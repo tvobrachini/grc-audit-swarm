@@ -32,7 +32,7 @@ from swarm.evidence import WHOLE_LINES, EvidenceAssuranceProtocol
 from swarm.state.repository import FlowRepository
 
 AUTH = {"Authorization": "Bearer test-token"}
-NOT_FOUND = {"detail": "Evidence record not found"}
+NOT_FOUND = {"detail": "Not Found"}
 KEY = base64.urlsafe_b64encode(b"k" * 32).decode()
 
 TEXT = """{
@@ -97,6 +97,18 @@ def _audit(*citations, status="WAITING_HUMAN_GATE_2", sid=None, cache=True) -> s
         set_flow(sid, flow)
     else:
         remove_flow(sid)
+    return sid
+
+
+def _completed(*citations, sid=None) -> str:
+    """The same audit with a report, after Gate 2."""
+    sid = _audit(*citations, sid=sid, status="COMPLETED")
+    flow = FlowRepository().load(sid).flow  # type: ignore[union-attr]
+    flow.state.final_report = make_report()
+    flow.state.approval_trail.append(
+        {"gate": "Gate 2 (Fieldwork)", "human": "bob", "action": "gate_approval"}
+    )
+    set_flow(sid, flow)
     return sid
 
 
@@ -167,6 +179,8 @@ class TestEvidenceRecord:
             str(uuid.uuid4()),
             "not-an-id",
             "..%2F..%2Fsecrets",
+            f"{unbound}%0A",
+            f"%0A{unbound}",
             f"{unbound}.json",
         ):
             r = _get(client, sid, vid)
@@ -225,6 +239,19 @@ class TestEvidenceRecord:
         body = _get(client, sid, vid).json()
         assert body["citations"][0]["quote_lines"] == [[4, 5]]
 
+    @pytest.mark.parametrize(
+        "quote",
+        [
+            '"Verdict": "PUBLIC",\n',
+            '\n      "Verdict": "PUBLIC",',
+            '"Verdict": "PUBLIC",',
+        ],
+    )
+    def test_a_line_break_at_an_end_of_the_quote_adds_no_line(self, client, quote):
+        vid = _register(metadata=None)
+        body = _get(client, _audit(("CTRL-01", vid, quote)), vid).json()
+        assert body["citations"][0]["quote_lines"] == [[5, 5]]
+
     def test_demo_record(self, client):
         sid = str(uuid.uuid4())
         finding = demo_working_papers(session_id=sid).findings[0]
@@ -280,7 +307,7 @@ class TestEvidenceRecord:
         assert body["citations"][0]["quote_lines"] == []
         assert "PUBLIC" not in r.text.replace(json.dumps(QUOTE)[1:-1], "")
 
-    @pytest.mark.parametrize("content", ["{", "[]", "null", ""])
+    @pytest.mark.parametrize("content", ["{", "[]", "null", "", "[" * 200_000])
     def test_unreadable_record_is_reported_where_it_is_cited(self, client, content):
         sid = str(uuid.uuid4())
         vid = _register(sid)
@@ -382,6 +409,13 @@ class TestEvidenceExport:
         lines = _get(client, sid, vid).json()["citations"][0]["quote_lines"]
         assert len(lines) == 60
 
+    @pytest.mark.parametrize("quote", ["", "  "])
+    def test_a_record_cited_without_a_quote(self, client, quote):
+        vid = _register(metadata=None)
+        index = _export(client, _audit(("CTRL-01", vid, quote)))["evidence.md"]
+        assert "CTRL-01 cites this record without a quote.\n" in index.decode()
+        assert "NOT VERIFIED" not in index.decode()
+
     def test_missing_and_changed_records_are_listed(self, client):
         sid = str(uuid.uuid4())
         changed, unreadable = _register(sid), _register(sid)
@@ -432,30 +466,80 @@ class TestEvidenceExport:
         assert client.get(url, headers=AUTH).status_code == 404
 
     def test_report_and_oscal_point_to_it(self, client):
+        """OSCAL only for a record whose text the file has."""
         sid = str(uuid.uuid4())
-        vid = _register(sid)
-        _audit(
+        vid, changed = _register(sid), _register(sid)
+        elsewhere = _register(str(uuid.uuid4()))
+        _change(changed, raw_payload="SECRET CHANGE")
+        _completed(
             ("CTRL-01", vid, QUOTE),
             ("CTRL-02", str(uuid.uuid4()), QUOTE),
+            ("CTRL-03", changed, QUOTE),
+            ("CTRL-04", elsewhere, QUOTE),
             sid=sid,
-            status="COMPLETED",
         )
-        flow = FlowRepository().load(sid).flow  # type: ignore[union-attr]
-        flow.state.final_report = make_report()
-        flow.state.approval_trail.append(
-            {"gate": "Gate 2 (Fieldwork)", "human": "bob", "action": "gate_approval"}
-        )
-        set_flow(sid, flow)
         base = f"/api/sessions/{sid}/export"
         report = client.get(f"{base}/report.md", headers=AUTH).text
         assert f"`evidence-{sid[:8]}.zip`" in report
         doc = client.get(f"{base}/oscal.json", headers=AUTH).json()
         resources = doc["assessment-results"]["back-matter"]["resources"]
-        links = [r.get("rlinks") for r in resources if "Evidence" in r["title"]]
-        assert links == [
+        records = [r for r in resources if "Evidence" in r["title"]]
+        assert [r.get("rlinks") for r in records] == [
             [{"href": f"{base}/evidence.zip", "media-type": "application/zip"}],
             None,
+            None,
+            None,
         ]
+        assert ["export has it" in r["description"] for r in records] == [
+            True,
+            False,
+            False,
+            False,
+        ]
+
+
+@pytest.mark.parametrize("key", [None, KEY], ids=["sha256", "hmac"])
+@pytest.mark.parametrize("metadata", [["a"], "text", 5, True], ids=str)
+class TestMetadataThatIsNotAnObject:
+    """With a matching digest: the record verifies, but supports no quote."""
+
+    @pytest.fixture
+    def vid(self, metadata, key, monkeypatch) -> str:
+        if key:
+            monkeypatch.setenv("VAULT_ENCRYPTION_KEY", key)
+        return _register(metadata=metadata)
+
+    @pytest.mark.parametrize("session_id", [None, "s1"])
+    def test_quote_check(self, vid, session_id):
+        assert not EvidenceAssuranceProtocol.verify_exact_quote(
+            vid, QUOTE, session_id=session_id
+        )
+
+    def test_endpoint(self, client, vid):
+        body = _get(client, _audit(("CTRL-01", vid, QUOTE)), vid).json()
+        assert body["verified"] is True
+        assert body["failed_lines"] == [[1, 10]]
+        assert body["citations"][0]["quote_lines"] == []
+
+    def test_gate_2_names_the_control(self, client, vid):
+        sid = _audit(("CTRL-01", vid, QUOTE))
+        r = client.patch(
+            f"/api/sessions/{sid}/approve",
+            json={"gate_number": 2, "human_id": "bob"},
+            headers=AUTH,
+        )
+        assert r.status_code == 409
+        assert "quote" in r.json()["detail"]
+        assert "CTRL-01" in r.json()["detail"]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json", "evidence.zip"],
+    )
+    def test_exports(self, client, vid, name):
+        sid = _completed(("CTRL-01", vid, QUOTE))
+        r = client.get(f"/api/sessions/{sid}/export/{name}", headers=AUTH)
+        assert r.status_code == 200
 
 
 def test_digest_of_a_record_without_metadata_is_its_files_sha256(client):
