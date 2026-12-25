@@ -52,7 +52,6 @@ from swarm.client_evidence import (
     collected_evidence_source,
     prompts_hold,
 )
-from swarm.decision_engine import JevDecisionEngine
 from swarm.llm_gateway import ZeroFrameworkLLMGateway
 from swarm.model_routing import EffortLevel, ModelFamily, ModelSpec
 from swarm.provenance import start_generation_run
@@ -289,16 +288,6 @@ class TestGateway:
     def test_only_an_explicit_yes_allows(self, monkeypatch, value, allowed):
         monkeypatch.setenv(SETTING, value)
         assert client_evidence_allowed() is allowed
-
-    def test_decision_engine_sends_nothing_when_refused(self, monkeypatch):
-        sdk = MagicMock()
-        monkeypatch.setitem(sys.modules, "typesafe", sdk)
-        engine = JevDecisionEngine(api_key="x")
-        with prompts_hold("client"):
-            assert engine.noul("alice-admin").backend == "typesafe-jev-fallback"
-            chosen = engine.choice("alice-admin", ["a", "b"])
-        assert chosen.backend == "typesafe-jev-fallback"
-        sdk.Client.assert_not_called()
 
 
 # ── Real or simulated AWS ────────────────────────────────────────────────────

@@ -12,8 +12,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from swarm.skill_loader import (
     detect_skills_from_scope,
-    get_focus_domains,
-    get_researcher_context_hints,
     get_skill_by_id,
     get_specialist_prompt,
     list_available_skills,
@@ -119,23 +117,9 @@ class TestSkillHelpers:
         assert len(prompt) > 100
         assert "AWS" in prompt or "cloud" in prompt.lower()
 
-    def test_researcher_hints_non_empty_for_pci(self):
-        skills = detect_skills_from_scope("PCI payment cardholder")
-        hints = get_researcher_context_hints(skills)
-        assert len(hints) > 20
-
-    def test_focus_domains_non_empty(self):
-        skills = detect_skills_from_scope("AWS EKS IAM")
-        domains = get_focus_domains(skills)
-        assert len(domains) >= 1
-
     def test_empty_skills_returns_generic_prompt(self):
         prompt = get_specialist_prompt([])
         assert "general" in prompt.lower()
-
-    def test_empty_skills_returns_empty_hints(self):
-        hints = get_researcher_context_hints([])
-        assert hints == ""
 
 
 class TestSkillLoaderErrorIsolation:

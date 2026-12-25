@@ -136,30 +136,3 @@ def get_specialist_prompt(matched_skills: list[dict[str, Any]]) -> str:
             parts.append(f"=== {name} ===\n{prompt.strip()}")
 
     return "\n\n".join(parts)
-
-
-def get_researcher_context_hints(matched_skills: list[dict[str, Any]]) -> str:
-    """
-    Combine researcher context hints from all matched skills.
-    Used by the Researcher agent to guide web searches.
-    """
-    if not matched_skills:
-        return ""
-    hints = [
-        skill.get("researcher_context_hint", "").strip()
-        for skill in matched_skills
-        if skill.get("researcher_context_hint")
-    ]
-    return "\n\n".join(hints)
-
-
-def get_focus_domains(matched_skills: list[dict[str, Any]]) -> list[str]:
-    """Return a deduplicated list of priority control domains across all matched skills."""
-    seen = set()
-    domains = []
-    for skill in matched_skills:
-        for d in skill.get("focus_domains", []):
-            if d not in seen:
-                seen.add(d)
-                domains.append(d)
-    return domains

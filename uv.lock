@@ -424,11 +424,6 @@ dependencies = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 
-[package.optional-dependencies]
-jev = [
-    { name = "typesafe" },
-]
-
 [package.dev-dependencies]
 dev = [
     { name = "bandit" },
@@ -457,10 +452,8 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.31" },
     { name = "pyyaml", specifier = ">=6.0.0" },
     { name = "requests", specifier = ">=2.33.0" },
-    { name = "typesafe", marker = "extra == 'jev'", specifier = ">=0.1.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
 ]
-provides-extras = ["jev"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1532,12 +1525,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/35/b9/de2a5c0144d7d75a5
 wheels = [
     { url = "https://files.pythonhosted.org/packages/cf/db/ce8eda256fa131af12e0a76d481711abe4681b6923c27efb9a255c9e4594/tomli-2.0.2-py3-none-any.whl", hash = "sha256:2ebe24485c53d303f690b0ec092806a085f07af5a5aa1464f3931eec36caaa38", size = 13237, upload-time = "2024-10-02T10:46:11.806Z" },
 ]
-
-[[package]]
-name = "typesafe"
-version = "0.9.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/77/51/83dd5b0163f735c53c598d72bbee8843d1f67c1256f0ac230f68f3db9c26/typesafe-0.9.1.tar.gz", hash = "sha256:b3619f454f05b1628c1830660d19b7e2fdc5ec9475265f67171bade3e63e91ee", size = 2647, upload-time = "2010-04-09T08:19:11.582Z" }
 
 [[package]]
 name = "typing-extensions"

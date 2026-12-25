@@ -407,6 +407,8 @@ The check runs in the crew loop (one retry, then `QA_REJECTED_PHASE_n`) and agai
 - *Tier 1.* No phase calls the primitives in `src/swarm/decision_engine.py`. `cascade_tier` on a `GenerationRun` says only whether the QA model is of another family (`tier_2_cross_family`) or not (`tier_1_system1`); it does not mean that a System-1 check ran.
 - *Tier 2.* A separate QA family is optional. It is enforced only with `ENFORCE_DISJOINT_QA_FAMILY` or `AUDIT_ENFORCE_CROSS_FAMILY`, and no phase calls the jury helpers.
 
+**Note, 2026-12-25 (unused code removed).** The optional library helpers that no phase called were deleted: `src/swarm/decision_engine.py` and the `typesafe`/`jev` extra, the sampling tables and seeded sample selection in `src/swarm/sampling.py` (the AICPA minimum floor stays, used by linter D7), and the PoLL jury, cross-family selector, effort selector and falsification-prompt helpers in `src/swarm/model_routing.py` (family detection, temperature support and the disjoint-family check stay). The unused probe, line-indexed quote, surgical retry, research-hint and state-machine alias helpers were removed too. `cascade_tier` stays in stored records and the API for compatibility.
+
 ---
 
 ## ADR-014: Client evidence goes to a model only when a setting allows it

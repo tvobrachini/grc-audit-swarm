@@ -80,7 +80,7 @@ Three phase pipelines run in sequence over a direct `httpx` structured LLM gatew
 
 Each phase runs deterministic Python audit-methodology linters (`D1`–`D4` and `D6`–`D14` in `src/swarm/linters.py`; rule `D5`, the Gate 2 to Phase 3 handoff, is enforced in `src/swarm/audit_flow.py`), distortion-trap and anti-slop checks, and a fail-closed QA reviewer (optionally on a disjoint model family via `QA_LLM_MODEL` and `ENFORCE_DISJOINT_QA_FAMILY`) with one automatic retry carrying its rejection reason. Missing, duplicated or unmatched controls and deficiencies always block a gate; the remaining linter rules advise unless `AUDIT_STRICT_LINTER=1`.
 
-Optional library primitives for System-1 `Jev`/`Kev` logprob scoring (`src/swarm/decision_engine.py`), deterministic HMAC-SHA256 audit sampling (`src/swarm/sampling.py`), and Panel-of-LLM (`PoLL`) jury aggregation (`src/swarm/model_routing.py`) are also included for custom or research workflows and do not run unconditionally on every default phase.
+Sampling applies the AICPA minimum sample-size floor by control frequency (`src/swarm/sampling.py`), and model-family detection and the disjoint-family QA check live in `src/swarm/model_routing.py`.
 
 Each phase stops at a **human gate**, where a named reviewer can **approve** (starts the next phase), **return for rework** with required notes (at Gate 3 also back to fieldwork, after which Gate 2 must be approved again), or **approve despite a QA rejection** with a written override reason. The preparer of an audit cannot approve, return or override its own gates, and the Gate 3 approver must differ from the Gate 2 approver (segregation of duties, by declared name, or by per-reviewer token if configured; see [Limitations](docs/LIMITATIONS.md)).
 

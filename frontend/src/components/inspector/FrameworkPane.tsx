@@ -2,31 +2,26 @@
 // DEFAULT_FRAMEWORKS and the selectable list in NewAuditModal). Auditing
 // standards (IIA, PCAOB) govern the auditor, not the entity's controls, so
 // they are never listed here — see AUDITING_STANDARDS below.
-const FRAMEWORK_REFS: Record<string, { title: string; desc: string; url: string }> = {
+const FRAMEWORK_REFS: Record<string, { title: string; desc: string }> = {
   "COSO 2013": {
     title: "COSO 2013 Internal Control – Integrated Framework",
     desc: "The 17 principles organized under the five components of internal control.",
-    url: "https://www.coso.org/",
   },
   "NIST SP 800-53": {
     title: "NIST SP 800-53",
     desc: "Security and Privacy Controls for Information Systems and Organizations",
-    url: "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
   },
   "CIS Controls": {
     title: "CIS Critical Security Controls",
     desc: "Prioritized safeguards to mitigate common cyber-attacks",
-    url: "https://www.cisecurity.org/controls",
   },
   "ISO 27001": {
     title: "ISO/IEC 27001:2022",
     desc: "Information security management systems requirements",
-    url: "https://www.iso.org/standard/27001",
   },
   "SOC 2": {
     title: "AICPA SOC 2",
     desc: "Service Organization Controls — Trust Services Criteria",
-    url: "https://www.aicpa.org/",
   },
 };
 

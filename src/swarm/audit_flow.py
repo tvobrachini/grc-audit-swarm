@@ -1454,11 +1454,6 @@ class AuditFlow:
     # key here (the crew runtime raises on a missing one; tests/test_prompt_inputs.py
     # checks all three crews).
 
-    def _scope_string(self) -> str:
-        return scope_string(
-            self.state.theme, self.state.business_context, self.state.frameworks
-        )
-
     def _planning_inputs(self) -> dict[str, Any]:
         return planning_inputs(
             self.state.theme, self.state.business_context, self.state.frameworks
