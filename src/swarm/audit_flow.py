@@ -608,7 +608,7 @@ class AuditFlow:
         if unsupported:
             raise UnverifiedEvidenceError(
                 f"Gate 2 cannot be approved: {'; '.join(unsupported)}. Return the "
-                "fieldwork for rework."
+                "fieldwork for rework, or withdraw the pass with a challenge."
             )
 
     def _completeness_violations(
