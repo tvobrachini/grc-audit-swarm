@@ -905,15 +905,22 @@ def return_for_rework(
 
     WAITING_HUMAN_GATE_n → RUNNING_PHASE_n: the phase crew re-runs with the
     review notes as feedback, and the return (reviewer, notes) is recorded in
-    the approval trail. 409 if the session is not waiting at that gate or the
-    reviewer is the preparer; 422 for blank notes.
+    the approval trail. ``phase`` 2 with ``gate`` 3 sends the audit back from
+    Gate 3 to Fieldwork: the report draft is dropped and Gate 2 must be
+    approved again. 409 if the session is not waiting at the gate named (by
+    default the phase's own) or the reviewer is the preparer; 422 for blank
+    notes or a phase that cannot be returned from that gate.
     """
     human_id, source = who.resolve(req.human_id, "human_id")
     data = _require_session(session_id)
     with _action(session_id) as flow:
         try:
             flow.return_for_rework(
-                req.phase, human_id, req.notes, identity_source=source
+                req.phase,
+                human_id,
+                req.notes,
+                identity_source=source,
+                gate=req.gate,
             )
         except InvalidTransitionError as exc:
             raise _conflict(f"return phase {req.phase}", flow, exc) from exc

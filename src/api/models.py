@@ -79,10 +79,15 @@ class QAOverrideRequest(BaseModel):
 
 
 class ReturnForReworkRequest(BaseModel):
-    """Reviewer returns WAITING_HUMAN_GATE_n → RUNNING_PHASE_n with notes."""
+    """Reviewer returns WAITING_HUMAN_GATE_n → RUNNING_PHASE_n with notes.
+
+    ``gate`` is the gate the return is made at, by default the phase's own.
+    At Gate 3, ``phase`` 3 reworks the report; ``phase`` 2 with ``gate`` 3 goes
+    back to Fieldwork."""
 
     human_id: str = _identity_field()
     phase: int = Field(ge=1, le=3)
+    gate: int | None = Field(default=None, ge=1, le=3)
     notes: str = Field(min_length=1, max_length=_MAX_NOTES)
 
 
@@ -90,8 +95,8 @@ class TrailVerification(BaseModel):
     """Result of recomputing the approval trail's hash chain.
 
     ``status``: ok | legacy_unchained | broken | truncated | unkeyed |
-    key_unavailable | artifact_changed | decision_changed. ``ok`` is true
-    only for ``ok``.
+    key_unavailable | artifact_changed | decision_changed | approval_missing.
+    ``ok`` is true only for ``ok``.
     """
 
     ok: bool

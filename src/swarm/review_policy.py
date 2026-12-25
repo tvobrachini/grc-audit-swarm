@@ -50,6 +50,10 @@ class IncompleteAuditError(ReviewBlockedError):
     """An artifact is incomplete or contradicts another (ADR-013 note)."""
 
 
+class ApprovalMissingError(ReviewBlockedError):
+    """A gate cannot be approved without the approvals of the earlier gates."""
+
+
 def normalise_identity(value: str | None) -> str:
     """Case- and whitespace-insensitive form of a declared identity."""
     if not isinstance(value, str):
@@ -62,12 +66,22 @@ def same_person(a: str | None, b: str | None) -> bool:
     return bool(na) and na == nb
 
 
+def approved_gate(entry: Mapping[str, Any]) -> int | None:
+    """Number of the gate a trail entry approves, else None.
+
+    Told by the gate label: old approvals have no artifact or digest, and the
+    oldest no ``action`` either.
+    """
+    if (entry.get("action") or "gate_approval") != "gate_approval":
+        return None
+    return next((n for n, x in GATE_LABELS.items() if x == entry.get("gate")), None)
+
+
 def gate_approver(trail: Iterable[Mapping[str, Any]], gate: int) -> str | None:
     """Declared identity of the most recent approval of ``gate``, if any."""
-    label = GATE_LABELS[gate]
     approver = None
     for e in trail:
-        if e.get("action") == "gate_approval" and e.get("gate") == label:
+        if approved_gate(e) == gate:
             approver = e.get("human")
     return approver
 
@@ -196,8 +210,8 @@ GATE_3_ENGAGEMENT_CONCLUSION = True
 # Scale of the engagement conclusion (values of schema.EngagementRating).
 ENGAGEMENT_CONCLUSION_SCALE = ("Satisfactory", "Needs improvement", "Unsatisfactory")
 # A key control left "Not tested" must be reported as a scope limitation
-# before Gate 3 (the only alternative, extending testing, needs Gate 2 to be
-# returned for rework before it is approved).
+# before Gate 3 (the only alternative, extending testing, means returning
+# Fieldwork for rework, from Gate 2 or from Gate 3).
 GATE_3_SCOPE_LIMITATION_FOR_UNTESTED_KEY_CONTROLS = True
 
 # Default 10: renderers show the AI draft next to the conclusion of record

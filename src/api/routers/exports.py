@@ -6,8 +6,8 @@ proxy adds the API token (the browser never holds it).
 Every export first verifies the approval trail (hash chain, anchor, approved
 artifacts and reviewer decisions; see :mod:`swarm.trail`). A trail that
 shows a change (``broken``, ``truncated``, ``anchor_mismatch``,
-``artifact_changed``, ``decision_changed``) gets 409 instead of a
-clean-looking export. Other statuses (``ok``, ``legacy_unchained``,
+``artifact_changed``, ``decision_changed``, ``approval_missing``) gets 409
+instead of a clean-looking export. Other statuses (``ok``, ``legacy_unchained``,
 ``unkeyed``, ``key_unavailable``) export, and the status is written into the
 report (a line under "Approval Trail") and the OSCAL document (a
 ``trail-verification-status`` prop on each result).
