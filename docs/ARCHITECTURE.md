@@ -2,7 +2,7 @@
 
 ## How it works
 
-The workflow runs three zero-framework phase pipelines in sequence (`src/swarm/crews/_compat.py`, `src/swarm/llm_gateway.py`). Each phase runs deterministic audit-methodology linters (`src/swarm/linters.py`) and a fail-closed QA reviewer (optionally on a disjoint model family via `src/swarm/model_routing.py`), and each phase ends at a human gate. Optional library primitives for System-1 `Jev`/`Kev` logprob scoring (`src/swarm/decision_engine.py`), deterministic HMAC-SHA256 audit sampling (`src/swarm/sampling.py`), and `PoLL` jury aggregation (`src/swarm/model_routing.py`) are also available for custom workflows.
+The workflow runs three zero-framework phase pipelines in sequence (`src/swarm/crews/_compat.py`, `src/swarm/llm_gateway.py`). Each phase runs deterministic audit-methodology linters (`src/swarm/linters.py`) and a fail-closed QA reviewer (optionally on a disjoint model family via `src/swarm/model_routing.py`), and each phase ends at a human gate.
 
 | Phase | Agents | Output |
 |---|---|---|
@@ -117,12 +117,11 @@ src/
     provenance.py        # GenerationRun provenance and prompt fingerprinting
     trail.py             # Hash-chained approval trail and verification logic
     linters.py           # Deterministic audit-methodology linters (D1-D4, D6-D14), distortion traps, anti-slop
-    decision_engine.py   # Optional System-1 Jev/Kev logprob primitives and escalation scoring
-    model_routing.py     # Model-family detection, disjoint-family checks, optional PoLL jury helpers
+    model_routing.py     # Model-family detection and disjoint-family checks
     llm_gateway.py       # Direct httpx structured LLM gateway with LLMCallReceipt hashes
     llm_factory.py       # LLM provider selection and QA model configuration
     client_evidence.py   # Whether evidence may go to a model; tells the AWS emulator from a real account
-    sampling.py          # Deterministic HMAC-SHA256 audit sampling and AICPA sample tables
+    sampling.py          # AICPA minimum sample-size floor by control frequency
     review_policy.py     # Segregation of duties and reviewer-decision policy
     review_decisions.py  # Reviewer decisions: validation, effective view, gate preconditions
     state/

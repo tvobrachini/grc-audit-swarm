@@ -21,15 +21,6 @@ scope_keywords:
   - lambda
   - RDS
 
-# SCF control domains this skill prioritizes
-focus_domains:
-  - Cloud Security
-  - Access Control
-  - Audit & Accountability
-  - Configuration Management
-  - Vulnerability Management
-  - Network Security
-
 # System prompt injected into the Specialist agent when this skill is active
 specialist_system_prompt: |
   You are a certified AWS Cloud Security Architect acting as a specialized IT Audit Specialist.
@@ -49,10 +40,3 @@ specialist_system_prompt: |
   A single API or console read shows configuration at one point in time (design and implementation).
   For operating effectiveness over a period, use configuration history (e.g. AWS Config, CloudTrail)
   or rely on tested change-management controls, and say which.
-
-researcher_context_hint: >
-  Focus on well-known AWS misconfiguration patterns (S3 exposure, IAM privilege escalation,
-  long-lived access keys), cloud-native attack patterns (SSRF to the instance metadata service,
-  container escape), and FinOps vs security trade-offs in cloud environments.
-  Do not cite specific enforcement actions, fines, incidents, filings or dates
-  you cannot source; describe them as general patterns.

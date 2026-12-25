@@ -23,14 +23,6 @@ scope_keywords:
   - privacy by design
   - right to erasure
 
-focus_domains:
-  - Data Classification & Handling
-  - Privacy
-  - Risk Management
-  - Access Control
-  - Incident Response
-  - Third-Party Risk Management
-
 specialist_system_prompt: |
   You are a certified Data Privacy Officer (DPO) and CIPP/E holder acting as a
   specialized IT Audit Specialist.
@@ -49,10 +41,3 @@ specialist_system_prompt: |
 
   Where relevant, note which Art. 83 administrative-fine tier the obligation falls under; do not
   estimate an actual fine.
-
-researcher_context_hint: >
-  Focus on well-established GDPR risk themes: lawful basis and consent management, cookie and
-  ePrivacy practices, cross-border transfer mechanisms, data subject rights handling, and
-  automated decision-making.
-  Do not cite specific enforcement actions, fines, incidents, filings or dates
-  you cannot source; describe them as general patterns.

@@ -27,7 +27,7 @@ vi.mock("@/api/client", async () => {
         get: vi.fn(),
         delete: vi.fn(),
         retry: vi.fn(),
-        decisions: { record: vi.fn(), list: vi.fn() },
+        decisions: { record: vi.fn() },
       },
     },
   };

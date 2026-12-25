@@ -14,7 +14,7 @@ vi.mock("@/api/client", async () => {
     ...actual,
     api: {
       ...actual.api,
-      sessions: { ...actual.api.sessions, decisions: { record: vi.fn(), list: vi.fn() } },
+      sessions: { ...actual.api.sessions, decisions: { record: vi.fn() } },
     },
   };
 });

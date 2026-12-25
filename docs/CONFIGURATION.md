@@ -42,17 +42,6 @@ A call is tried up to three times when the connection fails or the provider answ
 | `ENFORCE_DISJOINT_QA_FAMILY` | `1` (or `true`, `yes`) stops the phase with an error when `QA_LLM_MODEL` is unset, because QA would then run on the drafting model, or when it names a model of the same family as the drafting model (`src/swarm/llm_factory.py`). The family is read from the model's name, whichever server runs it: `openai/qwen3` is Qwen, `ollama/gemma3` is Google. A maker's prefix, such as `mistralai/` in `openrouter/mistralai/<model>`, counts only when the name says nothing, and a leading `openai/` does not count, because any OpenAI-compatible server is addressed that way. The same model name is always refused, whatever its provider or tag. If either family is not recognised, two different models are accepted, but the run is not recorded as cross-family. |
 | `AUDIT_ENFORCE_CROSS_FAMILY` | `1` stops the phase in `ERROR_PHASE_n` when the drafting model and the QA model are in the same family, read the same way (`src/swarm/provenance.py`). Unset: the same-family case is recorded in the provenance record but not blocked. |
 
-## System-1 decision engine (optional)
-
-These variables select the scorer behind the optional `Jev`/`Kev` library primitives in `src/swarm/decision_engine.py`. The default phases do not call it. `get_decision_engine()` picks the first one that is configured.
-
-| Variable | Purpose |
-|---|---|
-| `TYPESAFE_API_KEY` | Selects the `JevDecisionEngine` (TypeSafe AI `jev-latest`). It uses the `typesafe` SDK when that package is installed. |
-| `KEV_API_URL` | Endpoint for the `KevDecisionEngine`. Used when `TYPESAFE_API_KEY` is unset. |
-
-If neither variable is set, the engine falls back to a local heuristic scorer.
-
 ## Other settings
 
 | Variable | Purpose |

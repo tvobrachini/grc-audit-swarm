@@ -28,9 +28,6 @@ dependencies = [
     "python-multipart>=0.0.31",
 ]
 
-[project.optional-dependencies]
-jev = ["typesafe>=0.1.0"]
-
 [project.urls]
 Repository = "https://github.com/tvobrachini/grc-audit-swarm"
 Issues = "https://github.com/tvobrachini/grc-audit-swarm/issues"
