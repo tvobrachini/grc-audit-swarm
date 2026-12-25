@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ShieldCheck, ShieldX } from "lucide-react";
 import { api, type SessionDetail } from "@/api/client";
+import { OpenEvidenceRecord } from "@/components/audit/EvidenceRecord";
 
 interface VaultFinding {
   control_id: string;
@@ -79,6 +80,14 @@ function VaultRecord({ finding, sessionId }: { finding: VaultFinding; sessionId:
                 ? "Quote found verbatim in the stored record"
                 : "Quote not found in the stored record"}
       </p>
+      <div className="mt-1.5">
+        <OpenEvidenceRecord
+          sessionId={sessionId}
+          vaultId={vaultId}
+          controlId={finding.control_id}
+          quote={quote ?? ""}
+        />
+      </div>
     </div>
   );
 }

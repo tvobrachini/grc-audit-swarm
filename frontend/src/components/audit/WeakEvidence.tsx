@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type SessionDetail, type TrailEntry } from "@/api/client";
+import { OpenEvidenceRecord } from "./EvidenceRecord";
 
 interface CitedFinding {
   control_id: string;
@@ -79,6 +80,7 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
       needsQuote: needsQuote(f),
       passes: (views.get(f.control_id)?.effective.result ?? f.result) === "No exception",
     }));
+  const record = (id: string) => cited.find((f) => f.id === id && f.vaultId);
   const { data: checks } = useQuery({
     queryKey: ["verify-all", session.session_id, cited],
     queryFn: () =>
@@ -178,7 +180,7 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
     >
       <p className="text-xs font-semibold text-red-400">Weak evidence</p>
       {rows.map(({ label, ids }, row) => (
-        <p key={row} className="break-words">
+        <div key={row} className="break-words">
           {label}{" "}
           {[...new Set(ids)].map((id, i) => (
             <span key={id}>
@@ -193,9 +195,20 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
               >
                 {id.trim() ? id : "(blank ID)"}
               </a>
+              {record(id) && (
+                <span className="ml-1">
+                  <OpenEvidenceRecord
+                    compact
+                    sessionId={session.session_id}
+                    vaultId={record(id)!.vaultId}
+                    controlId={id}
+                    quote={record(id)!.quote}
+                  />
+                </span>
+              )}
             </span>
           ))}
-        </p>
+        </div>
       ))}
       {!checks && <p>Checking evidence quotes...</p>}
     </section>
