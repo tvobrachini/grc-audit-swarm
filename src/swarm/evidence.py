@@ -277,15 +277,20 @@ def _quote_lines(quote: str, payload: str, record: dict[str, Any]) -> list[list[
     under the record's quote rule."""
     if len(" ".join(quote.split())) < _MIN_QUOTE_LENGTH:
         return []
-    rule = (record.get("metadata") or {}).get("quote_rule")
+    # Metadata that is not an object leaves nothing quotable (_failed_ranges).
+    metadata = record.get("metadata")
+    rule = metadata.get("quote_rule") if isinstance(metadata, dict) else None
+    # A line break at an end of the quote is not a line of it.
+    lead = len(quote) - len(quote.lstrip("\r\n"))
+    height = quote.strip("\r\n").count("\n")
     places = []
     for start, part in _quotable_parts(payload, record):
         if rule is None:
             line, pos = start + 1, 0
             for match in re.finditer(re.escape(quote), part):
-                line += part.count("\n", pos, match.start())
-                pos = match.start()
-                places.append([line, line + quote.count("\n")])
+                line += part.count("\n", pos, match.start() + lead)
+                pos = match.start() + lead
+                places.append([line, line + height])
         elif rule == WHOLE_LINES:
             # Whitespace at the ends of a line (indentation, a CR) does not matter.
             lines = [line.strip() for line in part.split("\n")]
@@ -357,7 +362,7 @@ def _stored_record(vault_id: str) -> dict[str, Any] | None:
     try:
         with open(path, "r", encoding="utf-8") as f:
             record = json.load(f)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         logger.warning("Vault record %s could not be read: %s", vault_id, exc)
         return {}
     return record if isinstance(record, dict) else {}

@@ -129,6 +129,10 @@ def _record_section(
         lines.append("")
     for finding in citing:
         quote = finding.exact_quote_from_evidence
+        if not quote.strip():
+            text = f"{_one_line(finding.control_id)} cites this record without a quote."
+            lines += [sanitize_report(text), ""]
+            continue
         places = view.quote_lines(quote) if view else []
         found = (
             f"found at {_lines_text(places)} of the text" if places else "NOT VERIFIED"

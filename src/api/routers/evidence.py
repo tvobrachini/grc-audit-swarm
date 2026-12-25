@@ -67,24 +67,22 @@ def _findings(session_id: str) -> list[dict]:
     return [f for f in findings if isinstance(f, dict)]
 
 
-# ``:path`` so that a malformed ID with a slash gets this route's 404 as well.
-@session_router.get(
-    "/{session_id}/evidence/{vault_id:path}", response_model=EvidenceRecord
-)
+@session_router.get("/{session_id}/evidence/{vault_id}", response_model=EvidenceRecord)
 def get_evidence_record(
     session_id: str, vault_id: str, response: Response
 ) -> EvidenceRecord:
     """One evidence record of this audit, read-only.
 
     The same 404 for an unknown ID, a malformed one and a record of another
-    audit, so that the answer does not tell whether another audit has it.
+    audit, so that the answer does not tell whether another audit has it. It has
+    no detail of its own: an ID with a slash or a line break never gets here.
     """
     citing = [
         f for f in _findings(session_id) if f.get("vault_id_reference") == vault_id
     ]
     view = read_evidence(vault_id, session_id=session_id, cited=bool(citing))
     if view is None:
-        raise HTTPException(status_code=404, detail="Evidence record not found")
+        raise HTTPException(status_code=404)
     response.headers["Cache-Control"] = "no-store"
     fields = {k: v for k, v in vars(view).items() if k in EvidenceRecord.model_fields}
     quotes = [
