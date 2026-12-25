@@ -815,6 +815,7 @@ def approve_gate(
             listed = "; ".join(
                 f"{m['subject_type']} {m['subject_id']}: "
                 f"{' or '.join(m['required'] or [])}"
+                + (f" ({m['reason']})" if m["subject_type"] == "engagement" else "")
                 for m in missing
             )
             return JSONResponse(  # type: ignore[return-value]
