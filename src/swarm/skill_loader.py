@@ -6,7 +6,7 @@ auto-detection logic to match skills against an audit scope narrative.
 
 A "Skill" is the GRC Audit Swarm equivalent of a Claude Skill:
   - A structured instruction set that agents load at runtime
-  - Provides domain-specific system prompts, focus areas, and research hints
+  - Provides domain-specific system prompts
   - Swappable without touching agent code
 """
 

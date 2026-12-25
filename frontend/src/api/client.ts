@@ -211,11 +211,6 @@ export interface ReviewDecisionRecord {
   state: string;
 }
 
-export interface ReviewDecisionsResponse {
-  decisions: ReviewDecisionRecord[];
-  effective: EffectiveView | null;
-}
-
 export interface RecordDecisionBody {
   decision_type: DecisionType;
   subject_id: string;

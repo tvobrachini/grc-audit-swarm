@@ -7,7 +7,7 @@ for the Audit Factory AI architecture, grounded in:
 * Authoritative Audit Standards:
   - IIA Global Internal Audit Standards (GIAS 2024/2025) Domains 13, 14 & 15
   - PCAOB AS 2201 (ICFR), AS 1105 (Audit Evidence), AS 1215 (Audit Documentation)
-  - AICPA AT-C Section 205 (SOC 2 Type I/II) & Audit Guide Sampling Tables
+  - AICPA AT-C Section 205 (SOC 2 Type I/II) & minimum sample-size floor
   - ISACA ITAF 4th Edition
 * Authoritative AI Research:
   - Gao et al. (EMNLP 2023 — ALCE), Min et al. (EMNLP 2023 — FActScore),
@@ -132,7 +132,7 @@ class LintReport:
         return [v for v in self.violations if v.severity == "error"]
 
     def to_feedback(self) -> str:
-        """Compact, surgical feedback string for agent or single-control retry."""
+        """Compact feedback string for the next crew attempt."""
         if not self.errors:
             return ""
         lines = [f"[{v.rule_id}] ({v.subject_id}): {v.message}" for v in self.errors]

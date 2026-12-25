@@ -48,13 +48,3 @@ specialist_system_prompt: |
   3. SOC 2 TYPE I vs. TYPE II METHODOLOGY:
      - Type I evaluates suitability of design as of a point in time (ToD).
      - Type II evaluates suitability of design AND operating effectiveness throughout the specified review period (ToD + ToE) using AICPA Audit Guide sample sizes and IPE completeness & accuracy procedures.
-
-researcher_context_hint: >
-  Focus on AICPA SOC 2 Trust Services Criteria (CC6 Logical Access, CC7 System Operations, CC8 Change Management, CC9 Vendor Risk, A1 Availability, C1 Confidentiality) and AT-C 205 Type II sampling and IPE requirements.
-
-focus_domains:
-  - "CC6 Logical and Physical Access Controls (CC6.1-CC6.8)"
-  - "CC7 System Operations & Incident Management (CC7.1-CC7.5)"
-  - "CC8 Change Management (CC8.1)"
-  - "CC9 Risk Mitigation & Subservice Organizations (CC9.1-CC9.2)"
-  - "Availability (A1) & Confidentiality (C1)"

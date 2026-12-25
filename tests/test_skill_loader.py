@@ -42,18 +42,6 @@ class TestSkillDirectory:
                 f"Specialist prompt too short for skill: {skill['id']}"
             )
 
-    def test_all_skills_have_researcher_hint(self):
-        for skill in list_available_skills():
-            hint = skill.get("researcher_context_hint", "")
-            assert len(hint) > 20, (
-                f"researcher_context_hint missing or too short: {skill['id']}"
-            )
-
-    def test_all_skills_have_focus_domains(self):
-        for skill in list_available_skills():
-            domains = skill.get("focus_domains", [])
-            assert len(domains) >= 1, f"focus_domains missing: {skill['id']}"
-
     def test_no_duplicate_skill_ids(self):
         skills = list_available_skills()
         ids = [s["id"] for s in skills]
