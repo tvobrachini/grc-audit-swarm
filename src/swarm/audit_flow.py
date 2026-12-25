@@ -54,6 +54,7 @@ from swarm.review_decisions import (
     with_missing_findings,
 )
 from swarm.review_policy import (
+    ApprovalMissingError,
     IncompleteAuditError,
     MissingReviewDecisionsError,
     ReviewBlockedError,
@@ -109,6 +110,19 @@ _GATE_LABELS = {
     3: "Gate 3 (Reporting)",
 }
 _ARTIFACT_FIELDS = {1: "racm_plan", 2: "working_papers", 3: "final_report"}
+
+# Per phase: how a task must use the feedback it gets, added once after all of
+# it. Only Reporting sends it to several tasks. In the other phases one task
+# gets it, so it must not leave any item out.
+_NO_MENTION = (
+    "Never mention this feedback, the rework or earlier drafts in your output."
+)
+_FEEDBACK_RULES = {
+    1: f"\n{_NO_MENTION}",
+    2: f"\n{_NO_MENTION}",
+    3: "\nApply the items that concern the document you are writing and ignore "
+    f"items about other documents. {_NO_MENTION}",
+}
 
 # Per phase: the crew input that carries QA feedback into the drafting prompt,
 # and the text used to fill it (auto-retry and human-initiated retry alike).
@@ -229,7 +243,13 @@ class AuditFlow:
         self.session_id: str | None = None
 
     def _commit_status(self) -> None:
+        """When a phase ends, its last step: actions are possible from here on."""
         self.state.status = self.machine.status.value
+
+    def restore(self, state: AuditState) -> None:
+        """Go back to ``state``, because a later change could not be saved."""
+        self.state = state
+        self.machine = AuditStateMachine(AuditStatus(state.status))
 
     # ── Skill context ────────────────────────────────────────────────────────
 
@@ -318,12 +338,13 @@ class AuditFlow:
     def verify_trail(self, anchor: dict[str, Any] | None = None) -> dict[str, Any]:
         """Verify the approval trail's hash chain (see :mod:`swarm.trail`).
 
-        Also reports gate-approved artifacts that changed after approval.
+        Also reports gate-approved artifacts that changed after approval, and a
+        report without the approvals of Gates 1 and 2.
         """
         return audit_trail.verify_trail(
             self.state.approval_trail,
             anchor=anchor,
-            artifacts={f: getattr(self.state, f) for f in _ARTIFACT_FIELDS.values()},
+            artifacts=self._artifacts(),
             decisions=self.state.review_decisions,
         )
 
@@ -597,6 +618,7 @@ class AuditFlow:
         accepted = self._accepted_by_override("missing_findings")
         current: list[str] = []
         earlier: list[str] = []
+        fieldwork: list[str] = []
         for phase in range(1, gate + 1):
             for v in self._completeness_violations(
                 phase,
@@ -605,18 +627,38 @@ class AuditFlow:
             ):
                 if v.overridable and (gate == 3 or v.subject_id in accepted):
                     continue
-                (current if phase == gate else earlier).append(v.message)
+                if phase == gate:
+                    current.append(v.message)
+                else:
+                    (fieldwork if phase == 2 else earlier).append(v.message)
         if current:
             current.append("Return the phase for rework.")
+        if fieldwork:
+            fieldwork.append("Send the audit back to fieldwork.")
         if earlier:
             earlier.append(
-                "This is in an artifact already approved at an earlier gate, so "
-                "it needs a new audit."
+                "This is in the plan already approved at Gate 1, so it needs a "
+                "new audit."
             )
-        if current or earlier:
+        if current or fieldwork or earlier:
             raise IncompleteAuditError(
                 f"{_GATE_LABELS[gate]} cannot be approved: "
-                + " ".join(current + earlier)
+                + " ".join(current + fieldwork + earlier)
+            )
+
+    def _artifacts(self) -> dict[str, Any]:
+        return {f: getattr(self.state, f) for f in _ARTIFACT_FIELDS.values()}
+
+    def _check_earlier_approvals(self, gate: int) -> None:
+        """Refuse a gate unless every earlier one was approved for the current
+        artifacts, the rule :meth:`verify_trail` applies to a report."""
+        missing = audit_trail.missing_approvals(
+            self.state.approval_trail, self._artifacts(), gate
+        )
+        if missing:
+            raise ApprovalMissingError(
+                f"{_GATE_LABELS[gate]} cannot be approved: there is no approval in "
+                f"force for the current artifact at {', '.join(missing)}."
             )
 
     def _approve_gate(
@@ -647,6 +689,7 @@ class AuditFlow:
                 f"{_GATE_LABELS[gate]} has no {field} to approve."
             )
         self._check_completeness(gate)
+        self._check_earlier_approvals(gate)
         self._check_review_decisions(gate)
 
         # The approval seals the artifact and the decisions of this phase
@@ -786,35 +829,56 @@ class AuditFlow:
         human_id: str,
         notes: str,
         identity_source: str = IdentitySource.DECLARED.value,
+        gate: int | None = None,
     ) -> None:
         """Reviewer returns the phase at its gate: WAITING_HUMAN_GATE_n → RUNNING_PHASE_n.
+
+        ``gate`` is the gate the reviewer acts at, by default the phase's own.
+        ``phase=2, gate=3`` sends the audit back to Fieldwork: the report draft
+        is dropped (the trail keeps its digest) and the Gate 2 approval no
+        longer counts (``trail.cancelled_approvals``). Without ``gate=3`` it is
+        refused at Gate 3, so a Gate 2 return that arrives late drops nothing.
 
         The review notes are recorded in the approval trail and fed to the
         re-run as feedback (same crew input the QA retries use). The caller
         then runs the matching ``generate_*`` method.
 
         Raises:
-            InvalidTransitionError: unless the flow is at WAITING_HUMAN_GATE_n.
+            InvalidTransitionError: unless the flow is waiting at ``gate``.
             SegregationOfDutiesError: if ``human_id`` prepared the audit.
-            ValueError: if ``human_id``/``notes`` are blank or ``phase`` invalid.
+            ValueError: if ``human_id``/``notes`` are blank, ``phase`` is
+                invalid or cannot be returned from ``gate``.
         """
         if phase not in _PHASE_LABELS:
             raise ValueError("phase must be 1, 2, or 3")
+        gate = phase if gate is None else gate
+        to_fieldwork = (phase, gate) == (2, 3)
+        if gate != phase and not to_fieldwork:
+            raise ValueError(f"phase {phase} cannot be returned from gate {gate}")
         human_id = _require_text(human_id, "human_id")
         notes = _require_text(notes, "notes")
         identity_source = _identity_source(identity_source)
         self._require_transition(
             AuditStatus(f"RUNNING_PHASE_{phase}"),
-            AuditStatus(f"WAITING_HUMAN_GATE_{phase}"),
+            AuditStatus(f"WAITING_HUMAN_GATE_{gate}"),
         )
         self._check_sod("return_for_rework", human_id)
         field = _ARTIFACT_FIELDS[phase]
         artifact = getattr(self.state, field)
-        self.machine.return_for_rework(phase)
+        if to_fieldwork:
+            self.machine.return_to_fieldwork()
+        else:
+            self.machine.return_for_rework(phase)
         self._commit_status()
         extra = {"notes": notes, "artifact": field}
         if artifact is not None:
             extra["artifact_digest"] = audit_trail.artifact_digest(artifact)
+        if to_fieldwork:
+            extra["returned_from"] = _GATE_LABELS[3]
+            if self.state.final_report is not None:
+                extra["discarded_report_digest"] = audit_trail.artifact_digest(
+                    self.state.final_report
+                )
         extra.update(self._run_provenance_extra(phase))
         self._stamp_trail(
             f"Return for rework ({_PHASE_LABELS[phase]})",
@@ -828,6 +892,11 @@ class AuditFlow:
             f"{_PHASE_LABELS[phase]} returned for rework by {human_id}: {notes} "
             "The phase is re-running with these review notes."
         )
+        if to_fieldwork:
+            self.state.final_report = None
+            self.state.current_human_dossier += (
+                " The report draft was dropped and Gate 2 must be approved again."
+            )
 
     def override_qa_rejection(
         self,
@@ -919,48 +988,49 @@ class AuditFlow:
     def _carried_feedback(self, phase: int) -> str | None:
         """Feedback text a human-initiated re-run of ``phase`` starts with.
 
-        * a retry out of QA_REJECTED_PHASE_n carries the QA rejection reason
-          (a retry after a crew error carries an error message, not feedback);
-        * a return for rework carries the reviewer's notes.
+        * the reviewer's notes, if this round began with a return for rework;
+        * the latest QA rejection reason retried since (a retry after an error
+          carries an error message, not feedback).
 
-        Only the most recent trail entry counts, so an old retry or return
-        never leaks into a later run. The trail is persisted, so this also
-        survives an API restart between the action and the run.
+        Reads the trail back through this phase's retries to the return they
+        repeat; any other entry ends the round, so older notes never leak into
+        a later run. The trail is persisted, so this also survives an API
+        restart.
         """
-        if not self.state.approval_trail:
-            return None
-        last = self.state.approval_trail[-1]
         label = _PHASE_LABELS[phase]
-        if (
-            last.get("action") == "return_for_rework"
-            and last.get("gate") == f"Return for rework ({label})"
-        ):
-            notes = (last.get("notes") or "").strip()
-            return _REWORK_FEEDBACK.format(notes=notes) if notes else None
-        if (
-            last.get("action") != "retry"
-            or last.get("gate") != f"Retry ({label})"
-            or last.get("previous_status") != f"QA_REJECTED_PHASE_{phase}"
-        ):
-            return None
-        reason = (last.get("previous_reason") or "").strip()
-        if not reason:
-            return None
-        return _QA_FEEDBACK[phase][1].format(reason=reason)
+        notes = reason = ""
+        for e in reversed(self.state.approval_trail):
+            step = (e.get("action"), e.get("gate"))
+            if step == ("return_for_rework", f"Return for rework ({label})"):
+                notes = (e.get("notes") or "").strip()
+                break
+            if step != ("retry", f"Retry ({label})"):
+                break
+            if not reason and e.get("previous_status") == f"QA_REJECTED_PHASE_{phase}":
+                reason = (e.get("previous_reason") or "").strip()
+        feedback = _REWORK_FEEDBACK.format(notes=notes) if notes else ""
+        if reason:
+            feedback += _QA_FEEDBACK[phase][1].format(reason=reason)
+        return feedback or None
 
     def _seed_feedback(self, phase: int, inputs: dict[str, Any]) -> None:
         feedback = self._carried_feedback(phase)
         if feedback:
             inputs[_QA_FEEDBACK[phase][0]] = feedback
 
-    def _fail_phase(self, phase: int, reason: str) -> None:
-        self.machine.error_phase(phase)
-        self._commit_status()
+    def fail_phase(self, phase: int, reason: str) -> None:
+        """RUNNING_PHASE_n → ERROR_PHASE_n, from where the phase can be retried."""
+        run = self._latest_run_for_phase(phase)
+        if run is not None and run.outcome == "running":
+            run.ended_at = _now()
+            run.outcome = "error"
         self.state.qa_rejection_reason = reason
         self.state.current_human_dossier = (
             f"{_PHASE_LABELS[phase]} stopped with an error: {reason} "
             "Retry the phase once the cause is fixed."
         )
+        self.machine.error_phase(phase)
+        self._commit_status()
 
     def _evidence_rejection(self, phase: int, artifact: Any) -> str | None:
         """Deterministic check of the Fieldwork artifact's evidence quotes.
@@ -1066,6 +1136,8 @@ class AuditFlow:
         # Feedback the run started with (reviewer notes / earlier QA reason)
         # is kept when an auto-retry adds the new QA reason.
         seeded_feedback = str(inputs.get(feedback_key, "") or "")
+        if seeded_feedback:
+            inputs[feedback_key] = seeded_feedback + _FEEDBACK_RULES[phase]
         rejection: str | None = None
         qa_rejected = False
         evidence_rejected = False
@@ -1088,9 +1160,7 @@ class AuditFlow:
                 artifact = artifact_from(adapter)
             except Exception as exc:
                 logger.exception("%s %s failed", label, run)
-                gen_run.ended_at = _now()
-                gen_run.outcome = "error"
-                self._fail_phase(phase, f"{label} {run} error: {exc}")
+                self.fail_phase(phase, f"{label} {run} error: {exc}")
                 return False
 
             qa_reason = _qa_rejection(qa_output)
@@ -1135,8 +1205,10 @@ class AuditFlow:
                     attempt,
                     rejection,
                 )
-                inputs[feedback_key] = seeded_feedback + feedback_template.format(
-                    reason=rejection
+                inputs[feedback_key] = (
+                    seeded_feedback
+                    + feedback_template.format(reason=rejection)
+                    + _FEEDBACK_RULES[phase]
                 )
         else:
             logger.error(
@@ -1157,8 +1229,6 @@ class AuditFlow:
                 setattr(self.state, field, None)
             gen_run.ended_at = _now()
             gen_run.outcome = "qa_rejected"
-            self.machine.reject_phase(phase)
-            self._commit_status()
             self.state.qa_rejection_reason = rejection
             by_parts: list[str] = []
             if qa_rejected:
@@ -1179,12 +1249,12 @@ class AuditFlow:
                 "Review the draft, then retry the phase or approve it with a "
                 "written justification."
             )
+            self.machine.reject_phase(phase)
+            self._commit_status()
             return False
 
         if artifact is None:
-            gen_run.ended_at = _now()
-            gen_run.outcome = "error"
-            self._fail_phase(
+            self.fail_phase(
                 phase,
                 f"{label} crew produced no {field}: the output could not be "
                 "parsed into the required schema.",
@@ -1194,9 +1264,7 @@ class AuditFlow:
             setattr(self.state, field, artifact)
         except Exception as exc:
             logger.exception("%s artifact failed validation", label)
-            gen_run.ended_at = _now()
-            gen_run.outcome = "error"
-            self._fail_phase(phase, f"{label} crew produced an invalid {field}: {exc}")
+            self.fail_phase(phase, f"{label} crew produced an invalid {field}: {exc}")
             return False
         gen_run.ended_at = _now()
         gen_run.outcome = "qa_approved"
@@ -1300,12 +1368,12 @@ class AuditFlow:
         if not ok:
             return
 
-        self.machine.complete_phase_1()
-        self._commit_status()
         self.state.current_human_dossier = (
             "Planning QA Loop complete. No major structural flaws found. "
             "Please review the RACM below for final Standard 12.3 (formerly IIA 2340) approval."
         )
+        self.machine.complete_phase_1()
+        self._commit_status()
 
     def generate_fieldwork(self, event_callback=None):
         """Phase 2 — Run the Fieldwork Crew to produce Working Papers.
@@ -1325,7 +1393,7 @@ class AuditFlow:
         self.state.qa_rejection_reason = None
 
         if self.state.racm_plan is None:
-            self._fail_phase(2, "Cannot run Fieldwork: no Phase 1 RACM in state.")
+            self.fail_phase(2, "Cannot run Fieldwork: no Phase 1 RACM in state.")
             return
         inputs = self._fieldwork_inputs()
         # A human retry of a QA-rejected run starts with that rejection as
@@ -1342,8 +1410,6 @@ class AuditFlow:
         if not ok:
             return
 
-        self.machine.complete_phase_2()
-        self._commit_status()
         papers = self.state.working_papers
         count = len(getattr(papers, "findings", None) or [])
         self.state.current_human_dossier = (
@@ -1357,6 +1423,8 @@ class AuditFlow:
                 " Record a sign-off or a challenge for every exception and every "
                 "key-control finding before approving."
             )
+        self.machine.complete_phase_2()
+        self._commit_status()
 
     def generate_reporting(self, event_callback=None):
         """Phase 3 — Run the Reporting Crew to produce the Final Report.
@@ -1378,7 +1446,7 @@ class AuditFlow:
         self.state.qa_rejection_reason = None
 
         if self.state.working_papers is None:
-            self._fail_phase(
+            self.fail_phase(
                 3, "Cannot run Reporting: no Phase 2 working papers in state."
             )
             return
@@ -1397,8 +1465,6 @@ class AuditFlow:
         if not ok:
             return
 
-        self.machine.complete_phase_3()
-        self._commit_status()
         self.state.current_human_dossier = (
             "Reporting complete: the final report passed the tone QA review. "
             "Review the report and the proposed deficiency classifications (a "
@@ -1412,3 +1478,5 @@ class AuditFlow:
                 "deficiency, a scope limitation for each untested key control, "
                 "and the engagement conclusion."
             )
+        self.machine.complete_phase_3()
+        self._commit_status()

@@ -60,13 +60,15 @@ def _session(status: str, *, racm=None, papers=None, report=None, cache=True) ->
     flow.state.racm_plan = racm
     flow.state.working_papers = papers
     flow.state.final_report = report
+    gates = ["Gate 1 (Planning)"] + (["Gate 2 (Fieldwork)"] if report else [])
     flow.state.approval_trail = [
         {
-            "gate": "Gate 1 (Planning)",
+            "gate": gate,
             "human": "alice",
             "timestamp": "2026-01-01T00:00:00+00:00",
             "action": "gate_approval",
         }
+        for gate in gates
     ]
     session_manager.save_session(sid, "S3 audit", "ctx")
     FlowRepository().save(sid, flow)
@@ -384,14 +386,15 @@ def _chained_session(*, cache: bool = True) -> tuple[str, AuditFlow]:
     flow.state.racm_plan = make_racm()
     flow.state.working_papers = make_papers()
     flow.state.final_report = demo_final_report("S3")
-    for i in (1, 2, 3):
+    gates = ("Gate 1 (Planning)", "Gate 2 (Fieldwork)", "Note 3")
+    for i, gate in enumerate(gates, 1):
         append_entry(
             flow.state.approval_trail,
             {
-                "gate": f"Note {i}",
+                "gate": gate,
                 "human": "alice",
                 "timestamp": f"2026-01-0{i}T00:00:00+00:00",
-                "action": "note",
+                "action": "note" if i == 3 else "gate_approval",
             },
         )
     session_manager.save_session(sid, "S3 audit", "ctx")
@@ -460,8 +463,9 @@ class TestTrailVerificationAtExport:
                 "action": "note",
             },
         )
-        flow.state.approval_trail = forged
-        FlowRepository().save(sid, flow)  # must not move the anchor
+        data = session_manager._load()  # save() refuses such a trail
+        data[sid]["state_snapshot"]["approval_trail"] = forged
+        session_manager._save(data)
         r = client.get(f"/api/sessions/{sid}/export/{path}", headers=AUTH)
         assert r.status_code == 409
         assert "anchor_mismatch" in r.json()["detail"]

@@ -9,6 +9,16 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - In s01 the draft accepts Material Weakness when one evaluation covers both the password policy and user MFA, and the report lists it for a check by hand. For either one alone it is still wrong.
 - The harness runs all nine AWS reads, and an AWS tool added without an answer-key update fails a test.
 
+**Back to fieldwork from Gate 3**
+- At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2`, `gate: 3` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest) and Gate 2 must be approved again. Decisions on papers or a report that changed, management responses included, have to be entered again.
+- `gate` is the gate the return is made at and defaults to the phase. A Gate 2 return that arrives after Gate 2 was approved is still refused (409).
+- The Gate 3 form asks whether the report or the fieldwork needs rework, and lists what has to be done again before the audit is sent back. The trail pane shows the return and that the earlier Gate 2 approval no longer counts.
+- Trail verification accepts the replaced working papers only with the matching return entry. It now checks every approval that was not cancelled, not only the latest one.
+- Only the approver of the new working papers is kept from approving Gate 3. `report.md` and `oscal.json` show the return and mark or leave out the cancelled approver.
+- Incomplete working papers found at Gate 3 can be sent back to fieldwork; before, they needed a new audit.
+- Gate 2 needs an approval of Gate 1 in the trail, and Gate 3 approvals of Gates 1 and 2, that are not cancelled and match the current artifact. An audit whose saved status had been edited could pass Gate 3 without them, and its trail verified as `ok`. Verification now reports a report without them as `approval_missing`, and such an audit is not exported.
+- `report.md` prints the review notes of every return.
+
 **Fieldwork at Gate 3**
 - At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.
 - A summary above the report lists quotes that do not verify in the vault now, a QA override of the fieldwork and controls without a working paper, with links to the findings. It says so when the working papers, the plan or an old override could not be checked.
@@ -23,6 +33,16 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - The path, query and login of a base URL can hold a secret, so they are redacted in a provider's message, and a base URL that cannot be read is not quoted. `httpx` no longer logs the full URL of each request.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
 
+**Recovery**
+- An audit whose phase was running when the API stopped moves to `ERROR_PHASE_n` at the next start, with the reason, and can be retried. So does one whose phase job fails outside the crew, or whose result cannot be saved.
+- Review notes from a return for rework stay in the prompt through every retry of that round, together with the latest QA rejection reason. Before, a crew error or a second QA rejection dropped them.
+- A human action that cannot be saved returns 503 and changes nothing, so the same request works later. One that fails before that, for example while the approval is being recorded, changes nothing either.
+- An action on an audit with a stored part that cannot be read returns 409, and the stored data is kept. Before, the action overwrote it.
+- An API process that was stopped but is still finishing a phase can no longer overwrite approvals recorded by the process that replaced it: a save whose approval trail lacks stored entries is refused.
+- An approval that is saved but whose trail anchor is not stands, and an export waits for an action that is being saved.
+- The status of a phase that ends changes after its reason and summary are in place, so an action at that moment cannot lose the QA rejection reason.
+- One malformed stored session no longer breaks the audit list. It is left out of the list and logged.
+
 **Review findings**
 - The audit trail pane says "Different model family" where it said "Cross-Family PoLL": no jury runs.
 - Half of a surrogate pair in a new audit's text, or in its uploaded scope document, is replaced with U+FFFD. One already stored in an audit's name, theme, context, frameworks or preparer no longer makes the audit list or that audit fail with a 500. One inside a stored plan, working papers or report still does.
@@ -31,6 +51,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - The model family is read from the model's name, not from the server that runs it: `ollama/qwen3` was recorded as `meta`, and `openai/qwen3` as `openai`. Gemma, Phi and Grok are recognised. The same model under another provider or tag is refused as its own reviewer when families are enforced.
 - With `AUDIT_ENFORCE_CROSS_FAMILY=1`, a refused model pair ends the phase in `ERROR_PHASE_n`. The audit used to stay in `RUNNING_PHASE_n`.
 - Corrected statements in the architecture, case study, security and decision documents that no longer matched the code.
+- Feedback from QA or a reviewer now tells the drafting tasks not to mention the feedback or earlier drafts. In Reporting, where several tasks get it, each is also told to apply only the items about its own document. An Executive Summary had ended with a note listing the rework items.
 
 **Evaluation**
 - `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.
@@ -47,6 +68,8 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - `evals/run.py` prints the models, their families and the host of a custom base URL before the first call, and refuses to start when `PROWLER_FINDINGS_PATH` is set. Token use is shown per model, and estimates are labelled.
 - Output tokens include thinking that a provider counts only in its total.
 - The fieldwork prompt and the evidence rejection now say that a quote needs at least 15 characters.
+- The `report.md` of an evaluation run lists the evidence quotes that do not verify or were accepted by override, as the app's export does.
+- The evaluation report says "Scores are against a draft answer key" only when the key's status is not `REVIEWED`.
 
 **QA reviewer model**
 - A `QA_LLM_MODEL` without a known provider prefix is refused. `claude-...` without `anthropic/` was taken for an OpenAI model, so its API key was sent to api.openai.com.

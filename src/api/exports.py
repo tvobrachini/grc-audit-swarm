@@ -47,6 +47,7 @@ from swarm.schema import (
     RiskControlMatrixSchema,
     WorkingPaperSchema,
 )
+from swarm.trail import cancelled_approvals
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -767,7 +768,7 @@ def _findings_detail_section(view: EffectiveView) -> list[str]:
     return lines
 
 
-def _trail_line(e: dict[str, str]) -> str:
+def _trail_line(e: dict[str, str], cancelled: bool = False) -> str:
     entry = (
         f"- **{_one_line(e.get('gate'))}** — {_one_line(e.get('human'))} "
         f"at {_one_line(e.get('timestamp'))}"
@@ -786,6 +787,14 @@ def _trail_line(e: dict[str, str]) -> str:
         entry += f" — reason: {_one_line(e['reason'])}"
     if e.get("qa_rejection_reason"):
         entry += f" — overrode QA: {_one_line(e['qa_rejection_reason'])}"
+    if e.get("returned_from"):
+        entry += (
+            f" — sent back from {_one_line(e['returned_from'])}, report draft dropped"
+        )
+    if e.get("notes"):
+        entry += f" — review notes: {_one_line(e['notes'])}"
+    if cancelled:
+        entry += " — no longer counts: the audit was sent back to fieldwork"
     return sanitize_report(entry)
 
 
@@ -913,7 +922,8 @@ def report_markdown(
         ]
     if not trail:
         lines.append("No approvals recorded.")
-    lines += [_trail_line(e) for e in trail]
+    cancelled = cancelled_approvals(trail)
+    lines += [_trail_line(e, i in cancelled) for i, e in enumerate(trail)]
     return "\n".join(lines) + "\n"
 
 

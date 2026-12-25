@@ -617,6 +617,11 @@ def run_scenario(
         record["final_report"] = _dump(state.final_report)
         record["approval_trail"] = list(state.approval_trail)
         record["review_decisions"] = _dumps(state.review_decisions)
+        # What the app's report export passes to report_markdown.
+        record["unverified_controls"] = flow.unverified_evidence()
+        record["accepted_controls"] = sorted(
+            flow._accepted_by_override("unverified_controls")
+        )
         record["generation_runs"] = _dumps(state.generation_runs)
         record["kickoffs"] = list(getattr(crews, "kickoffs", []))
         record["citations"] = [

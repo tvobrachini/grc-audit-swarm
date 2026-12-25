@@ -28,6 +28,17 @@ Reviewer decisions (ADR-011)
     added without an entry (``decision_changed``) and a gate whose sealed
     decisions changed (``artifact_changed``).
 
+Return to fieldwork
+    at Gate 3 a reviewer can send the audit back to fieldwork, which replaces
+    the papers approved at Gate 2. :func:`cancelled_approvals` accepts that
+    only with the matching return entry; every other approval must still
+    match its artifact, also when a newer approval of it exists.
+
+Approvals a report rests on
+    a report needs an approval of Gates 1 and 2 that is not cancelled and
+    matches the current artifact (:func:`missing_approvals`); without them
+    the status is ``approval_missing``, also for an unchained trail.
+
 What it does not detect on its own
     * removal of entries from the *end* of the trail, or of the whole trail
       (the remaining chain is still valid) — unless the head is anchored
@@ -53,10 +64,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from swarm.evidence import derive_labelled_key
+from swarm.review_policy import GATE_LABELS, approved_gate
 
 TRAIL_KEY_LABEL = b"grc-audit-swarm/approval-trail/hmac-sha256/v1"
 GENESIS_HASH = "0" * 64
@@ -73,6 +85,7 @@ STATUS_UNKEYED = "unkeyed"
 STATUS_KEY_UNAVAILABLE = "key_unavailable"
 STATUS_ARTIFACT_CHANGED = "artifact_changed"
 STATUS_DECISION_CHANGED = "decision_changed"
+STATUS_APPROVAL_MISSING = "approval_missing"
 # The chain is internally consistent, but the entry at the anchored position
 # is not the anchored head: the trail was rewritten or truncated and then
 # extended past the anchor (the anchor store refuses to follow such a trail).
@@ -88,11 +101,13 @@ TAMPER_STATUSES = frozenset(
         STATUS_ANCHOR_MISMATCH,
         STATUS_ARTIFACT_CHANGED,
         STATUS_DECISION_CHANGED,
+        STATUS_APPROVAL_MISSING,
     }
 )
 
 # Phase whose reviewer decisions a gate approval of each artifact seals.
 ARTIFACT_PHASE = {"racm_plan": 1, "working_papers": 2, "final_report": 3}
+_FIELDS = {phase: field for field, phase in ARTIFACT_PHASE.items()}
 
 
 def _canonical(value: Any) -> bytes:
@@ -162,6 +177,19 @@ def head(trail: list[Mapping[str, Any]]) -> tuple[int, str | None]:
         return 0, None
     last = trail[-1].get("entry_hash")
     return len(trail), (str(last) if last else None)
+
+
+def extends(trail: list[Mapping[str, Any]], stored: list[Mapping[str, Any]]) -> bool:
+    """Whether ``trail`` begins with every entry of ``stored``.
+
+    Entries are compared by ``entry_hash``; those from before chaining have
+    none and are compared field by field.
+    """
+
+    def identity(entries: list[Mapping[str, Any]]) -> list[Any]:
+        return [e.get("entry_hash") or dict(e) for e in entries]
+
+    return identity(trail[: len(stored)]) == identity(stored)
 
 
 def artifact_digest(artifact: Any) -> str:
@@ -237,7 +265,8 @@ def verify_trail(
             detected.
         artifacts: optional ``{field_name: artifact}`` (``racm_plan`` …); each
             gate approval records the digest of the artifact it approved, and
-            a mismatch is reported as ``artifact_changed``.
+            a mismatch is reported as ``artifact_changed``. A report without
+            the approvals of Gates 1 and 2 is reported as ``approval_missing``.
         decisions: optional reviewer decisions as stored (models or dicts).
             Each must match the ``decision_digest`` of its ``review_decision``
             entry (else ``decision_changed``), and each gate approval's
@@ -254,6 +283,16 @@ def verify_trail(
     anchor_head = str((anchor or {}).get("head_hash", "") or "")
     anchored = anchor_count > 0
     first = next((i for i, e in enumerate(trail) if _is_chained(e)), None)
+    missing: list[str] = []
+    if artifacts is not None and (
+        artifacts.get("final_report") is not None
+        or any(approved_gate(e) == 3 for e in trail)
+    ):
+        missing = missing_approvals(trail, artifacts, 3)
+    missing_detail = (
+        "There is a report, but no approval in force for the current artifact "
+        "at " + ", ".join(missing) + "."
+    )
 
     if first is None:
         if anchored:
@@ -267,6 +306,13 @@ def verify_trail(
                     f"The anchor records {anchor_count} chained entries, but the "
                     "trail has no chained entries (removed or stripped of hashes)."
                 ),
+            )
+        if missing:
+            return _result(
+                STATUS_APPROVAL_MISSING,
+                trail,
+                legacy_entries=len(trail),
+                detail=missing_detail,
             )
         if not trail:
             return _result(STATUS_OK, trail, detail="No trail entries yet.")
@@ -399,6 +445,16 @@ def verify_trail(
                 "recorded at approval: " + ", ".join(changed) + "."
             ),
         )
+    if missing:
+        return _result(
+            STATUS_APPROVAL_MISSING,
+            trail,
+            legacy_entries=first,
+            keyed=all_keyed,
+            anchored=anchored,
+            decisions_changed=decision_problems,
+            detail="The chain is intact. " + missing_detail,
+        )
     if decision_problems:
         return _result(
             STATUS_DECISION_CHANGED,
@@ -434,43 +490,101 @@ def verify_trail(
     )
 
 
+def cancelled_approvals(trail: Sequence[Mapping[str, Any]]) -> set[int]:
+    """Indexes of Gate 2 approvals cancelled by a later return from Gate 3.
+
+    The return entry must come from Gate 3 and name the working papers and the
+    approval's digest (an old approval has none). Nothing is returned once the
+    report is approved, so entries after that cancel nothing.
+    """
+    approvals: list[int] = []
+    cancelled: set[int] = set()
+    for i, e in enumerate(trail):
+        gate = approved_gate(e)
+        if gate == 3:
+            break
+        if gate == 2:
+            approvals.append(i)
+        elif (
+            e.get("action") == "return_for_rework"
+            and e.get("returned_from") == GATE_LABELS[3]
+            and e.get("artifact") == "working_papers"
+        ):
+            digests = (None, "", e.get("artifact_digest"))
+            cancelled.update(
+                j for j in approvals if trail[j].get("artifact_digest") in digests
+            )
+    return cancelled
+
+
+def missing_approvals(
+    trail: Sequence[Mapping[str, Any]], artifacts: Mapping[str, Any], gate: int
+) -> list[str]:
+    """Labels of the gates before ``gate`` without an approval in force.
+
+    An approval is in force if it is not cancelled and its digest matches the
+    current artifact; an old approval has no digest and counts by its label.
+    One recorded after the report was approved does not count.
+    """
+    cancelled = cancelled_approvals(trail)
+    in_force: set[int] = set()
+    for i, e in enumerate(trail):
+        approved = approved_gate(e)
+        if approved == 3:
+            break
+        if approved is None or i in cancelled:
+            continue
+        digest = e.get("artifact_digest")
+        if not digest or digest == artifact_digest(artifacts.get(_FIELDS[approved])):
+            in_force.add(approved)
+    return [GATE_LABELS[n] for n in range(1, gate) if n not in in_force]
+
+
 def changed_since_approval(
-    trail: Iterable[Mapping[str, Any]],
+    trail: Sequence[Mapping[str, Any]],
     artifacts: Mapping[str, Any],
     decisions: Iterable[Any] | None = None,
 ) -> list[str]:
     """Gate labels whose approved artifact no longer matches its digest.
 
-    Only the latest approval per artifact counts. With ``decisions``, an
+    Every approval counts except the :func:`cancelled_approvals`. With ``decisions``, an
     approval that recorded a ``decisions_digest`` is also checked: the
     decisions of that phase recorded before the approval (in trail order)
     must still exist and hash to it. Decisions recorded after the approval
     (management responses after COMPLETED) are not part of it.
     """
-    latest: dict[str, tuple[str, str, str | None, list[str]]] = {}
+    cancelled = cancelled_approvals(trail)
+    approvals: list[tuple[str, str, str, str | None, list[str]]] = []
     recorded: dict[int, list[str]] = {}
-    for e in trail:
+    for i, e in enumerate(trail):
         if e.get("action") == "review_decision":
             try:
                 phase = int(str(e.get("phase", "")))
             except ValueError:
                 continue
             recorded.setdefault(phase, []).append(str(e.get("decision_id", "")))
-        elif e.get("action") == "gate_approval" and e.get("artifact_digest"):
+        elif (
+            e.get("action") == "gate_approval"
+            and e.get("artifact_digest")
+            and i not in cancelled
+        ):
             field = str(e.get("artifact", ""))
             sealed = e.get("decisions_digest")
-            latest[field] = (
-                str(e.get("gate", "")),
-                str(e["artifact_digest"]),
-                str(sealed) if sealed else None,
-                list(recorded.get(ARTIFACT_PHASE.get(field, 0), [])),
+            approvals.append(
+                (
+                    field,
+                    str(e.get("gate", "")),
+                    str(e["artifact_digest"]),
+                    str(sealed) if sealed else None,
+                    list(recorded.get(ARTIFACT_PHASE.get(field, 0), [])),
+                )
             )
     by_id: dict[str, Mapping[str, Any]] = {}
     for d in decisions or []:
         fields = _decision_fields(d)
         by_id[str(fields.get("decision_id", ""))] = fields
     changed = []
-    for field, (gate, digest, sealed, ids) in latest.items():
+    for field, gate, digest, sealed, ids in approvals:
         current = artifacts.get(field)
         if current is None or not hmac.compare_digest(artifact_digest(current), digest):
             changed.append(gate)
@@ -481,7 +595,7 @@ def changed_since_approval(
             decisions_digest([by_id[i] for i in ids]), sealed
         ):
             changed.append(gate)
-    return changed
+    return list(dict.fromkeys(changed))
 
 
 def decisions_changed(

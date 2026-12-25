@@ -376,6 +376,23 @@ def test_each_run_gets_readable_files_and_a_scoring_sheet(tmp_path):
     assert "false_pass" not in text  # the harness's own score is not shown
 
 
+def test_run_report_lists_unverified_quotes_like_the_app(tmp_path):
+    # s09 run 1 passes change management on a made-up quote; the harness
+    # overrides the rejection.
+    _, _, data = _replay(tmp_path, "s09", "--skip-qa-seeding")
+    reports = [
+        (tmp_path / r["raw_file"]).with_name("report.md").read_text()
+        for r in data["scenarios"][0]["runs"]
+    ]
+    heading = "## Evidence Quotes Not Verified or Accepted by Override"
+    assert heading in reports[0]
+    assert (
+        "- **CM-01** — the evidence quote is missing or does not verify in the "
+        "vault; it was accepted by QA override (see Approval Trail)."
+    ) in reports[0]
+    assert heading not in reports[1]
+
+
 def test_scoring_sheet_has_a_row_for_a_control_without_a_finding(tmp_path):
     from evals.files import write_run_files
 
