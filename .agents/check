@@ -17,7 +17,12 @@ untracked() {
 
 mapfile -d '' -t changed < <(
   { git diff -z --name-only HEAD; untracked; } | sort -zu | while IFS= read -r -d '' f; do
-    if [ -f "$f" ]; then printf '%s\0' "$f"; fi
+    if [ -f "$f" ]; then
+      case "$f" in
+        -*) printf './%s\0' "$f" ;;
+        *) printf '%s\0' "$f" ;;
+      esac
+    fi
   done
 )
 [ ${#changed[@]} -gt 0 ] && step uv run --frozen pre-commit run --files "${changed[@]}"

@@ -30,6 +30,7 @@ def _init_repo(repo: Path) -> None:
     _git(repo, "config", "user.email", "test@example.com")
     _git(repo, "config", "user.name", "Test User")
     _git(repo, "config", "core.quotePath", "true")
+    _git(repo, "config", "commit.gpgsign", "false")
 
 
 def _make_fake_bin(tmp_path: Path) -> tuple[Path, Path]:
@@ -114,8 +115,8 @@ def test_agents_check_preserves_special_filenames_and_skips_empty_readonly_place
         (repo / name).write_text("v2\n", encoding="utf-8")
     (repo / "deleted.txt").unlink()
 
-    # Untracked files with accents, leading space, and backslash.
-    for name in ("café.txt", " leading.txt", r"a\b.txt"):
+    # Untracked files with accents, leading space, backslash, and leading dash.
+    for name in ("café.txt", " leading.txt", r"a\b.txt", "-n.txt"):
         (repo / name).write_text("hello\n", encoding="utf-8")
 
     # Sandbox placeholder: empty + read-only must be skipped.
@@ -143,6 +144,7 @@ def test_agents_check_preserves_special_filenames_and_skips_empty_readonly_place
         "café.txt",
         " leading.txt",
         r"a\b.txt",
+        "./-n.txt",
         "readonly_nonempty.txt",
         "empty_writable.txt",
     }
