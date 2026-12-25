@@ -321,7 +321,7 @@ def working_papers_xlsx(
     view: EffectiveView | None = None,
     racm: RiskControlMatrixSchema | None = None,
 ) -> bytes:
-    from swarm.evidence import EvidenceAssuranceProtocol, vault_metadata
+    from swarm.evidence import EvidenceAssuranceProtocol, collection_status
 
     papers = with_missing_findings(papers, racm)
     wb = Workbook()
@@ -344,7 +344,6 @@ def working_papers_xlsx(
             verified_text = "Yes" if verified else "No"
         else:
             verified_text = "n/a (no evidence)"
-        meta = vault_metadata(f.vault_id_reference)
         fv = view.finding(f.control_id) if view else None
         record = fv.effective if fv else None
         review = fv.review if fv else None
@@ -367,7 +366,9 @@ def working_papers_xlsx(
                 f.exact_quote_from_evidence,
                 f.vault_id_reference,
                 verified_text,
-                _text(meta.collection_status if meta else None),
+                _text(
+                    collection_status(f.vault_id_reference, session_id=ctx.session_id)
+                ),
                 _text(f.legacy_severity),
                 _REVIEW_STATUS_TEXT[fv.review_status] if fv else "Not reviewed",
                 (
@@ -393,7 +394,7 @@ def working_papers_xlsx(
         "record's digest must match.",
         "Evidence Collection is partial if some of the reads behind the cited "
         "record failed, and failed if nothing in it can be used as evidence. It "
-        "is empty for a record that does not say.",
+        "is empty for a record that does not say or does not verify.",
         "Preliminary Deficiency is a fieldwork flag only. Deficiencies are "
         "classified at engagement level in the report's deficiency evaluation.",
         "ToD / ToE / Result show the conclusion of record: the AI draft, unless "
@@ -655,13 +656,11 @@ def _finding_review_section(view: EffectiveView) -> list[str]:
 
 
 def _unverified_quotes_section(
-    unverified: Collection[str] | None,
-    accepted: Collection[str],
-    unsupported: Mapping[str, str],
+    unverified: Collection[str] | None, accepted: Collection[str]
 ) -> list[str]:
     """One line per control whose quote does not verify now, or did not when a
-    supervisor accepted the working papers, or cannot support its "No exception"
-    (``unsupported``: control -> why). ``None``: there are no papers to check."""
+    supervisor accepted the working papers. ``None``: there are no papers to
+    check."""
     heading = "## Evidence Quotes Not Verified or Accepted by Override"
     if unverified is None:
         return [
@@ -670,7 +669,7 @@ def _unverified_quotes_section(
             "The working papers could not be read, so no evidence quote was checked.",
             "",
         ]
-    if not (unverified or accepted or unsupported):
+    if not (unverified or accepted):
         return []
     lines = [
         heading,
@@ -678,22 +677,33 @@ def _unverified_quotes_section(
         "> Evidence quotes were checked against the evidence vault at export.",
         "",
     ]
-    for cid in dict.fromkeys([*unverified, *unsupported, *sorted(accepted)]):
-        if cid not in unverified and cid not in unsupported:
+    for cid in dict.fromkeys([*unverified, *sorted(accepted)]):
+        if cid not in unverified:
             text = (
                 "the evidence quote did not verify when the fieldwork was accepted "
                 "by QA override (see Approval Trail); it verifies now."
             )
         else:
-            text = (
-                "the evidence quote is missing or does not verify in the vault"
-                if cid in unverified
-                else unsupported[cid]
-            )
+            text = "the evidence quote is missing or does not verify in the vault"
             if cid in accepted:
                 text += "; it was accepted by QA override (see Approval Trail)"
             text += "."
         lines.append(sanitize_report(f"- **{_one_line(cid)}** — {text}"))
+    lines.append("")
+    return lines
+
+
+def _unsupported_passes_section(
+    unsupported: Mapping[str, str], accepted: Collection[str]
+) -> list[str]:
+    """One line per control whose "No exception" the evidence cannot support."""
+    if not unsupported:
+        return []
+    lines = ["## Passes Without Supporting Evidence", ""]
+    for cid, reason in unsupported.items():
+        if cid in accepted:
+            reason += "; it was accepted by QA override (see Approval Trail)"
+        lines.append(sanitize_report(f"- **{_one_line(cid)}** — {reason}."))
     lines.append("")
     return lines
 
@@ -907,13 +917,15 @@ def report_markdown(
     unverified: Collection[str] | None = (),
     accepted: Collection[str] = (),
     unsupported: Mapping[str, str] | None = None,
+    accepted_passes: Collection[str] = (),
     collections: Mapping[str, str] | None = None,
 ) -> str:
     """``unverified``: controls whose quote does not verify now, or None if the
     working papers could not be read. ``accepted``: controls whose unverified
-    quote an override accepted. ``unsupported``: controls whose quote cannot
-    support their "No exception", with the reason. ``collections``: controls
-    whose cited record was not collected in full, with its status."""
+    quote an override accepted. ``unsupported``: controls whose evidence cannot
+    support their "No exception", with the reason; ``accepted_passes``: those an
+    override accepted. ``collections``: controls whose cited record was not
+    collected in full, with its status."""
     exec_summary_heading = (
         "## Executive Summary (AI-drafted summary)"
         if _has_reviewer_decisions(view)
@@ -937,7 +949,8 @@ def report_markdown(
         *(_engagement_section(view) if view else []),
         *_deficiency_section(report, ctx, view),
         *(_findings_detail_section(view) if view else []),
-        *_unverified_quotes_section(unverified, accepted, unsupported or {}),
+        *_unverified_quotes_section(unverified, accepted),
+        *_unsupported_passes_section(unsupported or {}, accepted_passes),
         *_incomplete_collections_section(collections or {}),
         *(_finding_review_section(view) if view else []),
         "## Approval Trail",
@@ -979,7 +992,7 @@ def oscal_json(
     approval trail; it validates against NIST's official OSCAL
     assessment-results JSON schema (see tests/test_oscal_ar.py).
     """
-    from swarm.evidence import EvidenceAssuranceProtocol
+    from swarm.evidence import EvidenceAssuranceProtocol, collection_status
     from swarm.oscal_ar import build_assessment_results
 
     document = build_assessment_results(
@@ -999,6 +1012,7 @@ def oscal_json(
         verify_quote=lambda vid, quote: EvidenceAssuranceProtocol.verify_exact_quote(
             vid, quote, session_id=ctx.session_id
         ),
+        collection_status=lambda vid: collection_status(vid, session_id=ctx.session_id),
         trail_verification=trail_verification,
     )
     return json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")

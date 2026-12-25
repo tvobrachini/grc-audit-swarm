@@ -16,7 +16,7 @@ The workflow runs three zero-framework phase pipelines in sequence (`src/swarm/c
 
 **Deterministic evidence check (Fieldwork).** After the QA agent, every finding's quote is checked in code against the evidence vault record it cites; no model is involved. A finding with an empty quote passes only if it concludes the control was "Not tested". A quote shorter than 15 characters, counting each run of whitespace as one, never verifies: a fragment such as `"users": 60` would match almost any payload by chance, so it proves nothing about the record it cites. A quote that does not verify counts as a QA rejection whose reason lists the control IDs, so it goes through the same automatic retry and, if it fails again, stops in `QA_REJECTED_PHASE_2`. A supervisor can still override it with a written reason; the override records which controls were accepted unverified and a digest of the working papers it applies to. Approving Gate 2 re-runs the check and is refused (409) if a quote no longer verifies and was not accepted by an override of those exact working papers.
 
-**Support for a pass (Fieldwork).** The same check refuses a "No exception" that rests on a partly denied read or on a quote that only names a resource (`unsupported_passes` in `src/swarm/evidence.py`; the rule is in [ADR-002](../DECISIONS.md)). It is retried, overridden and re-checked at Gate 2 like an unverified quote. Partial and failed collection is shown next to the finding, in the weak-evidence summary at Gate 3, and in `working-papers.xlsx`, `report.md` and `oscal.json`.
+**Support for a pass (Fieldwork).** Next to the quote check, code refuses a "No exception" that cites an AWS record in which any read failed, quotes a failing or unknown verdict, or quotes no tested value (`unsupported_passes` in `src/swarm/evidence.py`; the rule and its cost are in [ADR-002](../DECISIONS.md)). It has the same retry and Gate 2 re-check as an unverified quote, but an override accepts it in its own trail field (`unsupported_passes`), and Gate 2 judges the conclusion of record, after reviewer decisions. Partial and failed collection is shown on the finding, in the weak-evidence summary at Gate 3, and in `working-papers.xlsx`, `report.md` and `oscal.json`.
 
 **Completeness check (every phase).** After the QA agent, code compares the IDs in the artifact with the artifacts it depends on (`racm_completeness`, `papers_completeness` and `deficiency_completeness` in `src/swarm/linters.py`; the parts of rules D1, D4 and D6 that are exact comparisons). These failures always block, whatever `AUDIT_STRICT_LINTER` says: a RACM without controls, a RACM control without a finding, a finding for a control outside the RACM, a duplicate control ID in the RACM or the working papers, a duplicate deficiency ID, a blank or padded control or deficiency ID, a control ID with a comma, a deficiency that refers to a finding that does not exist, and an Exception that no deficiency covers. Exceptions are judged on the working papers after the reviewer's Gate 2 decisions. A failure takes the same path as a QA rejection: one automatic retry with the reason, then `QA_REJECTED_PHASE_n`. The check fails closed if it cannot run, and it runs again when a gate is approved, over every artifact up to that gate, so an audit saved by an older version is covered. A failure in the plan cannot be repaired after Gate 1 and needs a new audit; a failure in the working papers found at Gate 3 can be sent back to fieldwork. The exception is the form of a control ID: blank, padded and comma IDs, and IDs that differ only in case, surrounding spaces or Unicode form, are refused up to Gate 1, and an audit already past it can finish with the IDs it has.
 
@@ -172,7 +172,7 @@ Dockerfile, docker-compose.yml, docker-compose.emulator.yml
 ```bash
 uv sync
 PYTHONPATH=. uv run pytest tests/ -q --cov=src   # unit and API tests with coverage
-uv run pre-commit run --all-files                  # ruff, bandit, detect-secrets, pip-audit, hygiene
+uv run pre-commit run --all-files                  # ruff, bandit, detect-secrets, hygiene
 uv run pyright src/                                # type check
 cd frontend && npm ci && npm run lint && npm run build
 
@@ -214,7 +214,7 @@ This does not evaluate the LLM agents; the LLM-layer harness in [docs/EVALUATION
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request to `master`:
 
-- pre-commit hooks (ruff lint and format, bandit, detect-secrets, pip-audit, file hygiene);
+- pre-commit hooks (ruff lint and format, bandit, detect-secrets, file hygiene);
 - pyright on `src/` and `evals/`;
 - pytest on Python 3.11, 3.12 and 3.13, failing below 90% coverage;
 - bandit, and pip-audit against the exported `uv.lock` requirements (the ignored advisories are listed and explained in the workflow);

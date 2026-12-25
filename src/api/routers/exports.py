@@ -134,6 +134,7 @@ def export_report(session_id: str) -> Response:
         unverified=flow.unverified_evidence() if flow.state.working_papers else None,
         accepted=flow._accepted_by_override("unverified_controls"),
         unsupported=flow.unsupported_passes(),
+        accepted_passes=flow._accepted_by_override("unsupported_passes"),
         collections=flow.incomplete_collections(),
     ).encode("utf-8")
     return _download(

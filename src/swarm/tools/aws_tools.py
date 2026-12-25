@@ -40,8 +40,9 @@ from swarm.tools.aws_checks import (
 _PARTIAL_NOTICE = (
     "Not quotable, because some reads failed: null or unknown values, error text, "
     "and the Summary, Reasons, Notes and any UNKNOWN Verdict. Quote only values "
-    "that were read; conclude 'Not tested' if they do not cover the control. "
-    "'No exception' needs a quoted Verdict, and every Verdict here must pass."
+    "that were read. This output cannot support 'No exception', whatever is "
+    "quoted: conclude 'Not tested', or 'Exception' if a value that was read shows "
+    "one."
 )
 
 
