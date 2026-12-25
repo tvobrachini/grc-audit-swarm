@@ -52,7 +52,7 @@ API_AUTH_TOKEN=dev-token DEMO_MODE=1 PYTHONPATH=src uv run uvicorn api.main:app 
 cd frontend && npm ci && VITE_API_AUTH_TOKEN=dev-token npm run dev
 ```
 
-Open http://localhost:5173. In this mode the live agent-activity feed returns 401 (the browser's `EventSource` cannot send an `Authorization` header); the audit status, gates and artifacts still refresh through polling. Use Compose for the full experience.
+Open http://localhost:5173. The dev server adds the token to the `/api` requests it proxies, so the live agent-activity feed works here too.
 
 Optional demo settings: `DEMO_QA_REJECT_PHASE=1|2|3` makes the demo QA reviewer reject that phase until a person retries it, so the retry and override paths can be tried. `DEMO_STEP_DELAY` sets the pause between demo steps in seconds (default 0.4, capped at 5).
 
