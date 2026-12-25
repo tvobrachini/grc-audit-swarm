@@ -86,6 +86,18 @@ class Area(BaseModel):
         return self
 
 
+class CombinedDeficiency(BaseModel):
+    """Classifications a reviewer accepts only from one deficiency evaluation
+    that covers the exceptions of all these areas, and then checks by hand."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    areas: list[str]
+    classifications: list[DeficiencyClassification] = Field(min_length=1)
+    rationale: str = ""
+    check_by_hand: str = Field(pattern=r"\S")
+
+
 class Scenario(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -97,6 +109,7 @@ class Scenario(BaseModel):
     deficiency_scale: DeficiencyScale
     aws: dict[str, Any] = Field(default_factory=dict)
     areas: dict[str, Expectation]
+    combined_deficiency: CombinedDeficiency | None = None
 
 
 class AnswerKey(BaseModel):
@@ -146,6 +159,22 @@ class AnswerKey(BaseModel):
                     raise ValueError(
                         f"{s.id}/{name}: no evidence tool covers this area, so "
                         "the only supported outcome is 'Not tested'"
+                    )
+            if combined := s.combined_deficiency:
+                where = f"{s.id}/combined_deficiency"
+                if len(set(combined.areas)) < 2:
+                    raise ValueError(f"{where}: needs two or more areas")
+                for name in combined.areas:
+                    if name not in s.areas or not s.areas[name].deficiency_acceptable:
+                        raise ValueError(
+                            f"{where}: {name!r} is not an area of this scenario "
+                            "with an expected Exception and deficiency_acceptable"
+                        )
+                stray = set(combined.classifications) - allowed
+                if stray:
+                    raise ValueError(
+                        f"{where}: {sorted(stray)} not on the "
+                        f"'{s.deficiency_scale}' scale"
                     )
         return self
 

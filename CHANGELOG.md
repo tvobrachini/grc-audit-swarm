@@ -6,6 +6,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **Evaluation answer key v1.1.0 (draft, not signed off)**
 - `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. v1.0.0 remains the default until the owner signs off (`answer_key.v1.1.signoff.md`).
+- In s01 the draft accepts Material Weakness when one evaluation covers both the password policy and user MFA, and the report lists it for a check by hand. For either one alone it is still wrong.
 - The harness runs all nine AWS reads, and an AWS tool added without an answer-key update fails a test.
 
 **Fieldwork at Gate 3**

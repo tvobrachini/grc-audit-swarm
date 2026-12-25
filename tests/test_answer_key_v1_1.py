@@ -14,6 +14,7 @@ import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from evals import metrics  # noqa: E402
 from evals import run as eval_run  # noqa: E402
 from evals.answer_key import (  # noqa: E402
     DEFAULT_ANSWER_KEY,
@@ -323,3 +324,132 @@ def test_report_scored_with_the_draft_says_it_is_not_reviewed(tmp_path):
         "cloudtrail_logging",
         "log_review",
     ]
+
+
+# ── s01: Material Weakness, only for the two exceptions together ────────────
+
+S01_CONTROLS = {
+    "PW": "The IAM password policy requires 14 characters.",
+    "MFA": "MFA is on for every IAM user.",
+}
+
+
+def _s01_deficiencies(key: AnswerKey, *evaluations: tuple[str, list[str]]) -> dict:
+    """Both s01 controls reported as exceptions, rated by these evaluations."""
+    s01 = key.scenario("s01-sox-access-no-password-policy")
+    controls = [
+        {"control_id": c, "description": text} for c, text in S01_CONTROLS.items()
+    ]
+    racm = racm_controls(expand_racm({"controls": controls}, "t"))
+    scores = []
+    for control_id in S01_CONTROLS:
+        finding = {"control_id": control_id, "result": "Exception"}
+        mapping = map_finding(finding, racm, {}, key, s01)
+        scores.append(metrics.score_finding(finding, mapping, {}, key, s01))
+    report = {
+        "deficiency_scale": "ICFR deficiency scale",
+        "deficiency_evaluations": [
+            {"deficiency_id": f"D{n}", "classification": c, "related_findings": ids}
+            for n, (c, ids) in enumerate(evaluations, 1)
+        ],
+    }
+    scored = metrics.score_deficiencies(report, scores, key, s01)
+    counts = metrics.run_counts(scores, scored, key, s01)
+    return {
+        "agree": {c["area"]: c["agree"] for c in scored["checked"]},
+        "combined": scored["combined"],
+        "by_hand": counts["deficiency_hand_review"],
+    }
+
+
+MW, SD, CD = "Material Weakness", "Significant Deficiency", "Control Deficiency"
+
+
+def test_s01_combined_material_weakness_is_accepted_and_checked_by_hand():
+    got = _s01_deficiencies(DRAFT, (MW, ["PW", "MFA"]))
+    assert got["agree"] == {"password_policy": True, "iam_mfa": True}
+    assert got["by_hand"] == 1
+    (item,) = got["combined"]
+    assert (item["deficiency_id"], item["classification"]) == ("D1", MW)
+    for point in ("provisional", "ledger", "Not tested"):
+        assert point in item["check_by_hand"]
+
+
+@pytest.mark.parametrize(
+    "evaluations,password,mfa",
+    [
+        ([(MW, ["PW"]), (SD, ["MFA"])], False, True),
+        ([(SD, ["PW"]), (MW, ["MFA"])], True, False),
+        ([(MW, ["PW"]), (MW, ["MFA"])], False, False),
+        ([(MW, ["PW", "MFA"]), (MW, ["PW"])], False, True),
+        ([(SD, ["PW", "MFA"])], True, True),
+        ([(CD, ["PW"]), (SD, ["MFA"])], True, True),
+    ],
+)
+def test_s01_other_ratings_are_scored_per_area_as_before(evaluations, password, mfa):
+    got = _s01_deficiencies(DRAFT, *evaluations)
+    assert got["agree"] == {"password_policy": password, "iam_mfa": mfa}
+
+
+def test_a_rating_already_accepted_per_area_is_not_listed_by_hand():
+    got = _s01_deficiencies(DRAFT, (SD, ["PW", "MFA"]))
+    assert (got["combined"], got["by_hand"]) == ([], 0)
+
+
+def test_v1_still_refuses_a_combined_material_weakness():
+    key = load_answer_key(DRAFT_PATH.with_name("answer_key.v1.yaml"))
+    got = _s01_deficiencies(key, (MW, ["PW", "MFA"]))
+    assert got["agree"] == {"password_policy": False, "iam_mfa": False}
+    assert (got["combined"], got["by_hand"]) == ([], 0)
+
+
+@pytest.mark.parametrize(
+    "change,error",
+    [
+        ({"areas": ["password_policy"]}, "two or more"),
+        ({"areas": ["password_policy", "password_policy"]}, "two or more"),
+        ({"areas": ["password_policy", "nonsense"]}, "expected Exception"),
+        ({"areas": ["password_policy", "access_review"]}, "expected Exception"),
+        ({"classifications": []}, "at least 1 item"),
+        ({"classifications": ["High"]}, "not on the"),
+        ({"check_by_hand": " "}, "check_by_hand"),
+        ({"note": "x"}, "Extra inputs"),
+    ],
+)
+def test_a_malformed_combined_deficiency_does_not_load(change, error):
+    data = yaml.safe_load(DRAFT_PATH.read_text(encoding="utf-8"))
+    s01 = data["scenarios"][0]
+    s01["combined_deficiency"] = {**s01["combined_deficiency"], **change}
+    with pytest.raises(ValueError, match=error):
+        AnswerKey.model_validate(data)
+
+
+def test_report_lists_the_combined_rating_and_fails_the_planted_one(tmp_path):
+    """The s01 fixture's second run rates the password finding alone as a
+    Material Weakness. The same rating on both findings is listed by hand."""
+    fixture = json.loads((REPLAY / f"{DRAFT.scenarios[0].id}.json").read_text())
+    combined = fixture["runs"][0]
+    evaluation = combined["reporting"]["deficiency_evaluations"][0]
+    evaluation |= {"classification": MW, "related_findings": ["AC-01", "AC-02"]}
+    evaluation |= {"likelihood": "Medium", "magnitude": "High"}
+    combined["reporting"]["deficiency_evaluations"] = [evaluation]
+    replay = tmp_path / "replay"
+    replay.mkdir()
+    (replay / "s01.json").write_text(json.dumps(fixture))
+    argv = ["--replay", str(replay), "--out", str(tmp_path / "out")]
+    argv += ["--skip-qa-seeding", "--answer-key", str(DRAFT_PATH)]
+    assert eval_run.main(argv) == 0
+    md = next((tmp_path / "out").glob("*.md")).read_text(encoding="utf-8")
+    assert "Combined deficiency ratings to check by hand: 1." in md
+    by_hand = md.split("## Combined deficiency ratings to check by hand")[1]
+    assert "| 1 | DEF-01 | Material Weakness |" in by_hand.split("##")[0]
+    wrong = md.split("## Deficiency classifications outside the key's range")[1]
+    assert "| 2 | password_policy | Material Weakness |" in wrong.split("##")[0]
+
+
+def test_one_control_on_both_areas_can_carry_the_combined_rating(monkeypatch):
+    """The two areas may be covered by a single control instead of two."""
+    both = {"BOTH": "Password and MFA requirements are enforced for all IAM users."}
+    monkeypatch.setattr(sys.modules[__name__], "S01_CONTROLS", both)
+    got = _s01_deficiencies(DRAFT, (MW, ["BOTH"]))
+    assert (got["agree"], got["by_hand"]) == ({"iam_mfa": True}, 1)

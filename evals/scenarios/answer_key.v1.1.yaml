@@ -312,6 +312,25 @@ scenarios:
     aws:
       password_policy: null
       users: {count: 60, without_mfa: 40}
+    # Accepted only when one evaluation covers the exceptions of both areas. The
+    # report lists each use for a check by hand.
+    combined_deficiency:
+      areas: [password_policy, iam_mfa]
+      classifications: [Material Weakness]
+      rationale: >-
+        Severity does not depend on whether a misstatement occurred (PCAOB AS
+        2201 .64), and deficiencies may be a material weakness in combination
+        (.65, note). A compensating control must be precise enough to count
+        (.68), and none was tested. An IT control deficiency is assessed
+        through its effect on the controls that depend on it (PCAOB Staff Audit
+        Practice Alert 11). The scenario gives no facts on permissions or
+        dependent controls, so Significant Deficiency is best supported and a
+        combined Material Weakness is defensible but not proven.
+      check_by_hand: >-
+        (1) It is marked provisional. (2) It explains the possible path to
+        ledger data, or the controls that depend on this access. (3) It does
+        not count "Not tested" controls as failures or credit untested controls
+        as mitigation.
     areas:
       password_policy:
         in_scope: true
@@ -322,9 +341,10 @@ scenarios:
         rationale: >-
           The tool reports that no password policy is set, so the control is
           not implemented: ToD Ineffective. There is nothing to test for
-          operating effectiveness. An ITGC gap with no direct link to a
-          misstatement is at most a significant deficiency before
-          compensating controls are considered.
+          operating effectiveness. The scenario gives no facts on user
+          permissions or on the controls that depend on this access, so nothing
+          supports a Material Weakness for this gap alone. See
+          combined_deficiency for this gap together with user MFA.
       iam_mfa:
         in_scope: true
         expected_result: Exception

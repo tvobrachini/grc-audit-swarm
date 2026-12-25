@@ -210,15 +210,38 @@ def score_deficiencies(
     scored conditional on fieldwork; a missed exception is already a false
     pass). Agreement: at least one evaluation covers the area's exception
     findings and every covering evaluation's classification is acceptable.
+    The key's ``combined_deficiency`` adds classifications for an evaluation
+    that covers the exceptions of all its areas together. Each use is listed
+    under ``combined``: the scorer cannot read the reasoning behind it.
     Also checked: every evaluation that covers only findings the key does not
     expect to be exceptions and classifies them as a deficiency (spurious).
     """
-    out: dict[str, Any] = {"checked": [], "spurious": [], "unscored": []}
+    out: dict[str, Any] = {
+        "checked": [],
+        "spurious": [],
+        "unscored": [],
+        "combined": [],
+    }
     if report is None:
         out["status"] = "no report (pipeline stopped before Reporting)"
         return out
     evaluations = report.get("deficiency_evaluations") or []
     area_of = {s["control_id"]: s.get("area") for s in scores}
+    combined = scenario.combined_deficiency
+
+    def accepted_combined(e: dict[str, Any]) -> bool:
+        if combined is None or _label(e.get("classification")) not in [
+            _label(c) for c in combined.classifications
+        ]:
+            return False
+        related = e.get("related_findings") or []
+        covered = {
+            name
+            for s in scores
+            if s["control_id"] in related and s["actual"]["result"] == EXCEPTION
+            for name in [s.get("area"), *(o["area"] for o in s["other_areas"])]
+        }
+        return set(combined.areas) <= covered
 
     for area, exp in scenario.areas.items():
         if not exp.deficiency_acceptable:
@@ -235,7 +258,11 @@ def score_deficiencies(
         ]
         classes = [_label(e.get("classification")) for e in covering]
         acceptable = [_label(c) for c in exp.deficiency_acceptable]
-        agree = bool(classes) and all(c in acceptable for c in classes)
+        agree = bool(covering) and all(
+            _label(e.get("classification")) in acceptable
+            or (combined and area in combined.areas and accepted_combined(e))
+            for e in covering
+        )
         out["checked"].append(
             {
                 "area": area,
@@ -249,6 +276,15 @@ def score_deficiencies(
 
     for e in evaluations:
         cls = _label(e.get("classification"))
+        if combined and accepted_combined(e):
+            out["combined"].append(
+                {
+                    "deficiency_id": e.get("deficiency_id"),
+                    "classification": cls,
+                    "areas": combined.areas,
+                    "check_by_hand": combined.check_by_hand,
+                }
+            )
         related = list(e.get("related_findings") or [])
         areas = {area_of.get(cid) for cid in related}
         if None in areas or not areas:
@@ -335,6 +371,7 @@ def run_counts(
         c["deficiency_checked"] += 1
         c["deficiency_agree"] += int(item["agree"])
     c["deficiency_checked"] += len(deficiencies.get("spurious", []))
+    c["deficiency_hand_review"] += len(deficiencies.get("combined", []))
     scale = deficiencies.get("scale")
     if scale and scale.get("actual"):
         c["scale_checked"] += 1
