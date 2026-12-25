@@ -7,7 +7,7 @@ import {
   type RecordDecisionBody,
   type SessionDetail,
 } from "@/api/client";
-import { DECISION_LABELS } from "@/api/status";
+import { DECISION_LABELS, leavesUntested } from "@/api/status";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
 import {
   draftScope,
@@ -89,7 +89,8 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
   // (review_policy.DECISION_RECORDABLE_STATUSES); after that it is read-only.
   const atGate2 = session.status === "WAITING_HUMAN_GATE_2";
   const atGate3 = session.status === "WAITING_HUMAN_GATE_3";
-  const canScopeLimit = atGate3 && view.effective.result === "Not tested";
+  const canScopeLimit =
+    atGate3 && leavesUntested(view.effective.result, view.effective.toe_conclusion);
   // A form left open is closed once its gate has passed.
   const recordable = openDialog === "challenge" ? atGate2 : canScopeLimit;
   const dialog = recordable ? openDialog : null;
@@ -321,7 +322,7 @@ export function FindingDecisions({ session, controlId, onSaveError }: Props) {
       {dialog === "scope_limitation" && (
         <div className="space-y-2 rounded-lg border border-sky-700/40 bg-sky-900/10 p-3">
           <p className="text-xs font-medium text-sky-300">
-            Record how this untested control is reported as a scope limitation.
+            Record how what was not tested is reported as a scope limitation.
           </p>
           <textarea
             value={rationale}

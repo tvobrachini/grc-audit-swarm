@@ -544,11 +544,12 @@ def build_decision(
             stored = {}
         if dtype == DecisionType.SCOPE_LIMITATION:
             review = active.get((_FINDING_REVIEW, stype.value, subject_id))
-            _, _, result = _effective_conclusions(finding, review)
-            if result != FindingResult.NOT_TESTED:
+            _, toe, result = _effective_conclusions(finding, review)
+            if not policy.scope_limitation_allowed(result, toe):
                 raise DecisionValidationError(
                     f"{subject_id} is concluded '{result}', not 'Not tested': "
-                    "only an untested control is reported as a scope limitation"
+                    "only a control that was not tested, or whose operation was "
+                    "not, is reported as a scope limitation"
                 )
     elif stype == DecisionSubjectType.DEFICIENCY:
         evaluation = ctx.deficiency(subject_id)
@@ -893,10 +894,19 @@ def _missing(
         for f in findings:
             if (
                 policy.finding_needs_scope_limitation(
-                    f.effective.result, f.key_control, f.has_working_paper
+                    f.effective.result,
+                    f.key_control,
+                    f.has_working_paper,
+                    f.effective.toe_conclusion,
                 )
                 and f.scope_limitation is None
             ):
+                if not f.has_working_paper:
+                    gap = "RACM control without a working paper"
+                elif f.effective.result == FindingResult.NOT_TESTED:
+                    gap = "Key control not tested"
+                else:
+                    gap = "Operation of a key control not tested"
                 gate3.append(
                     MissingDecision(
                         gate=3,
@@ -904,12 +914,7 @@ def _missing(
                         subject_id=f.control_id,
                         required=["scope_limitation"],
                         reason=(
-                            (
-                                "Key control not tested"
-                                if f.has_working_paper
-                                else "RACM control without a working paper"
-                            )
-                            + ": record how it is reported as a scope limitation."
+                            f"{gap}: record how it is reported as a scope limitation."
                         ),
                     )
                 )

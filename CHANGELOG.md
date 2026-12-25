@@ -7,6 +7,8 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Consistent conclusions at Gate 3**
 - Gate 3 refuses the engagement conclusion "Satisfactory" while the classification of record of any deficiency is Material Weakness or, on the risk rating scale, High. The refusal names the deficiency. It checks the decisions in force at approval, so a classification raised after the conclusion was recorded counts too. No other combination is restricted.
 - The engagement conclusion form no longer preselects "Satisfactory". Nothing is selected, and saving needs a choice.
+- A control with an effective design whose operation was not tested is shown as "No exception (design only; operation not tested)" in the sign-off table of `report.md`, the spreadsheets, the OSCAL finding title and the findings board. The stored result and the OSCAL `result` prop stay "No exception".
+- Gate 3 needs a scope limitation for a key control tested for design only, as for one not tested at all. An Exception still needs none: it is reported as a deficiency. Audits already completed verify and export as before.
 
 **Back to fieldwork from Gate 3**
 - At Gate 3, `POST /api/sessions/{id}/return` with `phase: 2`, `gate: 3` and review notes sends the audit back to fieldwork. The report draft is dropped (the trail keeps its digest) and Gate 2 must be approved again. Decisions on papers or a report that changed, management responses included, have to be entered again.

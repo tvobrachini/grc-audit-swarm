@@ -118,6 +118,11 @@ describe("FindingsBoard", () => {
     );
     const stat = screen.getByText("ToE not tested").parentElement!;
     expect(stat).toHaveTextContent("2");
+    const designOnly = "No exception (design only; operation not tested)";
+    expect(screen.getByRole("button", { name: /^C1/ })).toHaveTextContent(designOnly);
+    expect(screen.getByRole("button", { name: /^C2/ })).not.toHaveTextContent("design only");
+    expect(screen.getByText(`1 × ${designOnly}`)).toBeInTheDocument();
+    expect(screen.getByText("1 × No exception")).toBeInTheDocument();
   });
 
   it("displays effective conclusions in badge and summary counters when challenged", () => {

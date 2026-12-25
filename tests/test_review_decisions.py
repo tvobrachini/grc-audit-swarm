@@ -9,8 +9,10 @@ tested).
 """
 
 import io
+import json
 import os
 import sys
+import uuid
 from unittest.mock import patch
 
 import pytest
@@ -24,7 +26,12 @@ from review_helpers import (  # type: ignore[import-not-found]
     record_flow_decisions,
 )
 
-from api.exports import ExportContext, report_markdown, working_papers_xlsx
+from api.exports import (
+    ExportContext,
+    oscal_json,
+    report_markdown,
+    working_papers_xlsx,
+)
 from api.job_store import remove_flow, set_flow
 from swarm import review_policy as policy
 from swarm import session_manager
@@ -41,6 +48,7 @@ from swarm.review_decisions import DecisionContext, effective_view
 from swarm.state.repository import FlowRepository
 
 AUTH = {"Authorization": "Bearer test-token"}
+DESIGN_ONLY = "No exception (design only; operation not tested)"
 PREPARER = "Pat Preparer"
 IN_CHARGE = "Ivan In-Charge"
 MANAGER = "Mona Manager"
@@ -139,6 +147,26 @@ class TestPolicy:
         assert policy.finding_needs_scope_limitation("Not tested", True)
         assert not policy.finding_needs_scope_limitation("Not tested", False)
         assert not policy.finding_needs_scope_limitation("Exception", True)
+
+    @pytest.mark.parametrize(
+        "result,toe,key,needed",
+        [
+            ("No exception", "Not tested", True, True),
+            ("No exception", "Not tested", False, False),
+            ("No exception", "Effective", True, False),
+            ("Exception", "Not tested", True, False),
+        ],
+    )
+    def test_untested_operation_needs_a_scope_limitation(
+        self, result, toe, key, needed
+    ):
+        assert (
+            policy.finding_needs_scope_limitation(result, key, toe_conclusion=toe)
+            is needed
+        )
+        shown = policy.result_text(result, toe)
+        design_only = result == "No exception" and toe == "Not tested"
+        assert shown == (DESIGN_ONLY if design_only else result)
 
     @pytest.mark.parametrize("dtype", sorted(policy.PREPARER_EXCLUDED_DECISIONS))
     def test_preparer_excluded(self, dtype):
@@ -402,6 +430,7 @@ class TestRecording:
         with pytest.raises(DecisionValidationError, match="rationale"):
             _decide(flow, "scope_limitation", "CTRL-03")
         _decide(flow, "scope_limitation", "CTRL-03", rationale="Held outside AWS.")
+        _decide(flow, "scope_limitation", "CTRL-01", rationale="Design only.")
 
     def test_engagement_conclusion_rules(self):
         flow = _at_gate_3()
@@ -587,8 +616,12 @@ class TestGatePreconditions:
         ) == [
             ("deficiency", "DEF-01"),
             ("engagement", "engagement"),
+            ("finding", "CTRL-01"),
             ("finding", "CTRL-03"),
         ]
+        by_id = {m["subject_id"]: m["reason"] for m in exc.value.missing}
+        assert by_id["CTRL-01"].startswith("Operation of a key control not tested")
+        assert by_id["CTRL-03"].startswith("Key control not tested")
 
     @pytest.mark.parametrize(
         "theme,classification",
@@ -689,7 +722,8 @@ class TestGatePreconditions:
         phase2 = [d for d in flow.state.review_decisions if d.phase == 2]
         assert g2["decisions_count"] == str(len(phase2)) == "3"
         assert g2["decisions_digest"] == audit_trail.decisions_digest(phase2)
-        assert int(g3["decisions_count"]) == 4  # classify, writeup, scope, conclusion
+        # classify, writeup, two scope limitations, conclusion
+        assert int(g3["decisions_count"]) == 5
 
 
 # ── Trail verification ───────────────────────────────────────────────────────
@@ -844,6 +878,72 @@ class TestEffectiveViewAndExports:
         assert "## Deficiency Evaluation (proposed)" in legacy
         assert "## Conclusions of Record" not in legacy
         assert "## Executive Summary\n" in legacy
+
+    def test_exports_show_a_control_tested_for_design_only(self):
+        flow = _completed()
+        state, view = flow.state, flow.effective_view()
+        assert state.final_report and state.working_papers
+        ctx = ExportContext("sid", "Demo", state.status)
+        md = report_markdown(state.final_report, state.approval_trail, ctx, view)
+        assert f"| CTRL-01 | {DESIGN_ONLY} | Signed off" in md
+        assert "| CTRL-02 | Exception | Signed off" in md
+        assert f"1 × {DESIGN_ONLY}" in state.final_report.executive_summary
+        body = working_papers_xlsx(state.working_papers, ctx, view, state.racm_plan)
+        book = load_workbook(io.BytesIO(body))
+        for sheet in ("Findings", "RACM Crosswalk"):
+            header, *rows = book[sheet].iter_rows(values_only=True)
+            results = {
+                r[header.index("Control ID")]: r[header.index("Result")] for r in rows
+            }
+            assert results["CTRL-01"] == DESIGN_ONLY
+            assert results["CTRL-02"] == "Exception"
+        oscal = json.loads(
+            oscal_json(
+                state.final_report,
+                state.working_papers,
+                state.racm_plan,
+                state.approval_trail,
+                ctx,
+                view=view,
+            )
+        )
+        [finding] = [
+            f
+            for f in oscal["assessment-results"]["results"][0]["findings"]
+            if f["title"].startswith("CTRL-01")
+        ]
+        assert finding["title"] == f"CTRL-01: {DESIGN_ONLY}"
+        assert "operating effectiveness" in finding["target"]["status"]["remarks"]
+        # The stored value, and the prop that carries it, do not change.
+        assert "No exception" in [p["value"] for p in finding["props"]]
+        assert view.finding("CTRL-01").effective.result == "No exception"
+
+    def test_audit_completed_without_the_scope_limitation_still_exports(self, client):
+        """Gate 3 did not ask for one on CTRL-01 before 2026-12-25."""
+        flow = _at_gate_3()
+        view = flow.effective_view().model_dump(mode="json")
+        for body in demo_review_decisions("gate3", view):
+            if (body["decision_type"], body["subject_id"]) != (
+                "scope_limitation",
+                "CTRL-01",
+            ):
+                flow.record_decision(decided_by=MANAGER, **body)
+
+        def old_rule(result, key, has_paper=True, toe_conclusion=None):
+            return not has_paper or bool(key and result == "Not tested")
+
+        with patch.object(policy, "finding_needs_scope_limitation", old_rule):
+            flow.finalize_audit(MANAGER)
+        sid = str(uuid.uuid4())
+        session_manager.save_session(sid, "Old audit")
+        FlowRepository().save(sid, flow)
+        trail = client.get(f"/api/sessions/{sid}/trail/verify", headers=AUTH).json()
+        assert trail["status"] == "ok"
+        for name in ("racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json"):
+            r = client.get(f"/api/sessions/{sid}/export/{name}", headers=AUTH)
+            assert r.status_code == 200, r.text
+            if name == "report.md":
+                assert f"| CTRL-01 | {DESIGN_ONLY} |" in r.text
 
     def test_report_omits_conclusions_of_record_before_any_decision(self):
         flow = self._walked()

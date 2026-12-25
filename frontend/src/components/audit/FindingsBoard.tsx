@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Quote } from "lucide-react";
 import { clsx } from "clsx";
 import { api, type FindingView, type SessionDetail } from "@/api/client";
+import { resultText } from "@/api/status";
 import { findingCardKey, useDraft } from "@/hooks/unsavedWork";
 import { ApprovalGate } from "./ApprovalGate";
 import { FindingDecisions } from "./decisions/FindingDecisions";
@@ -131,7 +132,9 @@ function FindingCard({
   // Once opened, the body is hidden rather than unmounted when the card is
   // collapsed, so a half-written challenge survives.
   const [opened, setOpened] = useState(open);
-  const cfg = resultConfig(result);
+  // Without a colour of its own: a result that rests on the design is not green.
+  const shown = resultText(result, toeConclusion);
+  const cfg = resultConfig(shown);
 
   return (
     <div
@@ -178,7 +181,7 @@ function FindingCard({
             "bg-black/20"
           )}
         >
-          {result}
+          {shown}
         </span>
         {open ? (
           <ChevronDown size={12} className="text-[var(--color-text-muted)] shrink-0" />
@@ -311,7 +314,7 @@ export function FindingsBoard({ session }: Props) {
 
   const counts = findings.reduce(
     (acc, f) => {
-      const key = effectiveResult(f);
+      const key = resultText(effectiveResult(f), effectiveToe(f));
       acc[key] = (acc[key] ?? 0) + 1;
       return acc;
     },

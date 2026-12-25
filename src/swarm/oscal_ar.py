@@ -65,7 +65,7 @@ from swarm.review_decisions import (
     FindingView,
     with_missing_findings,
 )
-from swarm.review_policy import approved_gate
+from swarm.review_policy import approved_gate, result_text
 from swarm.schema import (
     AuditFindingSchema,
     DesignConclusion,
@@ -870,7 +870,9 @@ def _build_observations_and_findings(
             )
         finding: dict[str, Any] = {
             "uuid": element_uuid(ctx.sid, "finding", key),
-            "title": ctx.markup(f"{_line(f.control_id)}: {result_of_record}"),
+            "title": ctx.markup(
+                f"{_line(f.control_id)}: {result_text(result_of_record, toe)}"
+            ),
             "description": ctx.markup(f.test_conclusion),
             "props": _props(
                 ("result", result_of_record),

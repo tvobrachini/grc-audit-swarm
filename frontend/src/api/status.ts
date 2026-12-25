@@ -26,3 +26,20 @@ export const DECISION_LABELS: Record<string, string> = {
   engagement_conclusion: "Engagement conclusion",
   remediation_verification: "Remediation verification",
 };
+
+/** Whether "No exception" rests on the design alone. Mirrors
+ * swarm.review_policy.design_only. */
+function designOnly(result: string, toe?: string | null): boolean {
+  return result === "No exception" && toe === "Not tested";
+}
+
+/** The result as shown to people. Mirrors swarm.review_policy.result_text. */
+export function resultText(result: string, toe?: string | null): string {
+  return designOnly(result, toe) ? `${result} (design only; operation not tested)` : result;
+}
+
+/** Whether a finding can be reported as a scope limitation. Mirrors
+ * swarm.review_policy.scope_limitation_allowed. */
+export function leavesUntested(result: string, toe?: string | null): boolean {
+  return result === "Not tested" || designOnly(result, toe);
+}
