@@ -25,11 +25,15 @@ describe("selfReviewReasonProblem", () => {
 });
 
 describe("selfReviewDisclosure", () => {
-  it("states the same-person fact, the reason and IIA 15.1", () => {
+  it("states the mode, the reason and IIA 15.1", () => {
     const text = selfReviewDisclosure("  Sole\n practitioner.  ");
-    expect(text).toContain("preparer and approver were the same person");
-    expect(text).toContain("Reason recorded at creation: Sole practitioner.");
-    expect(text).toContain("15.1");
+    expect(text).toBe(
+      "Self-review mode was enabled when this audit was created, allowing " +
+        "the preparer to review and approve work and the same person to " +
+        "approve Gates 2 and 3. Reason recorded at creation: " +
+        "Sole practitioner.. This is disclosed under IIA Global " +
+        "Internal Audit Standards 15.1."
+    );
   });
 
   it("handles a missing reason defensively", () => {

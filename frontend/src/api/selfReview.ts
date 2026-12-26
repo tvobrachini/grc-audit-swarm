@@ -26,10 +26,10 @@ export function selfReviewReasonProblem(reason: string): string | null {
 export function selfReviewDisclosure(reason: string): string {
   const text = reason.trim().split(/\s+/).filter(Boolean).join(" ");
   return (
-    "Self-review mode was enabled when this audit was created. The preparer " +
-    "of the audit also acted as its reviewer and approver: the preparer and " +
-    "approver were the same person. Reason recorded at creation: " +
-    `${text || "(not recorded)"}. This is disclosed under IIA Global Internal ` +
-    "Audit Standards 15.1."
+    "Self-review mode was enabled when this audit was created, allowing " +
+    "the preparer to review and approve work and the same person to " +
+    "approve Gates 2 and 3. Reason recorded at creation: " +
+    `${text || "(not recorded)"}. This is disclosed under IIA Global ` +
+    "Internal Audit Standards 15.1."
   );
 }

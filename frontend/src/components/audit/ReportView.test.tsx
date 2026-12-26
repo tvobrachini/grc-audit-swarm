@@ -73,8 +73,14 @@ describe("ReportView", () => {
       />
     );
     expect(screen.getByText("Self-Review Disclosure (IIA 15.1)")).toBeInTheDocument();
-    expect(screen.getByText(/preparer and approver were the same person/i)).toBeInTheDocument();
-    expect(screen.getByText(new RegExp(reason))).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Self-review mode was enabled when this audit was created, allowing " +
+          "the preparer to review and approve work and the same person to " +
+          `approve Gates 2 and 3. Reason recorded at creation: ${reason}. ` +
+          "This is disclosed under IIA Global Internal Audit Standards 15.1."
+      )
+    ).toBeInTheDocument();
   });
 
   it("asks for a scope limitation on a control tested for design or operation only", () => {

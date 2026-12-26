@@ -175,6 +175,52 @@ describe("NewAuditModal", () => {
     expect(screen.getByRole("button", { name: /launch audit/i })).toBeDisabled();
   });
 
+  it("links the validation alert via aria attributes and clears when toggled off", async () => {
+    const user = userEvent.setup();
+    mockedApi.sessions.create.mockResolvedValue({
+      session_id: "s1",
+      name: "IAM review audit",
+      status: "RUNNING_PHASE_1",
+      phase: 1,
+      needs_input: false,
+      created_at: "",
+      prepared_by: "J. Rivera",
+    });
+
+    renderWithClient(<NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />);
+    await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM review");
+    await user.type(
+      screen.getByPlaceholderText(/Describe the environment/i),
+      "Production AWS account."
+    );
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera");
+
+    const toggle = screen.getByRole("checkbox", { name: "Self-review mode" });
+    const launch = screen.getByRole("button", { name: /launch audit/i });
+    await user.click(toggle);
+
+    const reason = screen.getByLabelText(/Reason for self-review/i);
+    const alert = screen.getByRole("alert");
+    expect(reason).toHaveAttribute("aria-invalid", "true");
+    expect(reason).toHaveAttribute("aria-describedby", alert.id);
+    expect(launch).toBeDisabled();
+
+    await user.type(reason, "...");
+    expect(reason).toHaveAttribute("aria-invalid", "true");
+    expect(launch).toBeDisabled();
+
+    // Unchecking clears the alert, re-enables Launch, and omits both fields.
+    await user.click(toggle);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(launch).toBeEnabled();
+    await user.click(launch);
+
+    expect(mockedApi.sessions.create).toHaveBeenCalledTimes(1);
+    const body = mockedApi.sessions.create.mock.calls[0][0];
+    expect(body.self_review).toBeUndefined();
+    expect(body.self_review_reason).toBeUndefined();
+  });
+
   it("takes focus, closes on Escape and gives focus back", async () => {
     const user = userEvent.setup();
     function Opener() {
