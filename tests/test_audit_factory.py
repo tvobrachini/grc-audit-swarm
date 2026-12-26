@@ -13,9 +13,11 @@ from __future__ import annotations
 import datetime
 import os
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -164,6 +166,40 @@ class TestDeterministicAuditLinters:
         assert not res.passed
         d7_msgs = [v.message for v in res.errors if v.rule_id == "D7"]
         assert len(d7_msgs) == 2
+
+    def test_racm_allows_empty_sample_size_on_manual_control_d7(self):
+        racm = make_racm()
+        ctrl = racm.risks[0].controls[0]
+        ctrl.nature = ControlNature.MANUAL
+        ctrl.frequency = ControlFrequency.DAILY
+        ctrl.testing_procedures.sample_size = None
+        ctrl.testing_procedures.sampling_method = SamplingMethod.RANDOM
+        ctrl.testing_procedures.population.completeness_procedure = "Count closed tickets in ticketing export; apply sample sizing rule in fieldwork."
+        res = lint_racm(racm)
+        assert res.passed, res.to_feedback()
+
+    def test_planning_tasks_allows_empty_sample_size_when_population_unknown(self):
+        tasks_path = (
+            Path(__file__).resolve().parent.parent
+            / "src"
+            / "swarm"
+            / "config"
+            / "planning_tasks.yaml"
+        )
+        tasks = yaml.safe_load(tasks_path.read_text(encoding="utf-8"))
+        drafting = tasks["racm_drafting_task"]["description"].lower()
+        qa = tasks["qa_gate_task"]["description"].lower()
+        for text in (drafting, qa):
+            assert "fieldwork" in text
+            assert "counting" in text
+            assert "sizing rule" in text
+            assert "sample_size" in text
+        criterion_5 = next(
+            line for line in qa.splitlines() if line.strip().startswith("5.")
+        )
+        assert "population size is only known in fieldwork" in criterion_5
+        assert "counting query/procedure" in criterion_5
+        assert "sizing rule" in criterion_5
 
     def test_racm_catches_missing_ipe_on_itdm_control_d10(self):
         racm = make_racm()
