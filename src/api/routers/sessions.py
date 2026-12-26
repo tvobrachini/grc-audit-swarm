@@ -1,5 +1,6 @@
 import logging
 import re
+import traceback
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -51,13 +52,14 @@ from swarm.audit_flow import (
     PhaseArtifactMissingError,
     ReviewBlockedError,
 )
-from swarm.evidence import _redact_account_ids
+from swarm.evidence import redact_error_text
 from swarm.review_decisions import (
     DecisionContext,
     EffectiveView,
     decision_states,
     effective_view,
 )
+from swarm.review_policy import MAX_SELF_REVIEW_REASON, has_identity_content
 from swarm.schema import (
     FinalReportSchema,
     ReviewDecision,
@@ -159,9 +161,34 @@ def _artifact_dict(artifact) -> dict[str, Any] | None:
     return artifact  # already a dict (snapshot path)
 
 
+def _self_review(data: dict[str, Any], flow: AuditFlow | None) -> tuple[bool, str]:
+    """Self-review mode and its creation reason (ADR-015).
+
+    Like ``_prepared_by``: from the live flow when there is one, else from the
+    stored snapshot (including its chained ``audit_created`` entry). Older
+    snapshots without the fields default to two-person mode.
+    """
+    if flow is not None:
+        return flow.self_review_enabled(), flow.self_review_reason()
+    snapshot = data.get("state_snapshot") or {}
+    trail = snapshot.get("approval_trail") or []
+    created = [e for e in trail if e.get("action") == "audit_created"]
+    if created:
+        first = created[0]
+        if first.get("self_review") != "true":
+            return False, ""
+        return True, str(first.get("self_review_reason") or "")
+    if trail:
+        return False, ""
+    if snapshot.get("self_review") is True:
+        return True, str(snapshot.get("self_review_reason") or "")
+    return False, ""
+
+
 def _build_summary(session_id: str, data: dict[str, Any]) -> SessionSummary:
     flow = get_flow(session_id)
     status = flow.state.status if flow else data.get("status", "WAITING_FOR_SCOPE")
+    self_review, self_review_reason = _self_review(data, flow)
     return SessionSummary(
         session_id=session_id,
         name=data.get("name", session_id),
@@ -170,6 +197,8 @@ def _build_summary(session_id: str, data: dict[str, Any]) -> SessionSummary:
         needs_input=_needs_input(status),
         created_at=data.get("created_at", ""),
         prepared_by=_prepared_by(data, flow),
+        self_review=self_review,
+        self_review_reason=self_review_reason,
     )
 
 
@@ -282,6 +311,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         s = flow.state
         status = s.status
         records, view = _flow_review(flow)
+        self_review, self_review_reason = _self_review(data, flow)
         return SessionDetail(
             session_id=session_id,
             name=data.get("name", session_id),
@@ -299,6 +329,8 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             approval_trail=s.approval_trail,
             qa_rejection_reason=s.qa_rejection_reason,
             prepared_by=_prepared_by(data, flow),
+            self_review=self_review,
+            self_review_reason=self_review_reason,
             trail_verification=TrailVerification(
                 **flow.verify_trail(anchor=get_trail_anchor(session_id))
             ),
@@ -313,6 +345,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
     snapshot = data.get("state_snapshot", {})
     status = snapshot.get("status", "WAITING_FOR_SCOPE")
     records, view, required = _snapshot_review(snapshot)
+    self_review, self_review_reason = _self_review(data, None)
     return SessionDetail(
         session_id=session_id,
         name=data.get("name", session_id),
@@ -336,6 +369,8 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         approval_trail=snapshot.get("approval_trail", []),
         qa_rejection_reason=snapshot.get("qa_rejection_reason"),
         prepared_by=_prepared_by(data, None),
+        self_review=self_review,
+        self_review_reason=self_review_reason,
         trail_verification=_snapshot_verification(session_id, data),
         generation_runs=_snapshot_generation_runs(snapshot),
         review_decisions=records,
@@ -346,9 +381,6 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
 
 _UNIX_PATH_RE = re.compile(r"(?<![:\w])/(?:[\w.-]+/)+[\w.-]*")
 _WIN_PATH_RE = re.compile(r"\b[A-Za-z]:\\[^\s'\"]+")
-_SECRET_RE = re.compile(
-    r"(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:sk-|gsk_|nvapi-)[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+\S+)"
-)
 _MAX_ERROR_REASON_LEN = 200
 
 _PHASE_SPEC: dict[int, tuple[str, str, str]] = {
@@ -360,8 +392,7 @@ _PHASE_SPEC: dict[int, tuple[str, str, str]] = {
 
 def _safe_error_reason(exc: Exception) -> str:
     """Concise, sanitized error message safe for SSE events and job status."""
-    text = _redact_account_ids(str(exc))
-    text = _SECRET_RE.sub("[REDACTED]", text)
+    text = redact_error_text(str(exc))
     text = _UNIX_PATH_RE.sub("<path>", text)
     text = _WIN_PATH_RE.sub("<path>", text)
     text = " ".join(text.split())
@@ -386,13 +417,22 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
         with session_lock(session_id):
             saved = _repo.save(session_id, flow)
     except Exception as exc:
-        logger.exception("Phase %d failed for session %s", phase, session_id)
+        logger.error(
+            "Phase %d failed for session %s\n%s",
+            phase,
+            session_id,
+            redact_error_text(traceback.format_exc()),
+        )
         reason = _safe_error_reason(exc)
         try:
             if started:
                 _stop_phase(session_id, flow, phase, reason, entries)
         except Exception:
-            logger.exception("Error status of session %s not saved", session_id)
+            logger.error(
+                "Error status of session %s not saved\n%s",
+                session_id,
+                redact_error_text(traceback.format_exc()),
+            )
         set_job(job_id, "failed", reason)
         push_event(session_id, {"type": "error", "reason": reason})
         return
@@ -522,7 +562,14 @@ def create_session(
 ) -> SessionSummary:
     prepared_by, source = who.resolve(req.prepared_by, "prepared_by")
     return _create_and_launch(
-        req.theme, req.business_context, req.frameworks, req.name, prepared_by, source
+        req.theme,
+        req.business_context,
+        req.frameworks,
+        req.name,
+        prepared_by,
+        source,
+        self_review=req.self_review,
+        self_review_reason=req.self_review_reason,
     )
 
 
@@ -533,6 +580,8 @@ def create_session_with_document(
     frameworks: list[str] = Form(default_factory=lambda: list(DEFAULT_FRAMEWORKS)),
     name: str | None = Form(None),
     prepared_by: str = Form("", max_length=200),
+    self_review: bool = Form(False),
+    self_review_reason: str = Form("", max_length=MAX_SELF_REVIEW_REASON),
     document: UploadFile = File(...),
     who: ReviewerIdentity = Depends(reviewer_identity),
 ) -> SessionSummary:
@@ -544,6 +593,11 @@ def create_session_with_document(
     prepared_by, source = who.resolve(prepared_by, "prepared_by")
     if not prepared_by.strip():
         raise HTTPException(status_code=422, detail="prepared_by must not be blank")
+    if not has_identity_content(prepared_by):
+        raise HTTPException(
+            status_code=422,
+            detail="prepared_by must contain a letter or digit",
+        )
     data = document.file.read(MAX_UPLOAD_BYTES + 1)
     try:
         doc = extract_scope_document(document.filename, data)
@@ -556,6 +610,8 @@ def create_session_with_document(
         name or None,
         prepared_by,
         source,
+        self_review=self_review,
+        self_review_reason=self_review_reason,
     )
 
 
@@ -566,10 +622,20 @@ def _create_and_launch(
     name: str | None,
     prepared_by: str,
     identity_source: str = "declared",
+    self_review: bool = False,
+    self_review_reason: str = "",
 ) -> SessionSummary:
     session_id = str(uuid.uuid4())
-    theme, business_context, frameworks, name, prepared_by = map(
-        replace_surrogates, (theme, business_context, frameworks, name, prepared_by)
+    theme, business_context, frameworks, name, prepared_by, self_review_reason = map(
+        replace_surrogates,
+        (
+            theme,
+            business_context,
+            frameworks,
+            name,
+            prepared_by,
+            self_review_reason,
+        ),
     )
     name = name or f"{theme[:40]} audit"
     created_at = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
@@ -585,6 +651,8 @@ def _create_and_launch(
             prepared_by,
             require_review_decisions=True,
             identity_source=identity_source,
+            self_review=self_review,
+            self_review_reason=self_review_reason,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -625,6 +693,8 @@ def _create_and_launch(
         needs_input=False,
         created_at=created_at,
         prepared_by=flow.state.prepared_by,
+        self_review=flow.self_review_enabled(),
+        self_review_reason=flow.self_review_reason(),
     )
 
 
@@ -685,7 +755,8 @@ def remove_session(
     409 once any gate has been approved or the audit completed: signed-off
     work and its approval trail are retained. Who deletes it is required
     (the ``deleted_by`` query parameter, or the authenticated reviewer when
-    reviewer tokens are configured; 422 when blank) and logged.
+    reviewer tokens are configured; 422 when blank or without a letter or
+    digit) and logged.
     """
     deleted_by, identity_source = who.resolve(deleted_by, "deleted_by")
     deleted_by = " ".join(deleted_by.split())
@@ -693,6 +764,11 @@ def remove_session(
         raise HTTPException(
             status_code=422,
             detail="deleted_by must not be blank: say who is deleting this audit.",
+        )
+    if not has_identity_content(deleted_by):
+        raise HTTPException(
+            status_code=422,
+            detail="deleted_by must contain a letter or digit: say who is deleting this audit.",
         )
     # Serialise with approve/retry/override so an action racing a delete
     # cannot re-cache the flow after it was removed.
@@ -751,6 +827,8 @@ def _submit_phase(session_id: str, phase: int) -> str:
 def _summary(
     session_id: str, data: dict[str, Any], status: str, needs_input: bool = False
 ) -> SessionSummary:
+    flow = get_flow(session_id)
+    self_review, self_review_reason = _self_review(data, flow)
     return SessionSummary(
         session_id=session_id,
         name=data.get("name", session_id),
@@ -758,7 +836,9 @@ def _summary(
         phase=_phase_from_status(status),
         needs_input=needs_input,
         created_at=data.get("created_at", ""),
-        prepared_by=_prepared_by(data, get_flow(session_id)),
+        prepared_by=_prepared_by(data, flow),
+        self_review=self_review,
+        self_review_reason=self_review_reason,
     )
 
 

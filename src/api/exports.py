@@ -86,6 +86,9 @@ class ExportContext:
     status: str
     # Gates with an approval in force (swarm.trail.approvals_in_force).
     approvals: frozenset[int] = frozenset()
+    # Explicit self-review mode and the reason recorded at creation (ADR-015).
+    self_review: bool = False
+    self_review_reason: str = ""
 
     @property
     def report_approved(self) -> bool:
@@ -132,6 +135,10 @@ def _info_rows(ctx: ExportContext, phase: int, notes: list[str]) -> list[list[st
         [f"{_PHASE_LABELS[phase]} artifact", ctx.artifact_state(phase)],
         ["Exported at (UTC)", datetime.now(UTC).isoformat(timespec="seconds")],
     ]
+    if ctx.self_review:
+        # _write_sheet applies sanitize_cell to every cell in these rows.
+        rows.append(["Self-review mode", "Enabled at creation (IIA 15.1)"])
+        rows.append(["Self-review reason", ctx.self_review_reason])
     rows.extend(["Note", n] for n in notes)
     return rows
 
@@ -841,6 +848,12 @@ def _trail_line(e: dict[str, str], cancelled: bool = False) -> str:
     )
     if e.get("identity_source") == "authenticated":
         entry += " [authenticated reviewer token]"
+    if e.get("self_reviewed") == "true":
+        entry += " [self-reviewed: the preparer also acted as reviewer]"
+    if e.get("self_review") == "true":
+        entry += " [self-review mode enabled]"
+    if e.get("self_review_reason"):
+        entry += f" — self-review reason: {_one_line(e['self_review_reason'])}"
     if e.get("action"):
         entry += f" ({_one_line(e['action'])})"
     if e.get("action") == "review_decision":
@@ -874,6 +887,19 @@ def _has_reviewer_decisions(view: EffectiveView | None) -> bool:
     if any(f.scope_limitation for f in view.findings):
         return True
     return False
+
+
+def _self_review_disclosure_section(ctx: ExportContext) -> list[str]:
+    """Visible IIA 15.1 disclosure for an audit created in self-review mode."""
+    if not ctx.self_review:
+        return []
+    return [
+        "## Self-Review Disclosure (IIA 15.1)",
+        "",
+        "> "
+        + sanitize_report(review_policy.self_review_disclosure(ctx.self_review_reason)),
+        "",
+    ]
 
 
 def _conclusions_of_record_section(view: EffectiveView | None) -> list[str]:
@@ -966,6 +992,7 @@ def report_markdown(
         "",
         f"> Report status: {ctx.artifact_state(3)} (session status {ctx.status}).",
         "",
+        *_self_review_disclosure_section(ctx),
         *_conclusions_of_record_section(view),
         exec_summary_heading,
         "",
@@ -1037,6 +1064,8 @@ def oscal_json(
         report_state=ctx.artifact_state(3),
         report_approved=ctx.report_approved,
         theme=theme,
+        self_review=ctx.self_review,
+        self_review_reason=ctx.self_review_reason,
         report=report,
         papers=papers,
         racm=racm,

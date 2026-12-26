@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +27,7 @@ from swarm.demo import (
 )
 from swarm.evidence import (
     incomplete_collections,
+    redact_error_text,
     unsupported_passes,
     unverified_findings,
 )
@@ -64,12 +66,16 @@ from swarm.review_decisions import (
     with_missing_findings,
 )
 from swarm.review_policy import (
+    SELF_REVIEWED_FIELD,
     ApprovalMissingError,
     IncompleteAuditError,
     MissingReviewDecisionsError,
     ReviewBlockedError,
     SegregationOfDutiesError,
     UnverifiedEvidenceError,
+    has_identity_content,
+    same_person,
+    self_review_reason_problem,
     sod_violation,
 )
 from swarm.schema import (
@@ -120,6 +126,13 @@ _GATE_LABELS = {
     3: "Gate 3 (Reporting)",
 }
 _ARTIFACT_FIELDS = {1: "racm_plan", 2: "working_papers", 3: "final_report"}
+
+# Review actions stamped ``self_reviewed: "true"`` when the preparer acts on
+# their own audit in self-review mode. Retry re-runs the preparation and is
+# not a review action; ``audit_created`` records the mode and its reason.
+_SELF_REVIEW_MARKED_ACTIONS = frozenset(
+    {"gate_approval", "qa_override", "return_for_rework", "review_decision"}
+)
 
 # Per phase: how a task must use the feedback it gets, added once after all of
 # it. Only Reporting sends it to several tasks. In the other phases one task
@@ -210,6 +223,13 @@ def _require_text(value: str, what: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{what} is required")
     return value.strip()
+
+
+def _require_identity(value: str, what: str) -> str:
+    cleaned = _require_text(value, what)
+    if not has_identity_content(cleaned):
+        raise ValueError(f"{what} must contain a letter or digit")
+    return cleaned
 
 
 def _split_ids(raw: str) -> set[str]:
@@ -334,6 +354,12 @@ class AuditFlow:
         (``declared``) or taken from a reviewer token (``authenticated``,
         ADR-012); like every field, it is covered by the entry's hash.
         """
+        if (
+            action in _SELF_REVIEW_MARKED_ACTIONS
+            and self.self_review_enabled()
+            and any(same_person(human_id, p) for p in self._preparers())
+        ):
+            extra.setdefault(SELF_REVIEWED_FIELD, "true")
         entry = {
             "gate": gate,
             "human": human_id,
@@ -432,6 +458,8 @@ class AuditFlow:
         *,
         require_review_decisions: bool = False,
         identity_source: str = IdentitySource.DECLARED.value,
+        self_review: bool = False,
+        self_review_reason: str = "",
     ) -> None:
         """Set the audit's preparer and record it as the trail's first entry.
 
@@ -442,17 +470,38 @@ class AuditFlow:
         stored flag does not lift it. ``identity_source`` records whether
         the preparer's name was typed or taken from a reviewer token.
 
+        ``self_review`` explicitly turns on self-review mode for this audit
+        (ADR-015) and needs a written ``self_review_reason``; both are stored
+        on the state and in the chained ``audit_created`` entry. It is chosen
+        at creation and cannot be toggled later. With it off a reason is
+        refused rather than silently ignored, and the two-person rule applies
+        unchanged.
+
         Raises:
-            ValueError: if ``prepared_by`` is blank or a preparer is already set.
+            ValueError: if ``prepared_by`` is blank, a preparer is already set,
+                or the self-review flag/reason combination is not acceptable.
         """
-        prepared_by = _require_text(prepared_by, "prepared_by")
+        prepared_by = _require_identity(prepared_by, "prepared_by")
         identity_source = _identity_source(identity_source)
-        if self.state.prepared_by:
+        if self.state.prepared_by or any(
+            e.get("action") == "audit_created" for e in self.state.approval_trail
+        ):
             raise ValueError("prepared_by is already set for this audit")
+        if not isinstance(self_review, bool):
+            raise ValueError("self_review must be a boolean")
+        problem = self_review_reason_problem(self_review_reason, self_review)
+        if problem:
+            raise ValueError(problem)
+        reason_clean = self_review_reason.strip() if self_review else ""
         self.state.prepared_by = prepared_by
-        extra = (
+        self.state.self_review = self_review
+        self.state.self_review_reason = reason_clean
+        extra: dict[str, str] = (
             {"review_decisions_required": "true"} if require_review_decisions else {}
         )
+        if self_review:
+            extra["self_review"] = "true"
+            extra["self_review_reason"] = reason_clean
         self.state.review_decisions_required = require_review_decisions
         self._stamp_trail(
             "Audit created",
@@ -475,6 +524,36 @@ class AuditFlow:
             and e.get("review_decisions_required") == "true"
             for e in self.state.approval_trail
         )
+
+    def self_review_enabled(self) -> bool:
+        """Whether this audit was created in explicit self-review mode (ADR-015).
+
+        The first ``audit_created`` entry is authoritative when present, so
+        neither editing the stored flag nor appending a second ``audit_created``
+        entry can turn self-review on for a two-person audit (or off for a
+        self-review one). Legacy trails with entries but no ``audit_created``
+        entry stay two-person even if ``state.self_review`` is edited. Only
+        hand-built state with an empty trail falls back to the stored flag.
+        """
+        created = [
+            e for e in self.state.approval_trail if e.get("action") == "audit_created"
+        ]
+        if created:
+            return created[0].get("self_review") == "true"
+        if self.state.approval_trail:
+            return False
+        return self.state.self_review is True
+
+    def self_review_reason(self) -> str:
+        """The self-review reason recorded at creation ("" when off)."""
+        if not self.self_review_enabled():
+            return ""
+        created = [
+            e for e in self.state.approval_trail if e.get("action") == "audit_created"
+        ]
+        if created:
+            return str(created[0].get("self_review_reason") or "")
+        return self.state.self_review_reason
 
     def decision_context(self) -> DecisionContext:
         return DecisionContext(
@@ -536,6 +615,7 @@ class AuditFlow:
             subject_type=subject_type,
             supersedes=supersedes,
             identity_source=identity_source,
+            self_review=self.self_review_enabled(),
             now=_now(),
         )
         self.state.review_decisions.append(decision)
@@ -603,9 +683,15 @@ class AuditFlow:
         return [n for n in names if n] or [""]
 
     def _check_sod(self, action: str, human_id: str, gate: int | None = None):
+        self_review = self.self_review_enabled()
         for preparer in self._preparers():
             violation = sod_violation(
-                action, human_id, preparer, self.state.approval_trail, gate=gate
+                action,
+                human_id,
+                preparer,
+                self.state.approval_trail,
+                gate=gate,
+                self_review=self_review,
             )
             if violation:
                 raise SegregationOfDutiesError(violation)
@@ -707,12 +793,15 @@ class AuditFlow:
                 artifact.deficiency_evaluations, papers
             )
         except Exception as exc:
-            logger.exception("Completeness check failed to run")
+            logger.error(
+                "Completeness check failed to run\n%s",
+                redact_error_text(traceback.format_exc()),
+            )
             return [
                 LintViolation(
                     "LINTER_ERROR",
                     f"PHASE_{phase}",
-                    f"The completeness check could not run ({exc}); fails closed.",
+                    f"The completeness check could not run ({redact_error_text(str(exc))}); fails closed.",
                 )
             ]
 
@@ -789,7 +878,7 @@ class AuditFlow:
         Nothing is transitioned or stamped when any check fails, and nothing
         is transitioned when the stamp fails.
         """
-        human_id = _require_text(human_id, "human_id")
+        human_id = _require_identity(human_id, "human_id")
         identity_source = _identity_source(identity_source)
         target = {
             1: AuditStatus.RUNNING_PHASE_2,
@@ -926,7 +1015,7 @@ class AuditFlow:
         """
         if phase not in _PHASE_LABELS:
             raise ValueError("phase must be 1, 2, or 3")
-        human_id = _require_text(human_id, "human_id")
+        human_id = _require_identity(human_id, "human_id")
         identity_source = _identity_source(identity_source)
         previous = self.machine.status.value
         self.machine.retry_phase(phase)
@@ -937,7 +1026,7 @@ class AuditFlow:
             "retry",
             identity_source=identity_source,
             previous_status=previous,
-            previous_reason=self.state.qa_rejection_reason or "",
+            previous_reason=redact_error_text(self.state.qa_rejection_reason or ""),
             **self._run_provenance_extra(phase),
         )
         self.state.current_human_dossier = (
@@ -977,7 +1066,7 @@ class AuditFlow:
         to_fieldwork = (phase, gate) == (2, 3)
         if gate != phase and not to_fieldwork:
             raise ValueError(f"phase {phase} cannot be returned from gate {gate}")
-        human_id = _require_text(human_id, "human_id")
+        human_id = _require_identity(human_id, "human_id")
         notes = _require_text(notes, "notes")
         identity_source = _identity_source(identity_source)
         self._require_transition(
@@ -1048,7 +1137,7 @@ class AuditFlow:
         """
         if phase not in _PHASE_LABELS:
             raise ValueError("phase must be 1, 2, or 3")
-        human_id = _require_text(human_id, "human_id")
+        human_id = _require_identity(human_id, "human_id")
         reason = _require_text(reason, "reason")
         identity_source = _identity_source(identity_source)
         target = AuditStatus(f"WAITING_HUMAN_GATE_{phase}")
@@ -1068,7 +1157,7 @@ class AuditFlow:
                 "retry the phase instead."
             )
         missing = [v.subject_id for v in violations]
-        overridden = self.state.qa_rejection_reason or ""
+        overridden = redact_error_text(self.state.qa_rejection_reason or "")
         extra = {
             "reason": reason,
             "qa_rejection_reason": overridden,
@@ -1138,7 +1227,7 @@ class AuditFlow:
             if step != ("retry", f"Retry ({label})"):
                 break
             if not reason and e.get("previous_status") == f"QA_REJECTED_PHASE_{phase}":
-                reason = (e.get("previous_reason") or "").strip()
+                reason = redact_error_text((e.get("previous_reason") or "").strip())
         feedback = _REWORK_FEEDBACK.format(notes=notes) if notes else ""
         if reason:
             feedback += _QA_FEEDBACK[phase][1].format(reason=reason)
@@ -1151,6 +1240,7 @@ class AuditFlow:
 
     def fail_phase(self, phase: int, reason: str) -> None:
         """RUNNING_PHASE_n → ERROR_PHASE_n, from where the phase can be retried."""
+        reason = redact_error_text(reason)
         run = self._latest_run_for_phase(phase)
         if run is not None and run.outcome == "running":
             run.ended_at = _now()
@@ -1177,8 +1267,14 @@ class AuditFlow:
             unverified = unverified_findings(findings, session_id=self.session_id)
             unsupported = unsupported_passes(findings, session_id=self.session_id)
         except Exception as exc:
-            logger.exception("Evidence check failed to run")
-            return f"Deterministic evidence check could not run ({exc}); fails closed."
+            logger.error(
+                "Evidence check failed to run\n%s",
+                redact_error_text(traceback.format_exc()),
+            )
+            return (
+                "Deterministic evidence check could not run "
+                f"({redact_error_text(str(exc))}); fails closed."
+            )
         rejections = []
         if unverified:
             rejections.append(
@@ -1226,9 +1322,10 @@ class AuditFlow:
                     )
         except Exception as exc:
             if os.environ.get("AUDIT_STRICT_LINTER", "").strip() == "1":
-                logger.exception(
-                    "Deterministic linter failed for phase %d (strict mode — failing closed)",
+                logger.error(
+                    "Deterministic linter failed for phase %d (strict mode — failing closed)\n%s",
                     phase,
+                    redact_error_text(traceback.format_exc()),
                 )
                 return LintReport(
                     violations=[
@@ -1237,13 +1334,18 @@ class AuditFlow:
                             subject_id=f"PHASE_{phase}",
                             message=(
                                 "Deterministic linter raised an unexpected error "
-                                f"({type(exc).__name__}: {exc}); strict mode fails closed."
+                                f"({type(exc).__name__}: {redact_error_text(str(exc))}); "
+                                "strict mode fails closed."
                             ),
                             severity="error",
                         )
                     ]
                 )
-            logger.exception("Deterministic linter did not run for phase %d", phase)
+            logger.error(
+                "Deterministic linter did not run for phase %d\n%s",
+                phase,
+                redact_error_text(traceback.format_exc()),
+            )
         return LintReport(ran=False)
 
     def _run_crew_with_qa(
@@ -1309,7 +1411,12 @@ class AuditFlow:
                 qa_output = adapter.get(qa_task).pydantic
                 artifact = artifact_from(adapter)
             except Exception as exc:
-                logger.exception("%s %s failed", label, run)
+                logger.error(
+                    "%s %s failed\n%s",
+                    label,
+                    run,
+                    redact_error_text(traceback.format_exc()),
+                )
                 self.fail_phase(phase, f"{label} {run} error: {exc}")
                 return False
 
@@ -1345,7 +1452,7 @@ class AuditFlow:
                 )
                 if r
             ]
-            rejection = " ".join(reasons) if reasons else None
+            rejection = redact_error_text(" ".join(reasons)) if reasons else None
             if rejection is None:
                 break
             if attempt < _MAX_QA_ATTEMPTS:
@@ -1413,7 +1520,11 @@ class AuditFlow:
         try:
             setattr(self.state, field, artifact)
         except Exception as exc:
-            logger.exception("%s artifact failed validation", label)
+            logger.error(
+                "%s artifact failed validation\n%s",
+                label,
+                redact_error_text(traceback.format_exc()),
+            )
             self.fail_phase(phase, f"{label} crew produced an invalid {field}: {exc}")
             return False
         gen_run.ended_at = _now()
@@ -1610,12 +1721,17 @@ class AuditFlow:
         if not ok:
             return
 
+        sod_note = (
+            "Self-review mode is enabled for this audit; any self-reviewed "
+            "action is marked in the trail and disclosed under IIA 15.1."
+            if self.self_review_enabled()
+            else "Gate 3 must be approved by someone other than the Gate 2 approver."
+        )
         self.state.current_human_dossier = (
             "Reporting complete: the final report passed the tone QA review. "
             "Review the report and the proposed deficiency classifications (a "
             "draft for your judgement), then approve Gate 3 to complete the "
-            "audit. Gate 3 must be approved by someone other than the Gate 2 "
-            "approver."
+            f"audit. {sod_note}"
         )
         if self.review_decisions_required():
             self.state.current_human_dossier += (

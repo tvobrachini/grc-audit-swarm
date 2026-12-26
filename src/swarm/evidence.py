@@ -38,6 +38,32 @@ _DEFAULT_EVIDENCE_DIR = os.path.join(
 # in either bare form (123456789012) or the hyphenated 4-4-4 form some AWS
 # consoles/CLIs display (1234-5678-9012).
 _ACCOUNT_ID_RE = re.compile(r"(?<!\d)\d{12}(?!\d)|(?<!\d)\d{4}-\d{4}-\d{4}(?!\d)")
+# Negative lookbehind prevents O(n^2) retries inside scheme-like runs while
+# allowing punctuation/text prefixes such as "...https://", "--https://", "1.https://".
+_URL_USERINFO_RE = re.compile(
+    r"((?<![\w+.-])[0-9+.-]*[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#\"'<>)]+@"
+)
+_URL_QUERY_PARAM_RE = re.compile(
+    r"(?i)([?&](?:"
+    r"api_key|apikey|x-api-key|x_api_key"
+    r"|access_token|auth_token|session_token|refresh_token|token"
+    r"|client_secret|secret|private_key|key"
+    r"|x-amz-security-token|x-amz-signature|x-amz-credential|sig|password"
+    r")=)(?:\[REDACTED\][^&#\s\"'<>)\]]*|[^&#\s\"'<>)\]]+)"
+)
+_BEARER_PREFIX_RE = re.compile(r"(?<![0-9A-Za-z])(?i:bearer)[ \t]+")
+_AWS_LABEL_FIELD_RE = re.compile(
+    r"""(?i)(?:\\?["'])?(?:aws_secret_access_key|secret_access_key|secretaccesskey"""
+    r"""|aws_session_token|session_token|sessiontoken)(?:\\?["'])?[ \t]*[:=][ \t]*"""
+)
+_UNQUOTED_STOPS = frozenset(" \t\r\n,;'\"})&")
+_STATIC_PREFIX_RE = re.compile(
+    r"""(?<![0-9A-Za-z])(?:"""
+    r"""(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}(?![0-9A-Za-z])"""
+    r"""|(?:sk-|gsk_|nvapi-)[A-Za-z0-9_-]{10,}"""
+    r"""|AIza[0-9A-Za-z_-]{20,}"""
+    r""")"""
+)
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -161,6 +187,292 @@ def _keyed_digest(payload: str, key_b64: str) -> str:
 def _redact_account_ids(text: str) -> str:
     """Replace 12-digit AWS account IDs with [REDACTED] before storing."""
     return _ACCOUNT_ID_RE.sub("[REDACTED]", text)
+
+
+def _count_backslashes_before(text: str, idx: int) -> int:
+    count = 0
+    while idx - count - 1 >= 0 and text[idx - count - 1] == "\\":
+        count += 1
+    return count
+
+
+def _opening_quote_at(text: str, idx: int) -> tuple[str, int, bool] | None:
+    """Return ``(quote_char, opener_len, escaped)`` if ``text[idx:]`` starts with a quote."""
+    n = len(text)
+    if idx < n and text[idx] in ('"', "'"):
+        return text[idx], 1, False
+    if idx + 1 < n and text[idx] == "\\" and text[idx + 1] in ('"', "'"):
+        return text[idx + 1], 2, True
+    return None
+
+
+def _scan_quoted_end(
+    text: str,
+    start: int,
+    quote: str,
+    escaped: bool,
+    no_close_before: dict[tuple[str, bool], int],
+) -> tuple[int, int] | None:
+    """Scan to the matching closing quote on the same line, in amortized O(n).
+
+    Returns ``(content_end, close_end)`` or ``None`` if unclosed.
+    """
+    key = (quote, escaped)
+    if start < no_close_before.get(key, -1):
+        return None
+    n = len(text)
+    i = start
+    while i < n:
+        ch = text[i]
+        if ch in ("\r", "\n"):
+            no_close_before[key] = max(no_close_before.get(key, -1), i)
+            return None
+        if ch == "\\":
+            bs = 0
+            while i < n and text[i] == "\\":
+                bs += 1
+                i += 1
+            if i < n and text[i] == quote:
+                if not escaped:
+                    if bs % 2 == 0:
+                        return i, i + 1
+                    i += 1
+                else:
+                    rem = bs % 4
+                    if rem == 1:
+                        return i - 1, i + 1
+                    if rem == 3:
+                        i += 1
+                    else:
+                        no_close_before[key] = max(no_close_before.get(key, -1), i)
+                        return None
+            continue
+        if ch == quote:
+            if not escaped:
+                return i, i + 1
+            no_close_before[key] = max(no_close_before.get(key, -1), i)
+            return None
+        i += 1
+    no_close_before[key] = n
+    return None
+
+
+def _scan_non_ws_end(text: str, start: int) -> int:
+    n = len(text)
+    i = start
+    while i < n and text[i] not in " \t\r\n":
+        i += 1
+    return i
+
+
+def _scan_unclosed_escaped_value(text: str, start: int, quote: str) -> tuple[int, str]:
+    """Scan an unclosed/malformed double-encoded secret up to whitespace without
+    leaking delimiter tails or swallowing the terminating quote/comma."""
+    end = _scan_non_ws_end(text, start)
+    if end >= start + 3 and text[end - 3 : end] == f"\\{quote},":
+        return end, f"\\{quote},"
+    if end >= start + 2 and text[end - 2 : end] == f"\\{quote}":
+        return end, f"\\{quote}"
+    if end >= start + 1 and text[end - 1] == quote:
+        bs = 0
+        while end - 1 - bs > start and text[end - 2 - bs] == "\\":
+            bs += 1
+        if bs % 2 == 0:
+            return end, quote
+    j = start
+    while j < end:
+        if text[j] == "\\":
+            bs = 0
+            while j < end and text[j] == "\\":
+                bs += 1
+                j += 1
+            if j < end and text[j] == quote:
+                if bs % 2 == 0:
+                    return end, quote
+                j += 1
+            continue
+        if text[j] == quote:
+            return end, quote
+        j += 1
+    return end, ""
+
+
+def _scan_unquoted_end(text: str, start: int) -> int:
+    n = len(text)
+    i = start
+    while i < n:
+        if text.startswith("[REDACTED]", i):
+            i += len("[REDACTED]")
+            continue
+        ch = text[i]
+        if ch in _UNQUOTED_STOPS:
+            break
+        if ch == "\\":
+            bs = 0
+            while i + bs < n and text[i + bs] == "\\":
+                bs += 1
+            if i + bs < n and text[i + bs] in ('"', "'"):
+                if bs % 2 == 1:
+                    i += bs - 1
+                    break
+                i += bs
+                continue
+            i += bs
+            continue
+        if ch == "]" and (
+            i + 1 == n or text[i + 1] in _UNQUOTED_STOPS or text[i + 1] == "]"
+        ):
+            break
+        i += 1
+    return i
+
+
+def _redact_bearer_values(text: str) -> str:
+    parts: list[str] = []
+    cursor = 0
+    no_close_before: dict[tuple[str, bool], int] = {}
+    while True:
+        match = _BEARER_PREFIX_RE.search(text, cursor)
+        if match is None:
+            break
+        start = match.start()
+        val_start = match.end()
+        if start > 0 and text[start - 1] in ('"', "'"):
+            quote = text[start - 1]
+            bs = _count_backslashes_before(text, start - 1)
+            if bs % 2 == 0 or bs % 4 == 1:
+                escaped = bs % 2 == 1
+                bounds = _scan_quoted_end(
+                    text, val_start, quote, escaped, no_close_before
+                )
+                if bounds is not None:
+                    content_end, close_end = bounds
+                    if content_end == val_start:
+                        parts.append(text[cursor:close_end])
+                    else:
+                        parts.append(text[cursor:start])
+                        parts.append("[REDACTED]")
+                        parts.append(text[content_end:close_end])
+                    cursor = close_end
+                    continue
+                end = _scan_unquoted_end(text, val_start)
+                if end > val_start:
+                    parts.append(text[cursor:start])
+                    parts.append("[REDACTED]")
+                    cursor = end
+                    continue
+                parts.append(text[cursor:val_start])
+                cursor = val_start
+                continue
+        opener = _opening_quote_at(text, val_start)
+        if opener is not None:
+            quote, open_len, escaped = opener
+            content_start = val_start + open_len
+            bounds = _scan_quoted_end(
+                text, content_start, quote, escaped, no_close_before
+            )
+            if bounds is not None:
+                content_end, close_end = bounds
+                if content_end == content_start:
+                    parts.append(text[cursor:close_end])
+                else:
+                    parts.append(text[cursor:start])
+                    parts.append("[REDACTED]")
+                cursor = close_end
+                continue
+            end = _scan_non_ws_end(text, content_start)
+            if end > content_start:
+                parts.append(text[cursor:start])
+                parts.append("[REDACTED]")
+                cursor = end
+                continue
+            parts.append(text[cursor:content_start])
+            cursor = content_start
+            continue
+        end = _scan_unquoted_end(text, val_start)
+        if end > val_start:
+            parts.append(text[cursor:start])
+            parts.append("[REDACTED]")
+            cursor = end
+        else:
+            parts.append(text[cursor:val_start])
+            cursor = val_start
+    if not parts:
+        return text
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _redact_aws_labelled_fields(text: str) -> str:
+    parts: list[str] = []
+    cursor = 0
+    no_close_before: dict[tuple[str, bool], int] = {}
+    while True:
+        match = _AWS_LABEL_FIELD_RE.search(text, cursor)
+        if match is None:
+            break
+        val_start = match.end()
+        opener = _opening_quote_at(text, val_start)
+        if opener is not None:
+            quote, open_len, escaped = opener
+            content_start = val_start + open_len
+            bounds = _scan_quoted_end(
+                text, content_start, quote, escaped, no_close_before
+            )
+            if bounds is not None:
+                content_end, close_end = bounds
+                if content_end == content_start:
+                    parts.append(text[cursor:close_end])
+                else:
+                    parts.append(text[cursor:content_start])
+                    parts.append("[REDACTED]")
+                    parts.append(text[content_end:close_end])
+                cursor = close_end
+                continue
+            if escaped:
+                end, suffix = _scan_unclosed_escaped_value(text, content_start, quote)
+                if end > content_start:
+                    parts.append(text[cursor:content_start])
+                    parts.append("[REDACTED]")
+                    parts.append(suffix)
+                    cursor = end
+                    continue
+            else:
+                end = _scan_non_ws_end(text, content_start)
+                if end > content_start:
+                    parts.append(text[cursor:content_start])
+                    parts.append("[REDACTED]")
+                    cursor = end
+                    continue
+            parts.append(text[cursor:content_start])
+            cursor = content_start
+            continue
+        end = _scan_unquoted_end(text, val_start)
+        if end > val_start:
+            parts.append(text[cursor:val_start])
+            parts.append("[REDACTED]")
+            cursor = end
+        else:
+            parts.append(text[cursor:val_start])
+            cursor = val_start
+    if not parts:
+        return text
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def redact_error_text(text: str) -> str:
+    """Redact AWS account IDs, credentials, API keys, and URL secrets in error/log text.
+
+    Preserves labelled key names (e.g. ``aws_secret_access_key=[REDACTED]``,
+    ``"SecretAccessKey": "[REDACTED]"``) and ordinary audit text.
+    """
+    text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
+    text = _URL_QUERY_PARAM_RE.sub(r"\1[REDACTED]", text)
+    text = _redact_bearer_values(text)
+    text = _STATIC_PREFIX_RE.sub("[REDACTED]", text)
+    text = _redact_aws_labelled_fields(text)
+    return _redact_account_ids(text)
 
 
 def _sanitize_metadata(value: Any) -> Any:

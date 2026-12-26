@@ -4,6 +4,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from swarm.review_decisions import EffectiveView
+from swarm.review_policy import MAX_SELF_REVIEW_REASON
 
 # Control frameworks the RACM maps to. Auditing standards (PCAOB, IIA) are not
 # control frameworks, so they are not defaults here.
@@ -52,10 +53,15 @@ class CreateSessionRequest(BaseModel):
     # Identity of the preparer (declared, or from the reviewer token); the
     # preparer may not approve gates, override QA or return work on this audit.
     prepared_by: str = _identity_field()
+    # Explicit self-review mode (ADR-015): off by default (two-person rule);
+    # when on, a written reason is required. Never toggled after creation.
+    self_review: bool = False
+    self_review_reason: str = Field(default="", max_length=MAX_SELF_REVIEW_REASON)
 
     # Before the length check, which fails on such a character.
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
     _prepared_by_strip = field_validator("prepared_by")(_strip)
+    _self_review_reason_strip = field_validator("self_review_reason")(_strip)
 
 
 class ApproveGateRequest(BaseModel):
@@ -122,6 +128,8 @@ class SessionSummary(BaseModel):
     needs_input: bool
     created_at: str
     prepared_by: str = ""
+    self_review: bool = False
+    self_review_reason: str = ""
 
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
 
@@ -257,6 +265,9 @@ class SessionDetail(BaseModel):
     approval_trail: list[dict[str, str]]
     qa_rejection_reason: str | None
     prepared_by: str = ""
+    # Explicit self-review mode and the reason recorded at creation (ADR-015).
+    self_review: bool = False
+    self_review_reason: str = ""
     trail_verification: TrailVerification | None = None
     generation_runs: list[GenerationRunSummary] = Field(default_factory=list)
     # Reviewer decisions (ADR-011): every decision as recorded, with its

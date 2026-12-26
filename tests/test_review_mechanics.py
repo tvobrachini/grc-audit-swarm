@@ -37,7 +37,9 @@ from swarm.evidence import finding_marked_not_tested, unverified_findings
 from swarm.review_policy import (
     SegregationOfDutiesError,
     UnverifiedEvidenceError,
+    has_identity_content,
     normalise_identity,
+    same_person,
     sod_violation,
 )
 from swarm.schema import QA_PushbackSchema
@@ -291,6 +293,169 @@ class TestSegregationOfDuties:
         # Blank identities never match each other.
         assert sod_violation("gate_approval", "x", "", trail, gate=1) is None
 
+    @pytest.mark.parametrize(
+        "canonical,variant",
+        [
+            # Zero-width and invisible format/control characters
+            ("Alice", "Alice\u200b"),
+            ("Alice", "Ali\u200bce"),
+            ("Alice", "Ali\u200cce"),
+            ("Alice", "Ali\u200dce"),
+            ("Alice", "\ufeffAlice"),
+            ("Alice", "Ali\u00adce"),
+            ("Alice", "Alice\u2060"),
+            ("Alice", "Alice\x00"),
+            # Invisible fillers, variation selectors, blank glyphs, and U+0345
+            ("Alice", "Alice\ufe0f"),
+            ("Alice", "Alice\ufe00"),
+            ("Alice", "Alice\U000e0100"),
+            ("Alice", "Alice\u180b"),
+            ("Alice", "Alice\u17b4"),
+            ("Alice", "Alice\u3164"),
+            ("Alice", "Alice\uffa0"),
+            ("Alice", "Alice\u115f"),
+            ("Alice", "Alice\u1160"),
+            ("Alice", "Alice\u2800"),
+            ("Alice", "Alice\u0345"),
+            # Lookalike letters, compatibility forms and accents
+            ("Alice", "\u0410lice"),  # Cyrillic А
+            ("Alice", "Alic\u0435"),  # Cyrillic е
+            ("Bob", "B\u043eb"),  # Cyrillic о
+            ("Pat", "\u0420at"),  # Cyrillic Р
+            ("Alice", "Ali\u0441e"),  # Cyrillic с
+            ("Max", "Ma\u0445"),  # Cyrillic х
+            ("Bob", "\u0412ob"),  # Cyrillic В
+            ("Bob", "B\u03bfb"),  # Greek ο
+            ("Alice", "\u0391lice"),  # Greek Α
+            ("Eva", "\u0395va"),  # Greek Ε
+            ("Alice", "Ali\u03f2e"),  # Greek lunate sigma ϲ
+            ("Alice", "Ali\u03f9e"),  # Greek lunate sigma Ϲ
+            ("Alice", "\uff21\uff4c\uff49\uff43\uff45"),  # fullwidth Ａｌｉｃｅ
+            ("Alice", "Alice\u0301"),  # combining acute accent
+            ("Jose", "Jos\u00e9"),  # precomposed acute accent
+            (
+                "Alice",
+                "\U0001d400\U0001d425\U0001d422\U0001d41c\U0001d41e",
+            ),  # math bold
+            # Trailing/leading punctuation and dots
+            ("Alice", "Alice."),
+            ("Alice", "Alice..."),
+            ("Dr. Alice", "Dr. Alice."),
+            ("Dr. Alice", "Dr Alice"),
+            ("J. Doe", "J Doe"),
+            ("Alice", "Alice\u200b."),
+        ],
+    )
+    def test_identity_normalisation_catches_evasions(self, canonical, variant):
+        assert same_person(canonical, variant)
+        assert normalise_identity(canonical) == normalise_identity(variant)
+        assert sod_violation("gate_approval", variant, canonical, [], gate=1)
+
+    @pytest.mark.parametrize(
+        "first,second",
+        [
+            ("Alice", "Bob"),
+            ("Alice Smith", "Alice Jones"),
+            ("Alice", "Alicia"),
+            ("Иван", "Олег"),
+            ("Боб", "Воб"),
+            ("Улан", "Үлан"),  # Cyrillic у vs ү are distinct letters
+            ("Николай", "һиколай"),  # Cyrillic н vs һ are distinct letters
+            ("Møller", "Moller"),  # Latin Extended ø is a distinct letter
+            ("Łukasz", "Lukasz"),  # Latin Extended ł is a distinct letter
+            ("Đorđe", "Dorde"),  # Latin Extended đ is a distinct letter
+        ],
+    )
+    def test_identity_normalisation_keeps_distinct_people_distinct(self, first, second):
+        assert not same_person(first, second)
+        assert sod_violation("gate_approval", second, first, [], gate=1) is None
+
+    @pytest.mark.parametrize(
+        "first,second",
+        [
+            ("がとう", "かとう"),  # kana dakuten changes the consonant
+            ("じろう", "しろう"),  # ditto
+            ("ぱな", "はな"),  # kana handakuten changes the consonant
+            ("أحمد", "احمد"),  # Arabic hamza is significant
+            ("ש\u05b8לום", "שלום"),  # Hebrew vowel point is preserved
+            ("\u0958\u092e\u0930", "\u0915\u092e\u0930"),  # Devanagari क़ vs क
+        ],
+    )
+    def test_distinguishing_combining_marks_are_preserved(self, first, second):
+        assert not same_person(first, second)
+        assert sod_violation("gate_approval", second, first, [], gate=1) is None
+
+    @pytest.mark.parametrize(
+        "composed,decomposed",
+        [
+            ("がとう", "か\u3099とう"),
+            ("ぱな", "は\u309aな"),
+            ("\u0623\u062d\u0645\u062f", "\u0627\u0654\u062d\u0645\u062f"),
+            ("\u0958\u092e\u0930", "\u0915\u093c\u092e\u0930"),
+        ],
+    )
+    def test_canonical_combining_forms_are_still_equal(self, composed, decomposed):
+        assert same_person(composed, decomposed)
+        assert normalise_identity(composed) == normalise_identity(decomposed)
+
+    def test_case_folding_is_consistent_for_non_latin_names(self):
+        assert same_person("Виктор", "виктор")
+        assert same_person("Иван", "ИВАН")
+
+    def test_gate_3_blocks_gate_2_approver_with_zero_width_lookalike_or_dot(self):
+        flow = _at_gate(2)
+        flow.begin_phase_3("Alice")
+        run_phase(flow, 3, [crew_result(3, APPROVED, make_report())])
+        for spoof in ("Alice\u200b", "\u0410lice", "Alice.", "Alice..."):
+            with pytest.raises(SegregationOfDutiesError, match="Gate 2"):
+                flow.finalize_audit(spoof)
+        assert flow.state.status == "WAITING_HUMAN_GATE_3"
+        flow.finalize_audit("Bob")
+        assert flow.state.status == "COMPLETED"
+
+    @pytest.mark.parametrize(
+        "blank",
+        [
+            "\u200b",
+            "\ufeff",
+            ".",
+            "...",
+            " . \u200b ",
+            "\u3164",
+            "\uffa0",
+            "\u115f",
+            "\u1160",
+            "\u2800",
+            "\ufe0f",
+            "\u0345",
+            "\u037a",
+        ],
+    )
+    def test_invisible_or_punctuation_only_identity_rejected(self, blank):
+        assert not has_identity_content(blank)
+        with pytest.raises(ValueError):
+            AuditFlow().record_preparer(blank)
+        flow = _at_gate(1)
+        with pytest.raises(ValueError):
+            flow.begin_phase_2(blank)
+
+    @pytest.mark.parametrize("symbol_only", ["$", "+", "😀", "©", "  $$  "])
+    def test_symbol_only_identity_rejected(self, symbol_only):
+        assert not has_identity_content(symbol_only)
+        with pytest.raises(ValueError, match="letter or digit"):
+            AuditFlow().record_preparer(symbol_only)
+        flow = _at_gate(1)
+        with pytest.raises(ValueError, match="letter or digit"):
+            flow.begin_phase_2(symbol_only)
+
+    def test_has_identity_content_requires_a_letter_or_digit(self):
+        assert has_identity_content("Alice")
+        assert has_identity_content("123")
+        assert has_identity_content("J. Rivera")
+        assert has_identity_content("がとう")
+        assert not has_identity_content("$ + 😀 ...")
+        assert not has_identity_content("")
+
 
 # ── Deterministic evidence check ─────────────────────────────────────────────
 
@@ -505,6 +670,33 @@ class TestCreateApi:
         assert self._create(client, prepared_by="   ").status_code == 422
         executor.submit.assert_not_called()
 
+    @pytest.mark.parametrize("bad", ["\u200b", ".", "...", "$", "+", "😀"])
+    def test_prepared_by_without_letters_or_digits_is_422(self, client, executor, bad):
+        resp = self._create(client, prepared_by=bad)
+        assert resp.status_code == 422
+        assert "letter or digit" in resp.json()["detail"]
+        executor.submit.assert_not_called()
+
+    def test_with_document_rejects_bad_identity_before_reading_document(
+        self, client, executor
+    ):
+        for bad in ("\u200b", ".", "...", "$", "+", "😀"):
+            r = client.post(
+                "/api/sessions/with-document",
+                headers=AUTH,
+                data={"theme": "IAM", "prepared_by": bad},
+                files={
+                    "document": (
+                        "scope.exe",
+                        b"not a scope document",
+                        "text/plain",
+                    )
+                },
+            )
+            assert r.status_code == 422
+            assert "prepared_by" in r.json()["detail"]
+        executor.submit.assert_not_called()
+
     def test_prepared_by_recorded(self, client, executor):
         r = self._create(client, prepared_by="  Pat Preparer ")
         assert r.status_code == 201
@@ -555,6 +747,14 @@ class TestReturnApi:
         assert _return(client, sid, notes="   ").status_code == 422
         executor.submit.assert_not_called()
 
+    @pytest.mark.parametrize("bad", ["\u200b", ".", "...", "$", "+", "😀"])
+    def test_invalid_reviewer_is_422(self, client, executor, bad):
+        sid = _store(_at_gate(1))
+        resp = _return(client, sid, human_id=bad)
+        assert resp.status_code == 422
+        assert "letter or digit" in resp.json()["detail"]
+        executor.submit.assert_not_called()
+
     def test_preparer_is_409(self, client, executor):
         sid = _store(_at_gate(1))
         r = _return(client, sid, human_id="PAT preparer")
@@ -567,6 +767,17 @@ class TestReturnApi:
 
 
 class TestApproveApiPolicy:
+    @pytest.mark.parametrize("gate", [1, 3])
+    @pytest.mark.parametrize("bad", ["\u200b", ".", "...", "$", "+", "😀"])
+    def test_invalid_approver_is_422_including_finalize(
+        self, client, executor, gate, bad
+    ):
+        sid = _store(_at_gate(gate))
+        resp = _approve(client, sid, gate, bad)
+        assert resp.status_code == 422
+        assert "letter or digit" in resp.json()["detail"]
+        executor.submit.assert_not_called()
+
     def test_preparer_approval_is_409(self, client, executor):
         sid = _store(_at_gate(1))
         r = _approve(client, sid, 1, PREPARER.upper())
@@ -614,6 +825,16 @@ class TestApproveApiPolicy:
 
 
 class TestDeleteApi:
+    @pytest.mark.parametrize("bad", ["\u200b", ".", "...", "$", "+", "😀"])
+    def test_deleter_without_letters_or_digits_is_422(self, client, executor, bad):
+        sid = _store(_at_gate(1))
+        resp = client.delete(
+            f"/api/sessions/{sid}", headers=AUTH, params={"deleted_by": bad}
+        )
+        assert resp.status_code == 422
+        assert "letter or digit" in resp.json()["detail"]
+        assert session_manager.get_session(sid) is not None
+
     def test_unapproved_draft_can_be_deleted(self, client, executor):
         sid = _store(_at_gate(1))
         assert (
