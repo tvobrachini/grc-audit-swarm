@@ -77,6 +77,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - The path, query and login of a base URL can hold a secret, so they are redacted in a provider's message, and a base URL that cannot be read is not quoted. `httpx` no longer logs the full URL of each request.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
 
+**Error and log redaction**
+- Stored errors, QA rejection reasons, human dossiers, retry/override trail entries, phase error logs, and SSE/job error messages now share `redact_error_text` (`src/swarm/evidence.py`), replacing account IDs, AWS access key IDs (`AKIA`/`ASIA`/`ABIA`/`ACCA`), labelled AWS secret access keys and session tokens (`aws_secret_access_key`, `secret_access_key`, `SecretAccessKey`, `aws_session_token`, `session_token`, `SessionToken`), provider API keys (`sk-`, `gsk_`, `nvapi-`, `AIza`, `Bearer`), URL userinfo credentials, and sensitive query parameters (`api_key`, `apikey`, `x-api-key`, `x_api_key`, `access_token`, `auth_token`, `session_token`, `refresh_token`, `token`, `client_secret`, `secret`, `private_key`, `key`, `x-amz-security-token`, `x-amz-signature`, `x-amz-credential`, `sig`, `password`) with `[REDACTED]`.
+
 **Recovery**
 - An audit whose phase was running when the API stopped moves to `ERROR_PHASE_n` at the next start, with the reason, and can be retried. So does one whose phase job fails outside the crew, or whose result cannot be saved.
 - Review notes from a return for rework stay in the prompt through every retry of that round, together with the latest QA rejection reason. Before, a crew error or a second QA rejection dropped them.

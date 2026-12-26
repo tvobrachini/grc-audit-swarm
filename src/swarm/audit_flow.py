@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +27,7 @@ from swarm.demo import (
 )
 from swarm.evidence import (
     incomplete_collections,
+    redact_error_text,
     unsupported_passes,
     unverified_findings,
 )
@@ -715,12 +717,15 @@ class AuditFlow:
                 artifact.deficiency_evaluations, papers
             )
         except Exception as exc:
-            logger.exception("Completeness check failed to run")
+            logger.error(
+                "Completeness check failed to run\n%s",
+                redact_error_text(traceback.format_exc()),
+            )
             return [
                 LintViolation(
                     "LINTER_ERROR",
                     f"PHASE_{phase}",
-                    f"The completeness check could not run ({exc}); fails closed.",
+                    f"The completeness check could not run ({redact_error_text(str(exc))}); fails closed.",
                 )
             ]
 
@@ -945,7 +950,7 @@ class AuditFlow:
             "retry",
             identity_source=identity_source,
             previous_status=previous,
-            previous_reason=self.state.qa_rejection_reason or "",
+            previous_reason=redact_error_text(self.state.qa_rejection_reason or ""),
             **self._run_provenance_extra(phase),
         )
         self.state.current_human_dossier = (
@@ -1076,7 +1081,7 @@ class AuditFlow:
                 "retry the phase instead."
             )
         missing = [v.subject_id for v in violations]
-        overridden = self.state.qa_rejection_reason or ""
+        overridden = redact_error_text(self.state.qa_rejection_reason or "")
         extra = {
             "reason": reason,
             "qa_rejection_reason": overridden,
@@ -1146,7 +1151,7 @@ class AuditFlow:
             if step != ("retry", f"Retry ({label})"):
                 break
             if not reason and e.get("previous_status") == f"QA_REJECTED_PHASE_{phase}":
-                reason = (e.get("previous_reason") or "").strip()
+                reason = redact_error_text((e.get("previous_reason") or "").strip())
         feedback = _REWORK_FEEDBACK.format(notes=notes) if notes else ""
         if reason:
             feedback += _QA_FEEDBACK[phase][1].format(reason=reason)
@@ -1159,6 +1164,7 @@ class AuditFlow:
 
     def fail_phase(self, phase: int, reason: str) -> None:
         """RUNNING_PHASE_n → ERROR_PHASE_n, from where the phase can be retried."""
+        reason = redact_error_text(reason)
         run = self._latest_run_for_phase(phase)
         if run is not None and run.outcome == "running":
             run.ended_at = _now()
@@ -1185,8 +1191,14 @@ class AuditFlow:
             unverified = unverified_findings(findings, session_id=self.session_id)
             unsupported = unsupported_passes(findings, session_id=self.session_id)
         except Exception as exc:
-            logger.exception("Evidence check failed to run")
-            return f"Deterministic evidence check could not run ({exc}); fails closed."
+            logger.error(
+                "Evidence check failed to run\n%s",
+                redact_error_text(traceback.format_exc()),
+            )
+            return (
+                "Deterministic evidence check could not run "
+                f"({redact_error_text(str(exc))}); fails closed."
+            )
         rejections = []
         if unverified:
             rejections.append(
@@ -1234,9 +1246,10 @@ class AuditFlow:
                     )
         except Exception as exc:
             if os.environ.get("AUDIT_STRICT_LINTER", "").strip() == "1":
-                logger.exception(
-                    "Deterministic linter failed for phase %d (strict mode — failing closed)",
+                logger.error(
+                    "Deterministic linter failed for phase %d (strict mode — failing closed)\n%s",
                     phase,
+                    redact_error_text(traceback.format_exc()),
                 )
                 return LintReport(
                     violations=[
@@ -1245,13 +1258,18 @@ class AuditFlow:
                             subject_id=f"PHASE_{phase}",
                             message=(
                                 "Deterministic linter raised an unexpected error "
-                                f"({type(exc).__name__}: {exc}); strict mode fails closed."
+                                f"({type(exc).__name__}: {redact_error_text(str(exc))}); "
+                                "strict mode fails closed."
                             ),
                             severity="error",
                         )
                     ]
                 )
-            logger.exception("Deterministic linter did not run for phase %d", phase)
+            logger.error(
+                "Deterministic linter did not run for phase %d\n%s",
+                phase,
+                redact_error_text(traceback.format_exc()),
+            )
         return LintReport(ran=False)
 
     def _run_crew_with_qa(
@@ -1317,7 +1335,12 @@ class AuditFlow:
                 qa_output = adapter.get(qa_task).pydantic
                 artifact = artifact_from(adapter)
             except Exception as exc:
-                logger.exception("%s %s failed", label, run)
+                logger.error(
+                    "%s %s failed\n%s",
+                    label,
+                    run,
+                    redact_error_text(traceback.format_exc()),
+                )
                 self.fail_phase(phase, f"{label} {run} error: {exc}")
                 return False
 
@@ -1353,7 +1376,7 @@ class AuditFlow:
                 )
                 if r
             ]
-            rejection = " ".join(reasons) if reasons else None
+            rejection = redact_error_text(" ".join(reasons)) if reasons else None
             if rejection is None:
                 break
             if attempt < _MAX_QA_ATTEMPTS:
@@ -1421,7 +1444,11 @@ class AuditFlow:
         try:
             setattr(self.state, field, artifact)
         except Exception as exc:
-            logger.exception("%s artifact failed validation", label)
+            logger.error(
+                "%s artifact failed validation\n%s",
+                label,
+                redact_error_text(traceback.format_exc()),
+            )
             self.fail_phase(phase, f"{label} crew produced an invalid {field}: {exc}")
             return False
         gen_run.ended_at = _now()
