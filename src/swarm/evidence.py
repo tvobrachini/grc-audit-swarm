@@ -43,7 +43,7 @@ _ACCOUNT_ID_RE = re.compile(r"(?<!\d)\d{12}(?!\d)|(?<!\d)\d{4}-\d{4}-\d{4}(?!\d)
 _URL_USERINFO_RE = re.compile(
     r"((?<![\w+.-])[0-9+.-]*[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#\"'<>)]+@"
 )
-_URL_QUERY_SECRET_RE = re.compile(
+_URL_QUERY_PARAM_RE = re.compile(
     r"(?i)([?&](?:"
     r"api_key|apikey|x-api-key|x_api_key"
     r"|access_token|auth_token|session_token|refresh_token|token"
@@ -51,13 +51,13 @@ _URL_QUERY_SECRET_RE = re.compile(
     r"|x-amz-security-token|x-amz-signature|x-amz-credential|sig|password"
     r")=)(?:\[REDACTED\][^&#\s\"'<>)\]]*|[^&#\s\"'<>)\]]+)"
 )
-_BEARER_TRIGGER_RE = re.compile(r"(?<![0-9A-Za-z])(?i:bearer)[ \t]+")
-_AWS_LABEL_KEY_RE = re.compile(
+_BEARER_PREFIX_RE = re.compile(r"(?<![0-9A-Za-z])(?i:bearer)[ \t]+")
+_AWS_LABEL_FIELD_RE = re.compile(
     r"""(?i)(?:\\?["'])?(?:aws_secret_access_key|secret_access_key|secretaccesskey"""
     r"""|aws_session_token|session_token|sessiontoken)(?:\\?["'])?[ \t]*[:=][ \t]*"""
 )
 _UNQUOTED_STOPS = frozenset(" \t\r\n,;'\"})&")
-_SECRET_RE = re.compile(
+_STATIC_PREFIX_RE = re.compile(
     r"""(?<![0-9A-Za-z])(?:"""
     r"""(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}(?![0-9A-Za-z])"""
     r"""|(?:sk-|gsk_|nvapi-)[A-Za-z0-9_-]{10,}"""
@@ -265,7 +265,7 @@ def _scan_non_ws_end(text: str, start: int) -> int:
     return i
 
 
-def _scan_unclosed_escaped_secret(text: str, start: int, quote: str) -> tuple[int, str]:
+def _scan_unclosed_escaped_value(text: str, start: int, quote: str) -> tuple[int, str]:
     """Scan an unclosed/malformed double-encoded secret up to whitespace without
     leaking delimiter tails or swallowing the terminating quote/comma."""
     end = _scan_non_ws_end(text, start)
@@ -327,12 +327,12 @@ def _scan_unquoted_end(text: str, start: int) -> int:
     return i
 
 
-def _redact_bearer_tokens(text: str) -> str:
+def _redact_bearer_values(text: str) -> str:
     parts: list[str] = []
     cursor = 0
     no_close_before: dict[tuple[str, bool], int] = {}
     while True:
-        match = _BEARER_TRIGGER_RE.search(text, cursor)
+        match = _BEARER_PREFIX_RE.search(text, cursor)
         if match is None:
             break
         start = match.start()
@@ -403,12 +403,12 @@ def _redact_bearer_tokens(text: str) -> str:
     return "".join(parts)
 
 
-def _redact_aws_labelled_secrets(text: str) -> str:
+def _redact_aws_labelled_fields(text: str) -> str:
     parts: list[str] = []
     cursor = 0
     no_close_before: dict[tuple[str, bool], int] = {}
     while True:
-        match = _AWS_LABEL_KEY_RE.search(text, cursor)
+        match = _AWS_LABEL_FIELD_RE.search(text, cursor)
         if match is None:
             break
         val_start = match.end()
@@ -430,7 +430,7 @@ def _redact_aws_labelled_secrets(text: str) -> str:
                 cursor = close_end
                 continue
             if escaped:
-                end, suffix = _scan_unclosed_escaped_secret(text, content_start, quote)
+                end, suffix = _scan_unclosed_escaped_value(text, content_start, quote)
                 if end > content_start:
                     parts.append(text[cursor:content_start])
                     parts.append("[REDACTED]")
@@ -468,10 +468,10 @@ def redact_error_text(text: str) -> str:
     ``"SecretAccessKey": "[REDACTED]"``) and ordinary audit text.
     """
     text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
-    text = _URL_QUERY_SECRET_RE.sub(r"\1[REDACTED]", text)
-    text = _redact_bearer_tokens(text)
-    text = _SECRET_RE.sub("[REDACTED]", text)
-    text = _redact_aws_labelled_secrets(text)
+    text = _URL_QUERY_PARAM_RE.sub(r"\1[REDACTED]", text)
+    text = _redact_bearer_values(text)
+    text = _STATIC_PREFIX_RE.sub("[REDACTED]", text)
+    text = _redact_aws_labelled_fields(text)
     return _redact_account_ids(text)
 
 
