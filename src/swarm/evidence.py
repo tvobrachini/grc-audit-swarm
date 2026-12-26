@@ -265,6 +265,38 @@ def _scan_non_ws_end(text: str, start: int) -> int:
     return i
 
 
+def _scan_unclosed_escaped_secret(text: str, start: int, quote: str) -> tuple[int, str]:
+    """Scan an unclosed/malformed double-encoded secret up to whitespace without
+    leaking delimiter tails or swallowing the terminating quote/comma."""
+    end = _scan_non_ws_end(text, start)
+    if end >= start + 3 and text[end - 3 : end] == f"\\{quote},":
+        return end, f"\\{quote},"
+    if end >= start + 2 and text[end - 2 : end] == f"\\{quote}":
+        return end, f"\\{quote}"
+    if end >= start + 1 and text[end - 1] == quote:
+        bs = 0
+        while end - 1 - bs > start and text[end - 2 - bs] == "\\":
+            bs += 1
+        if bs % 2 == 0:
+            return end, quote
+    j = start
+    while j < end:
+        if text[j] == "\\":
+            bs = 0
+            while j < end and text[j] == "\\":
+                bs += 1
+                j += 1
+            if j < end and text[j] == quote:
+                if bs % 2 == 0:
+                    return end, quote
+                j += 1
+            continue
+        if text[j] == quote:
+            return end, quote
+        j += 1
+    return end, ""
+
+
 def _scan_unquoted_end(text: str, start: int) -> int:
     n = len(text)
     i = start
@@ -397,16 +429,21 @@ def _redact_aws_labelled_secrets(text: str) -> str:
                     parts.append(text[content_end:close_end])
                 cursor = close_end
                 continue
-            end = (
-                _scan_unquoted_end(text, content_start)
-                if escaped
-                else _scan_non_ws_end(text, content_start)
-            )
-            if end > content_start:
-                parts.append(text[cursor:content_start])
-                parts.append("[REDACTED]")
-                cursor = end
-                continue
+            if escaped:
+                end, suffix = _scan_unclosed_escaped_secret(text, content_start, quote)
+                if end > content_start:
+                    parts.append(text[cursor:content_start])
+                    parts.append("[REDACTED]")
+                    parts.append(suffix)
+                    cursor = end
+                    continue
+            else:
+                end = _scan_non_ws_end(text, content_start)
+                if end > content_start:
+                    parts.append(text[cursor:content_start])
+                    parts.append("[REDACTED]")
+                    cursor = end
+                    continue
             parts.append(text[cursor:content_start])
             cursor = content_start
             continue

@@ -824,5 +824,31 @@ class TestReviewHardeningRegressions:
 
         raw_even = r'\"SecretAccessKey\": \"abc\\\\"SECRET\", \"region\": \"us-east-1\"'  # pragma: allowlist secret
         out_even = redact_error_text(raw_even)
+        assert (
+            out_even
+            == r"\"SecretAccessKey\": \"[REDACTED]\", \"region\": \"us-east-1\""  # pragma: allowlist secret
+        )
+        assert "SECRET" not in out_even
         assert r" \"region\"" in out_even
         assert redact_error_text(out_even) == out_even
+
+    @pytest.mark.parametrize(
+        "tail",
+        [
+            "abc,SECRET",
+            "abc&SECRET",
+            "abc;SECRET",
+            r"abc\'SECRET",
+            "abc}SECRET",
+            "abc)SECRET",
+            r'abc"SECRET\"',
+        ],
+    )
+    def test_unclosed_double_encoded_aws_secret_delimiter_tails_redacted(self, tail):
+        from swarm.evidence import redact_error_text
+
+        raw = rf"\"SecretAccessKey\": \"{tail}"  # pragma: allowlist secret
+        out = redact_error_text(raw)
+        assert "SECRET" not in out
+        assert "[REDACTED]" in out
+        assert redact_error_text(out) == out
