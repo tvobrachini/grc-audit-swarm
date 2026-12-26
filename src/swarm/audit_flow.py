@@ -70,6 +70,7 @@ from swarm.review_policy import (
     ReviewBlockedError,
     SegregationOfDutiesError,
     UnverifiedEvidenceError,
+    has_identity_content,
     sod_violation,
 )
 from swarm.schema import (
@@ -210,6 +211,13 @@ def _require_text(value: str, what: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{what} is required")
     return value.strip()
+
+
+def _require_identity(value: str, what: str) -> str:
+    cleaned = _require_text(value, what)
+    if not has_identity_content(cleaned):
+        raise ValueError(f"{what} must contain a letter or digit")
+    return cleaned
 
 
 def _split_ids(raw: str) -> set[str]:
@@ -445,7 +453,7 @@ class AuditFlow:
         Raises:
             ValueError: if ``prepared_by`` is blank or a preparer is already set.
         """
-        prepared_by = _require_text(prepared_by, "prepared_by")
+        prepared_by = _require_identity(prepared_by, "prepared_by")
         identity_source = _identity_source(identity_source)
         if self.state.prepared_by:
             raise ValueError("prepared_by is already set for this audit")
@@ -789,7 +797,7 @@ class AuditFlow:
         Nothing is transitioned or stamped when any check fails, and nothing
         is transitioned when the stamp fails.
         """
-        human_id = _require_text(human_id, "human_id")
+        human_id = _require_identity(human_id, "human_id")
         identity_source = _identity_source(identity_source)
         target = {
             1: AuditStatus.RUNNING_PHASE_2,
@@ -926,7 +934,7 @@ class AuditFlow:
         """
         if phase not in _PHASE_LABELS:
             raise ValueError("phase must be 1, 2, or 3")
-        human_id = _require_text(human_id, "human_id")
+        human_id = _require_identity(human_id, "human_id")
         identity_source = _identity_source(identity_source)
         previous = self.machine.status.value
         self.machine.retry_phase(phase)
@@ -977,7 +985,7 @@ class AuditFlow:
         to_fieldwork = (phase, gate) == (2, 3)
         if gate != phase and not to_fieldwork:
             raise ValueError(f"phase {phase} cannot be returned from gate {gate}")
-        human_id = _require_text(human_id, "human_id")
+        human_id = _require_identity(human_id, "human_id")
         notes = _require_text(notes, "notes")
         identity_source = _identity_source(identity_source)
         self._require_transition(
@@ -1048,7 +1056,7 @@ class AuditFlow:
         """
         if phase not in _PHASE_LABELS:
             raise ValueError("phase must be 1, 2, or 3")
-        human_id = _require_text(human_id, "human_id")
+        human_id = _require_identity(human_id, "human_id")
         reason = _require_text(reason, "reason")
         identity_source = _identity_source(identity_source)
         target = AuditStatus(f"WAITING_HUMAN_GATE_{phase}")

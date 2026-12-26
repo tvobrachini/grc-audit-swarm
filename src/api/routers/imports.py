@@ -26,6 +26,7 @@ from swarm.evidence import (
     _redact_account_ids,
     app_version,
 )
+from swarm.review_policy import has_identity_content
 from swarm.tools.findings_checks import (
     MAX_PROWLER_FILE_BYTES,
     FindingsImportError,
@@ -65,7 +66,7 @@ def import_prowler_findings_file(
     Who uploaded it is required and recorded in the vault record's metadata:
     the typed ``uploaded_by`` form field, or the authenticated reviewer when
     reviewer tokens are configured (``X-Reviewer-Token``, ADR-012). 422 when
-    no identity is given.
+    no identity is given or it holds no letter or digit.
     """
     uploaded_by, identity_source = who.resolve(uploaded_by, "uploaded_by")
     uploaded_by = " ".join(uploaded_by.split())
@@ -73,6 +74,11 @@ def import_prowler_findings_file(
         raise HTTPException(
             status_code=422,
             detail="uploaded_by must not be blank: say who is importing this file.",
+        )
+    if not has_identity_content(uploaded_by):
+        raise HTTPException(
+            status_code=422,
+            detail="uploaded_by must contain a letter or digit: say who is importing this file.",
         )
     _require_session(session_id)
 
