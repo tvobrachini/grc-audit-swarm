@@ -39,6 +39,22 @@ EVIDENCE_DIR = os.environ.get("EVIDENCE_VAULT_PATH", _DEFAULT_EVIDENCE_DIR)
 # in either bare form (123456789012) or the hyphenated 4-4-4 form some AWS
 # consoles/CLIs display (1234-5678-9012).
 _ACCOUNT_ID_RE = re.compile(r"(?<!\d)\d{12}(?!\d)|(?<!\d)\d{4}-\d{4}-\d{4}(?!\d)")
+_URL_USERINFO_RE = re.compile(
+    r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^/\s@]*:[^/\s@]+|[^/\s@]+)@"
+)
+_URL_QUERY_SECRET_RE = re.compile(
+    r"(?i)([?&](?:api_key|access_token|token|secret|key)=)(?:\[REDACTED\]|[^&#\s\"'<>)\]]+)"
+)
+_AWS_LABELLED_SECRET_RE = re.compile(
+    r"""(?i)(["']?(?:aws_secret_access_key|secretaccesskey|aws_session_token|sessiontoken)["']?\s*[:=]\s*)"""
+    r"""(?:(["'])([^"']*)\2|(?:\[REDACTED\]|[^\s,;'"}\])]+))"""
+)
+_SECRET_RE = re.compile(
+    r"""(?:(?<![0-9A-Za-z])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])"""
+    r"""|(?:sk-|gsk_|nvapi-)[A-Za-z0-9_-]{10,}"""
+    r"""|AIza[0-9A-Za-z_-]{20,}"""
+    r"""|Bearer\s+[^\s,;'"}\])]+)"""
+)
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -162,6 +178,28 @@ def _keyed_digest(payload: str, key_b64: str) -> str:
 def _redact_account_ids(text: str) -> str:
     """Replace 12-digit AWS account IDs with [REDACTED] before storing."""
     return _ACCOUNT_ID_RE.sub("[REDACTED]", text)
+
+
+def _redact_labelled_secret(match: re.Match[str]) -> str:
+    prefix, quote, quoted_value = match.group(1), match.group(2), match.group(3)
+    if quote is not None:
+        if not quoted_value:
+            return match.group(0)
+        return f"{prefix}{quote}[REDACTED]{quote}"
+    return f"{prefix}[REDACTED]"
+
+
+def redact_error_text(text: str) -> str:
+    """Redact AWS account IDs, credentials, API keys, and URL secrets in error/log text.
+
+    Preserves labelled key names (e.g. ``aws_secret_access_key=[REDACTED]``,
+    ``"SecretAccessKey": "[REDACTED]"``) and ordinary audit text.
+    """
+    text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
+    text = _URL_QUERY_SECRET_RE.sub(r"\1[REDACTED]", text)
+    text = _AWS_LABELLED_SECRET_RE.sub(_redact_labelled_secret, text)
+    text = _SECRET_RE.sub("[REDACTED]", text)
+    return _redact_account_ids(text)
 
 
 def _sanitize_metadata(value: Any) -> Any:

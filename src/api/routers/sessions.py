@@ -51,7 +51,7 @@ from swarm.audit_flow import (
     PhaseArtifactMissingError,
     ReviewBlockedError,
 )
-from swarm.evidence import _redact_account_ids
+from swarm.evidence import redact_error_text
 from swarm.review_decisions import (
     DecisionContext,
     EffectiveView,
@@ -346,9 +346,6 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
 
 _UNIX_PATH_RE = re.compile(r"(?<![:\w])/(?:[\w.-]+/)+[\w.-]*")
 _WIN_PATH_RE = re.compile(r"\b[A-Za-z]:\\[^\s'\"]+")
-_SECRET_RE = re.compile(
-    r"(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:sk-|gsk_|nvapi-)[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+\S+)"
-)
 _MAX_ERROR_REASON_LEN = 200
 
 _PHASE_SPEC: dict[int, tuple[str, str, str]] = {
@@ -360,8 +357,7 @@ _PHASE_SPEC: dict[int, tuple[str, str, str]] = {
 
 def _safe_error_reason(exc: Exception) -> str:
     """Concise, sanitized error message safe for SSE events and job status."""
-    text = _redact_account_ids(str(exc))
-    text = _SECRET_RE.sub("[REDACTED]", text)
+    text = redact_error_text(str(exc))
     text = _UNIX_PATH_RE.sub("<path>", text)
     text = _WIN_PATH_RE.sub("<path>", text)
     text = " ".join(text.split())
