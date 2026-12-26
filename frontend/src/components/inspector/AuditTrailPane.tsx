@@ -66,11 +66,27 @@ function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisi
   };
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] p-3">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <span className={clsx("h-1.5 w-1.5 rounded-full", action.dot)} />
         <span className="text-xs font-medium text-[var(--color-text-primary)]">
           {entry.gate}
         </span>
+        {entry.self_reviewed === "true" && (
+          <span
+            title="The preparer of this audit also acted as reviewer on this entry."
+            className="ml-auto rounded bg-amber-900/30 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+          >
+            Self-reviewed
+          </span>
+        )}
+        {entry.self_review === "true" && (
+          <span
+            title="This audit was created in explicit self-review mode."
+            className="ml-auto rounded bg-amber-900/30 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+          >
+            Self-review mode
+          </span>
+        )}
       </div>
       <p className="mt-1 text-[11px] text-[var(--color-text-secondary)]">
         {action.verb}{" "}
@@ -92,6 +108,11 @@ function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisi
       <Detail label="QA rejection overridden" value={entry.qa_rejection_reason} />
       <Detail label="Retried from" value={entry.previous_status} />
       <Detail label="Previous reason" value={entry.previous_reason} />
+      <Detail
+        label="Self-review mode"
+        value={entry.self_review === "true" ? "Enabled at audit creation" : undefined}
+      />
+      <Detail label="Self-review reason" value={entry.self_review_reason} />
       <Detail label="Unverified controls accepted" value={idList(entry.unverified_controls)} />
       <Detail
         label="Passes accepted without supporting evidence"

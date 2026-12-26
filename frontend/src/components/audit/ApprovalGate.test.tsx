@@ -51,6 +51,29 @@ describe("ApprovalGate", () => {
     ).toBeInTheDocument();
   });
 
+  it("explains that the preparer may approve in self-review mode", () => {
+    renderWithClient(
+      <ApprovalGate session={makeSession({ self_review: true, self_review_reason: "Sole practitioner." })} />
+    );
+    expect(screen.getByText(/Self-review mode: the preparer may approve this gate/i)).toBeInTheDocument();
+    expect(screen.queryByText(/preparer of this audit cannot approve/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/may be the preparer in self-review mode/i)).toBeInTheDocument();
+  });
+
+  it("shows the relaxed Gate 3 rule in self-review mode", () => {
+    renderWithClient(
+      <ApprovalGate
+        session={makeSession({ status: "WAITING_HUMAN_GATE_3", self_review: true })}
+      />
+    );
+    expect(
+      screen.getByText(/may also be the Gate 2 approver/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/must be approved by someone other than the Gate 2 approver/i)
+    ).not.toBeInTheDocument();
+  });
+
   it("disables Return for rework until notes are entered", async () => {
     const user = userEvent.setup();
     renderWithClient(<ApprovalGate session={makeSession()} />);

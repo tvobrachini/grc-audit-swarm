@@ -90,4 +90,43 @@ describe("reviewer token header", () => {
     expect(sessionStorage.getItem("grc.reviewerToken")).toBe("secret-token");
     expect(localStorage.getItem("grc.reviewerToken")).toBeNull();
   });
+
+  it("omits self-review FormData fields from createWithDocument when off", async () => {
+    const file = new File(["scope text"], "scope.txt", { type: "text/plain" });
+    await api.sessions.createWithDocument(
+      {
+        theme: "IAM",
+        business_context: "ctx",
+        frameworks: ["COSO 2013"],
+        prepared_by: "J. Rivera",
+      },
+      file
+    );
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/sessions/with-document");
+    const form = init.body as FormData;
+    expect(form.has("self_review")).toBe(false);
+    expect(form.has("self_review_reason")).toBe(false);
+  });
+
+  it("appends self_review and self_review_reason to createWithDocument FormData when on", async () => {
+    const file = new File(["scope text"], "scope.txt", { type: "text/plain" });
+    await api.sessions.createWithDocument(
+      {
+        theme: "IAM",
+        business_context: "ctx",
+        frameworks: ["COSO 2013"],
+        prepared_by: "J. Rivera",
+        self_review: true,
+        self_review_reason: "Sole practitioner.",
+      },
+      file
+    );
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const form = init.body as FormData;
+    expect(form.get("self_review")).toBe("true");
+    expect(form.get("self_review_reason")).toBe("Sole practitioner.");
+  });
 });
