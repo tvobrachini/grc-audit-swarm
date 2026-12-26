@@ -17,6 +17,10 @@ describe("selfReviewReasonProblem", () => {
   it("rejects invisible and control characters", () => {
     expect(selfReviewReasonProblem("Solo auditor\u200b")).toMatch(/invisible or control/);
     expect(selfReviewReasonProblem("Solo\u0000")).toMatch(/invisible or control/);
+    expect(selfReviewReasonProblem("\u3164")).toMatch(/invisible or control/);
+    expect(selfReviewReasonProblem("Solo\u115fauditor")).toMatch(/invisible or control/);
+    expect(selfReviewReasonProblem("Solo\u1160auditor")).toMatch(/invisible or control/);
+    expect(selfReviewReasonProblem("Solo\uffa0auditor")).toMatch(/invisible or control/);
   });
 
   it("rejects a reason over the limit", () => {
