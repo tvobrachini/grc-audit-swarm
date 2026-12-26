@@ -54,6 +54,29 @@ describe("ReportView", () => {
     expect(screen.getByText(/reviewer's classification/)).toBeInTheDocument();
   });
 
+  it("shows the IIA 15.1 self-review disclosure only when self-review is on", () => {
+    const reason = "Sole practitioner; no other qualified reviewer is available.";
+    const { unmount } = renderWithClient(
+      <ReportView session={makeSession({ final_report: { executive_summary: "Summary." } })} />
+    );
+    expect(screen.queryByText(/Self-Review Disclosure/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/IIA 15\.1/)).not.toBeInTheDocument();
+    unmount();
+
+    renderWithClient(
+      <ReportView
+        session={makeSession({
+          final_report: { executive_summary: "Summary." },
+          self_review: true,
+          self_review_reason: reason,
+        })}
+      />
+    );
+    expect(screen.getByText("Self-Review Disclosure (IIA 15.1)")).toBeInTheDocument();
+    expect(screen.getByText(/preparer and approver were the same person/i)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(reason))).toBeInTheDocument();
+  });
+
   it("asks for a scope limitation on a control tested for design or operation only", () => {
     const view = (control_id: string, toe_conclusion: string, tod_conclusion = "Effective") => {
       const conclusions = {

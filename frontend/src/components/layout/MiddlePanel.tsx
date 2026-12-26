@@ -151,9 +151,23 @@ function AuditPanel({ session, events, onDeleted }: Props) {
     <div className="flex h-full flex-1 flex-col overflow-hidden">
       <div className="flex items-center gap-4 border-b border-[var(--color-border)] px-6 py-3">
         <div className="flex-1 min-w-0">
-          <h2 className="truncate text-sm font-semibold text-[var(--color-text-primary)]">
-            {session.name}
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 className="truncate text-sm font-semibold text-[var(--color-text-primary)]">
+              {session.name}
+            </h2>
+            {session.self_review && (
+              <span
+                title={
+                  session.self_review_reason
+                    ? `Self-review mode: ${session.self_review_reason}`
+                    : "Self-review mode enabled at creation (IIA 15.1)."
+                }
+                className="shrink-0 rounded border border-amber-700/60 bg-amber-900/30 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+              >
+                Self-review mode
+              </span>
+            )}
+          </div>
           {session.prepared_by && (
             <p className="truncate text-[11px] text-[var(--color-text-muted)]">
               Prepared by {session.prepared_by}

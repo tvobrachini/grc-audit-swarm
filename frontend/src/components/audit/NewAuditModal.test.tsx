@@ -79,6 +79,102 @@ describe("NewAuditModal", () => {
     );
   });
 
+  it("keeps self-review off by default and omits it from the create body", async () => {
+    const user = userEvent.setup();
+    mockedApi.sessions.create.mockResolvedValue({
+      session_id: "s1",
+      name: "IAM review audit",
+      status: "RUNNING_PHASE_1",
+      phase: 1,
+      needs_input: false,
+      created_at: "",
+      prepared_by: "J. Rivera, IT Auditor",
+    });
+
+    renderWithClient(<NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />);
+    const toggle = screen.getByRole("checkbox", { name: "Self-review mode" });
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByLabelText(/Reason for self-review/i)).not.toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM review");
+    await user.type(
+      screen.getByPlaceholderText(/Describe the environment/i),
+      "Production AWS account."
+    );
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera, IT Auditor");
+    await user.click(screen.getByRole("button", { name: /launch audit/i }));
+
+    expect(mockedApi.sessions.create).toHaveBeenCalledTimes(1);
+    const body = mockedApi.sessions.create.mock.calls[0][0];
+    expect(body.self_review).toBeUndefined();
+    expect(body.self_review_reason).toBeUndefined();
+  });
+
+  it("requires a written reason for self-review and sends it on create", async () => {
+    const user = userEvent.setup();
+    mockedApi.sessions.create.mockResolvedValue({
+      session_id: "s1",
+      name: "IAM review audit",
+      status: "RUNNING_PHASE_1",
+      phase: 1,
+      needs_input: false,
+      created_at: "",
+      prepared_by: "J. Rivera, IT Auditor",
+    });
+
+    renderWithClient(<NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />);
+    await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM review");
+    await user.type(
+      screen.getByPlaceholderText(/Describe the environment/i),
+      "Production AWS account."
+    );
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera, IT Auditor");
+
+    const launch = screen.getByRole("button", { name: /launch audit/i });
+    expect(launch).toBeEnabled();
+
+    await user.click(screen.getByRole("checkbox", { name: "Self-review mode" }));
+    const reason = screen.getByLabelText(/Reason for self-review/i);
+    expect(launch).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/written reason is required/i);
+    expect(screen.getByText(/preparer may also approve/i)).toBeInTheDocument();
+
+    await user.type(reason, "...");
+    expect(launch).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/punctuation alone/i);
+
+    await user.clear(reason);
+    await user.type(reason, "  Sole practitioner; no other qualified reviewer.  ");
+    expect(launch).toBeEnabled();
+    await user.click(launch);
+
+    expect(mockedApi.sessions.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prepared_by: "J. Rivera, IT Auditor",
+        self_review: true,
+        self_review_reason: "Sole practitioner; no other qualified reviewer.",
+      })
+    );
+  });
+
+  it("rejects invisible characters in the self-review reason", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />);
+    await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM review");
+    await user.type(
+      screen.getByPlaceholderText(/Describe the environment/i),
+      "Production AWS account."
+    );
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera");
+    await user.click(screen.getByRole("checkbox", { name: "Self-review mode" }));
+    await user.type(
+      screen.getByLabelText(/Reason for self-review/i),
+      "Solo auditor\u200b"
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(/invisible or control/i);
+    expect(screen.getByRole("button", { name: /launch audit/i })).toBeDisabled();
+  });
+
   it("takes focus, closes on Escape and gives focus back", async () => {
     const user = userEvent.setup();
     function Opener() {

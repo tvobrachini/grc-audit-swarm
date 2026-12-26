@@ -1,7 +1,11 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { api, describeError } from "@/api/client";
+import {
+  MAX_SELF_REVIEW_REASON,
+  selfReviewReasonProblem,
+} from "@/api/selfReview";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
 import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
@@ -36,6 +40,15 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   const [theme, setTheme] = useDraft(`${DRAFT_KEY}theme`, "");
   const [context, setContext] = useDraft(`${DRAFT_KEY}context`, "");
   const [preparedBy, setPreparedBy] = useDraft(`${DRAFT_KEY}preparedBy`, "");
+  const [selfReview, setSelfReview] = useDraft(`${DRAFT_KEY}selfReview`, false);
+  const [selfReviewReason, setSelfReviewReason] = useDraft(
+    `${DRAFT_KEY}selfReviewReason`,
+    ""
+  );
+  const selfReviewId = useId();
+  const selfReviewReasonId = useId();
+  const selfReviewErrorId = useId();
+  const selfReviewProblem = selfReview ? selfReviewReasonProblem(selfReviewReason) : null;
   const reportFailure = useReportFailure({ name: theme }, "Open + New to try again.");
   const { token, setToken } = useReviewerIdentity();
   const [reviewerToken, setReviewerTokenInput] = useState(token);
@@ -57,6 +70,9 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
         business_context: context,
         frameworks,
         prepared_by: preparedBy.trim(),
+        ...(selfReview
+          ? { self_review: true, self_review_reason: selfReviewReason.trim() }
+          : {}),
       };
       return scopeFile
         ? api.sessions.createWithDocument(body, scopeFile)
@@ -146,11 +162,72 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none focus:border-violet-500"
             />
             <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">
-              The declared preparer of this audit. Segregation of duties: the
-              preparer cannot approve gates, override a QA rejection, or
-              return work for rework on this audit — a different reviewer must
-              act at each gate.
+              {selfReview
+                ? "The declared preparer of this audit. Self-review mode is on: the preparer may also approve gates, override a QA rejection, return work for rework and record reviewer decisions. Every such action is marked self-reviewed in the trail."
+                : "The declared preparer of this audit. Segregation of duties: the preparer cannot approve gates, override a QA rejection, or return work for rework on this audit — a different reviewer must act at each gate."}
             </p>
+          </div>
+
+          <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] p-3">
+            <div className="flex items-start gap-2">
+              <input
+                id={selfReviewId}
+                type="checkbox"
+                checked={selfReview}
+                onChange={(e) => setSelfReview(e.target.checked)}
+                className="mt-0.5 accent-violet-600"
+              />
+              <div>
+                <label
+                  htmlFor={selfReviewId}
+                  className="block text-xs font-medium text-[var(--color-text-primary)]"
+                >
+                  Self-review mode
+                </label>
+                <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">
+                  Off by default (two-person rule). When on, the preparer may
+                  also act as reviewer and approver for this audit; the choice
+                  cannot be changed later. Actions taken by the preparer are
+                  recorded as self-reviewed and reports carry the IIA 15.1
+                  disclosure.
+                </p>
+              </div>
+            </div>
+            {selfReview && (
+              <div className="mt-3">
+                <label
+                  htmlFor={selfReviewReasonId}
+                  className="mb-1 block text-xs font-medium text-[var(--color-text-secondary)]"
+                >
+                  Reason for self-review (required)
+                </label>
+                <textarea
+                  id={selfReviewReasonId}
+                  value={selfReviewReason}
+                  onChange={(e) => setSelfReviewReason(e.target.value)}
+                  rows={3}
+                  maxLength={MAX_SELF_REVIEW_REASON}
+                  aria-invalid={selfReviewProblem ? true : undefined}
+                  aria-describedby={selfReviewProblem ? selfReviewErrorId : undefined}
+                  placeholder="e.g. Sole practitioner; no other qualified reviewer is available."
+                  className="w-full resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none focus:border-violet-500"
+                />
+                {selfReviewProblem ? (
+                  <p
+                    id={selfReviewErrorId}
+                    role="alert"
+                    className="mt-1 text-[11px] text-red-400"
+                  >
+                    {selfReviewProblem}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">
+                    Kept on the audit trail and shown in the report&apos;s IIA
+                    15.1 self-review disclosure.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           <div>
@@ -251,6 +328,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               !theme.trim() ||
               (!context.trim() && !scopeFile) ||
               !preparedBy.trim() ||
+              selfReviewProblem !== null ||
               documentTooLarge ||
               launching
             }
