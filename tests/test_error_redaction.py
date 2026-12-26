@@ -680,3 +680,80 @@ class TestReviewHardeningRegressions:
             "region": "us-east-1",
         }
         assert redact_error_text(out_single) == out_single
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            r"\\\"Bearer " * 1600,
+            r"\"Bearer " * 14400,
+            '"Bearer ' * 14400,
+            "a." * 20000 + "x",
+        ],
+    )
+    def test_scanner_redos_is_linear(self, payload):
+        from swarm.evidence import redact_error_text
+
+        start = time.monotonic()
+        redact_error_text(payload)
+        assert time.monotonic() - start < 0.1
+
+    def test_double_encoded_empty_bearer_and_sibling_secret(self):
+        from swarm.evidence import redact_error_text
+
+        raw_empty = json.dumps(
+            json.dumps({"Authorization": "Bearer ", "region": "us-east-1"})
+        )
+        out_empty = redact_error_text(raw_empty)
+        assert json.loads(json.loads(out_empty)) == {
+            "Authorization": "Bearer ",
+            "region": "us-east-1",
+        }
+        assert redact_error_text(out_empty) == out_empty
+
+        raw_pair = r"\"Bearer \" \"Bearer secret\""
+        out_pair = redact_error_text(raw_pair)
+        assert out_pair == r"\"Bearer \" \"[REDACTED]\""
+        assert redact_error_text(out_pair) == out_pair
+
+        raw_secret = json.dumps(
+            json.dumps(
+                {
+                    "SecretAccessKey": "Bearer ",  # pragma: allowlist secret
+                    "region": "us-east-1",
+                }
+            )
+        )
+        out_secret = redact_error_text(raw_secret)
+        assert json.loads(json.loads(out_secret)) == {
+            "SecretAccessKey": "[REDACTED]",
+            "region": "us-east-1",
+        }
+        assert redact_error_text(out_secret) == out_secret
+
+    @pytest.mark.parametrize("prefix", ["...", "--", "++", "1.", "see..."])
+    def test_url_userinfo_with_punctuation_or_text_prefix(self, prefix):
+        from swarm.evidence import redact_error_text
+
+        raw = f"{prefix}https://user:pass@host/path"  # pragma: allowlist secret
+        expected = f"{prefix}https://[REDACTED]@host/path"
+        assert redact_error_text(raw) == expected
+        assert redact_error_text(expected) == expected
+
+    def test_three_backslash_non_quote_and_single_quote_bearer(self):
+        from swarm.evidence import redact_error_text
+
+        raw_bs = r"\"SecretAccessKey\": \"abc\\\x\", \"region\": \"us-east-1\""  # pragma: allowlist secret
+        out_bs = redact_error_text(raw_bs)
+        assert (
+            out_bs == r"\"SecretAccessKey\": \"[REDACTED]\", \"region\": \"us-east-1\""
+        )
+        assert redact_error_text(out_bs) == out_bs
+
+        raw_sq = r"Authorization: 'Bearer abc\'SECRET'"
+        out_sq = redact_error_text(raw_sq)
+        assert out_sq == "Authorization: '[REDACTED]'"
+        assert redact_error_text(out_sq) == out_sq
+
+        raw_double_redacted = "Bearer [REDACTED][REDACTED]"
+        assert redact_error_text(raw_double_redacted) == "[REDACTED]"
+        assert redact_error_text("[REDACTED]") == "[REDACTED]"
