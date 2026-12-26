@@ -4,6 +4,12 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 ## Unreleased
 
+**Self-review mode**
+- Added explicit opt-in self-review mode chosen at audit creation (`self_review: true` with a required, bounded `self_review_reason`; a string up to 4,000 characters, at least one letter or digit, no invisible or control characters or Hangul fillers other than whitespace). Supplying a reason with self-review off is rejected (422). Two-person review remains the default, and legacy audits without the new fields load unchanged.
+- The mode and reason are stored in the hash-chained `audit_created` trail entry; the first `audit_created` entry is authoritative (without falling back to mutable state fields), so neither can be toggled or overwritten after creation.
+- In self-review mode, the preparer may approve Gates 1–3, override QA rejections, return work for rework, and record reviewer decisions (for both declared and per-reviewer-token identities); `normalise_identity` is used for same-person matching. Each such review action by the preparer is stamped `self_reviewed: "true"` in the trail and covered by the hash chain. `retry`, `audit_created`, and actions by other reviewers are not stamped.
+- `report.md` and `oscal.json` show a factual IIA 15.1 disclosure stating that self-review mode was enabled and recording the creation reason (default wording pending owner sign-off, ADR-015), and `racm.xlsx` / `working-papers.xlsx` include `Self-review mode` and `Self-review reason` rows on their info sheets. Audits with self-review off omit them.
+
 **Removed unused code**
 - Deleted the optional System-1 decision engine (`src/swarm/decision_engine.py`) and its `typesafe` extra, the unused sampling tables and seeded selection, the PoLL jury and cross-family selector helpers, the unused probe, line-indexed quote, surgical-retry, research-hint and state-machine alias helpers, and the unused frontend CSS and API wrappers. The AICPA minimum sample-size floor, model-family detection and disjoint-family check stay.
 

@@ -84,6 +84,8 @@ def _load(session_id: str) -> tuple[AuditFlow, ExportContext, dict[str, Any]]:
         session_name=str(data.get("name", session_id)),
         status=flow.state.status,
         approvals=flow.approvals_in_force(),
+        self_review=flow.self_review_enabled(),
+        self_review_reason=flow.self_review_reason(),
     )
     return flow, ctx, verification
 

@@ -59,7 +59,7 @@ from swarm.review_decisions import (
     decision_states,
     effective_view,
 )
-from swarm.review_policy import has_identity_content
+from swarm.review_policy import MAX_SELF_REVIEW_REASON, has_identity_content
 from swarm.schema import (
     FinalReportSchema,
     ReviewDecision,
@@ -161,9 +161,34 @@ def _artifact_dict(artifact) -> dict[str, Any] | None:
     return artifact  # already a dict (snapshot path)
 
 
+def _self_review(data: dict[str, Any], flow: AuditFlow | None) -> tuple[bool, str]:
+    """Self-review mode and its creation reason (ADR-015).
+
+    Like ``_prepared_by``: from the live flow when there is one, else from the
+    stored snapshot (including its chained ``audit_created`` entry). Older
+    snapshots without the fields default to two-person mode.
+    """
+    if flow is not None:
+        return flow.self_review_enabled(), flow.self_review_reason()
+    snapshot = data.get("state_snapshot") or {}
+    trail = snapshot.get("approval_trail") or []
+    created = [e for e in trail if e.get("action") == "audit_created"]
+    if created:
+        first = created[0]
+        if first.get("self_review") != "true":
+            return False, ""
+        return True, str(first.get("self_review_reason") or "")
+    if trail:
+        return False, ""
+    if snapshot.get("self_review") is True:
+        return True, str(snapshot.get("self_review_reason") or "")
+    return False, ""
+
+
 def _build_summary(session_id: str, data: dict[str, Any]) -> SessionSummary:
     flow = get_flow(session_id)
     status = flow.state.status if flow else data.get("status", "WAITING_FOR_SCOPE")
+    self_review, self_review_reason = _self_review(data, flow)
     return SessionSummary(
         session_id=session_id,
         name=data.get("name", session_id),
@@ -172,6 +197,8 @@ def _build_summary(session_id: str, data: dict[str, Any]) -> SessionSummary:
         needs_input=_needs_input(status),
         created_at=data.get("created_at", ""),
         prepared_by=_prepared_by(data, flow),
+        self_review=self_review,
+        self_review_reason=self_review_reason,
     )
 
 
@@ -284,6 +311,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         s = flow.state
         status = s.status
         records, view = _flow_review(flow)
+        self_review, self_review_reason = _self_review(data, flow)
         return SessionDetail(
             session_id=session_id,
             name=data.get("name", session_id),
@@ -301,6 +329,8 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             approval_trail=s.approval_trail,
             qa_rejection_reason=s.qa_rejection_reason,
             prepared_by=_prepared_by(data, flow),
+            self_review=self_review,
+            self_review_reason=self_review_reason,
             trail_verification=TrailVerification(
                 **flow.verify_trail(anchor=get_trail_anchor(session_id))
             ),
@@ -315,6 +345,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
     snapshot = data.get("state_snapshot", {})
     status = snapshot.get("status", "WAITING_FOR_SCOPE")
     records, view, required = _snapshot_review(snapshot)
+    self_review, self_review_reason = _self_review(data, None)
     return SessionDetail(
         session_id=session_id,
         name=data.get("name", session_id),
@@ -338,6 +369,8 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         approval_trail=snapshot.get("approval_trail", []),
         qa_rejection_reason=snapshot.get("qa_rejection_reason"),
         prepared_by=_prepared_by(data, None),
+        self_review=self_review,
+        self_review_reason=self_review_reason,
         trail_verification=_snapshot_verification(session_id, data),
         generation_runs=_snapshot_generation_runs(snapshot),
         review_decisions=records,
@@ -529,7 +562,14 @@ def create_session(
 ) -> SessionSummary:
     prepared_by, source = who.resolve(req.prepared_by, "prepared_by")
     return _create_and_launch(
-        req.theme, req.business_context, req.frameworks, req.name, prepared_by, source
+        req.theme,
+        req.business_context,
+        req.frameworks,
+        req.name,
+        prepared_by,
+        source,
+        self_review=req.self_review,
+        self_review_reason=req.self_review_reason,
     )
 
 
@@ -540,6 +580,8 @@ def create_session_with_document(
     frameworks: list[str] = Form(default_factory=lambda: list(DEFAULT_FRAMEWORKS)),
     name: str | None = Form(None),
     prepared_by: str = Form("", max_length=200),
+    self_review: bool = Form(False),
+    self_review_reason: str = Form("", max_length=MAX_SELF_REVIEW_REASON),
     document: UploadFile = File(...),
     who: ReviewerIdentity = Depends(reviewer_identity),
 ) -> SessionSummary:
@@ -568,6 +610,8 @@ def create_session_with_document(
         name or None,
         prepared_by,
         source,
+        self_review=self_review,
+        self_review_reason=self_review_reason,
     )
 
 
@@ -578,10 +622,20 @@ def _create_and_launch(
     name: str | None,
     prepared_by: str,
     identity_source: str = "declared",
+    self_review: bool = False,
+    self_review_reason: str = "",
 ) -> SessionSummary:
     session_id = str(uuid.uuid4())
-    theme, business_context, frameworks, name, prepared_by = map(
-        replace_surrogates, (theme, business_context, frameworks, name, prepared_by)
+    theme, business_context, frameworks, name, prepared_by, self_review_reason = map(
+        replace_surrogates,
+        (
+            theme,
+            business_context,
+            frameworks,
+            name,
+            prepared_by,
+            self_review_reason,
+        ),
     )
     name = name or f"{theme[:40]} audit"
     created_at = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
@@ -597,6 +651,8 @@ def _create_and_launch(
             prepared_by,
             require_review_decisions=True,
             identity_source=identity_source,
+            self_review=self_review,
+            self_review_reason=self_review_reason,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -637,6 +693,8 @@ def _create_and_launch(
         needs_input=False,
         created_at=created_at,
         prepared_by=flow.state.prepared_by,
+        self_review=flow.self_review_enabled(),
+        self_review_reason=flow.self_review_reason(),
     )
 
 
@@ -769,6 +827,8 @@ def _submit_phase(session_id: str, phase: int) -> str:
 def _summary(
     session_id: str, data: dict[str, Any], status: str, needs_input: bool = False
 ) -> SessionSummary:
+    flow = get_flow(session_id)
+    self_review, self_review_reason = _self_review(data, flow)
     return SessionSummary(
         session_id=session_id,
         name=data.get("name", session_id),
@@ -776,7 +836,9 @@ def _summary(
         phase=_phase_from_status(status),
         needs_input=needs_input,
         created_at=data.get("created_at", ""),
-        prepared_by=_prepared_by(data, get_flow(session_id)),
+        prepared_by=_prepared_by(data, flow),
+        self_review=self_review,
+        self_review_reason=self_review_reason,
     )
 
 

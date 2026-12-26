@@ -457,6 +457,7 @@ def build_decision(
     subject_type: str | None = None,
     supersedes: str | None = None,
     identity_source: str = policy.DEFAULT_IDENTITY_SOURCE,
+    self_review: bool = False,
     now: str | None = None,
 ) -> ReviewDecision:
     """Validate a decision request against policy and the current drafts.
@@ -497,7 +498,9 @@ def build_decision(
     if violation:
         raise DecisionConflictError(violation)
     for preparer in preparers:
-        violation = policy.decision_sod_violation(dtype.value, decided_by, preparer)
+        violation = policy.decision_sod_violation(
+            dtype.value, decided_by, preparer, self_review=self_review
+        )
         if violation:
             raise SegregationOfDutiesError(violation)
 
