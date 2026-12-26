@@ -79,10 +79,6 @@ class InvalidTransitionError(Exception):
         self.target = target
 
 
-# Alias — callers (API, UI) may refer to the shorter name.
-InvalidTransition = InvalidTransitionError
-
-
 def _running(phase: int) -> AuditStatus:
     return AuditStatus(f"RUNNING_PHASE_{phase}")
 
@@ -159,27 +155,12 @@ class AuditStateMachine:
     def complete_phase_1(self) -> None:
         self.complete_phase(1)
 
-    def reject_phase_1(self) -> None:
-        self.reject_phase(1)
-
-    def error_phase_1(self) -> None:
-        self.error_phase(1)
-
-    def retry_phase_1(self) -> None:
-        self.retry_phase(1)
-
     # Phase 2
     def approve_gate_1(self) -> None:
         self._transition(AuditStatus.RUNNING_PHASE_2, AuditStatus.WAITING_HUMAN_GATE_1)
 
     def complete_phase_2(self) -> None:
         self.complete_phase(2)
-
-    def reject_phase_2(self) -> None:
-        self.reject_phase(2)
-
-    def error_phase_2(self) -> None:
-        self.error_phase(2)
 
     def retry_phase_2(self) -> None:
         self.retry_phase(2)
@@ -190,15 +171,6 @@ class AuditStateMachine:
 
     def complete_phase_3(self) -> None:
         self.complete_phase(3)
-
-    def reject_phase_3(self) -> None:
-        self.reject_phase(3)
-
-    def error_phase_3(self) -> None:
-        self.error_phase(3)
-
-    def retry_phase_3(self) -> None:
-        self.retry_phase(3)
 
     def approve_gate_3(self) -> None:
         self._transition(AuditStatus.COMPLETED, AuditStatus.WAITING_HUMAN_GATE_3)
