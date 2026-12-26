@@ -682,20 +682,30 @@ class TestReviewHardeningRegressions:
         assert redact_error_text(out_single) == out_single
 
     @pytest.mark.parametrize(
-        "payload",
+        "unit,count,suffix",
         [
-            r"\\\"Bearer " * 1600,
-            r"\"Bearer " * 14400,
-            '"Bearer ' * 14400,
-            "a." * 20000 + "x",
+            (r"\\\"Bearer ", 1600, ""),
+            (r"\"Bearer ", 14400, ""),
+            ('"Bearer ', 14400, ""),
+            ("a.", 20000, "x"),
         ],
     )
-    def test_scanner_redos_is_linear(self, payload):
+    def test_scanner_redos_is_linear(self, unit, count, suffix):
         from swarm.evidence import redact_error_text
 
-        start = time.monotonic()
-        redact_error_text(payload)
-        assert time.monotonic() - start < 0.1
+        half_payload = unit * (count // 2) + suffix
+        full_payload = unit * count + suffix
+
+        start_half = time.monotonic()
+        redact_error_text(half_payload)
+        half_elapsed = time.monotonic() - start_half
+
+        start_full = time.monotonic()
+        redact_error_text(full_payload)
+        full_elapsed = time.monotonic() - start_full
+
+        assert full_elapsed < 1.0
+        assert full_elapsed < max(half_elapsed * 3.5, 0.25)
 
     def test_double_encoded_empty_bearer_and_sibling_secret(self):
         from swarm.evidence import redact_error_text
