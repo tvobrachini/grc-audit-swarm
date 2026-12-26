@@ -55,13 +55,18 @@ class ApprovalMissingError(ReviewBlockedError):
     """A gate cannot be approved without the approvals of the earlier gates."""
 
 
-# Single-letter visual homoglyphs mapped to ASCII Latin after casefold, once
-# before NFKD (compatibility forms such as Greek lunate sigma decompose to a
-# non-lookalike) and again after it. Within Cyrillic and Greek each source
-# letter maps to a distinct target, so distinct names in either script do not
-# collide. Latin/IPA entries fold lookalike letters into their Latin base.
-# Distinct Latin Extended letters (ø, ł, đ, …) are deliberately not folded:
-# they are real letters in their languages, not compatibility lookalikes.
+# Mapped before NFKD because NFKD turns Greek lunate sigma into final/capital
+# sigma, losing the Latin "c" lookalike before _CONFUSABLES runs.
+_PRE_NFKD_CONFUSABLES = str.maketrans({"ϲ": "c", "Ϲ": "c"})
+
+# Single-letter visual homoglyphs mapped to ASCII Latin after NFKD, mark
+# stripping, and casefold. Within Cyrillic and Greek each source letter maps
+# to a distinct target, so distinct non-decomposing names in either script do
+# not collide (NFKD-decomposing Cyrillic letters such as й/и, ї/і, ў/у, ё/е,
+# ѓ/г, ќ/к fold with their base letter because their combining diacritics are
+# in _IGNORED_MARK_RANGES). Latin/IPA entries fold lookalike letters into their
+# Latin base. Distinct Latin Extended letters (ø, ł, đ, …) are deliberately not
+# folded: they are real letters in their languages, not compatibility lookalikes.
 _CONFUSABLES = str.maketrans(
     {
         # Cyrillic
@@ -111,6 +116,19 @@ _CONFUSABLES = str.maketrans(
 )
 
 _IGNORED_CATEGORIES = frozenset({"Cf", "Cc"})
+# Invisible fillers, variation selectors, and blank characters outside Cf/Cc
+# (Hangul/Braille fillers are Lo/So; variation selectors are Mn).
+_IGNORED_INVISIBLE_RANGES = (
+    (0x115F, 0x1160),  # Hangul Choseong/Jungseong Filler
+    (0x17B4, 0x17B5),  # Khmer Vowel Inherent Aq/Aa
+    (0x180B, 0x180D),  # Mongolian Free Variation Selectors 1-3
+    (0x180F, 0x180F),  # Mongolian Free Variation Selector 4
+    (0x2800, 0x2800),  # Braille Pattern Blank
+    (0x3164, 0x3164),  # Hangul Filler
+    (0xFE00, 0xFE0F),  # Variation Selectors
+    (0xFFA0, 0xFFA0),  # Halfwidth Hangul Filler
+    (0xE0100, 0xE01EF),  # Variation Selectors Supplement
+)
 # Combining marks are ignored only where they are diacritics layered on a
 # Latin/Greek/Cyrillic letter and the accent is not identity. Kana voicing
 # marks (U+3099/U+309A), Arabic hamza/marks, Hebrew points and Indic nukta or
@@ -123,9 +141,9 @@ _IGNORED_MARK_RANGES = (
 )
 
 
-def _is_ignored_diacritic(ch: str) -> bool:
+def _in_ranges(ch: str, ranges: tuple[tuple[int, int], ...]) -> bool:
     codepoint = ord(ch)
-    return any(lo <= codepoint <= hi for lo, hi in _IGNORED_MARK_RANGES)
+    return any(lo <= codepoint <= hi for lo, hi in ranges)
 
 
 def normalise_identity(value: str | None) -> str:
@@ -133,33 +151,42 @@ def normalise_identity(value: str | None) -> str:
 
     Ignores case, extra whitespace, punctuation (such as trailing dots),
     invisible format/control characters (zero-width spaces, BOM, soft hyphen),
+    invisible fillers and variation selectors (Hangul/Braille blanks, Khmer
+    inherent vowels, Mongolian/Unicode variation selectors),
     Latin/Greek/Cyrillic combining diacritics, compatibility variants (NFKD),
-    and single-letter lookalikes from Cyrillic, Greek, Latin/IPA. Distinct
-    Latin Extended letters (ø, ł, đ, …) are preserved. Combining marks that
-    distinguish names in other scripts (kana voicing, Arabic hamza, Hebrew
-    points, Indic nukta and vowel signs) are also preserved.
+    and single-letter lookalikes from Cyrillic, Greek, Latin/IPA. Non-decomposing
+    distinct Cyrillic letters (such as ``ү``/``у`` and ``һ``/``н``) and distinct
+    Latin Extended letters (``ø``, ``ł``, ``đ``, …) are preserved; NFKD-decomposing
+    Cyrillic letters with combining diacritics (such as ``й``/``и``, ``ї``/``і``,
+    ``ў``/``у``, ``ё``/``е``, ``ѓ``/``г``, ``ќ``/``к``) fold with their base
+    letter. Combining marks that distinguish names in other scripts (kana
+    voicing, Arabic hamza, Hebrew points, Indic nukta and vowel signs) are
+    also preserved.
     """
     if not isinstance(value, str):
         return ""
-    # Translate once before NFKD too: compatibility forms such as Greek lunate
-    # sigma (ϲ -> ς, then casefolded to σ) otherwise lose their lookalike.
-    pre_mapped = value.casefold().translate(_CONFUSABLES)
-    decomposed = unicodedata.normalize("NFKD", pre_mapped).casefold()
+    # Map Greek lunate sigma before NFKD so it is not decomposed away; do not
+    # casefold until after combining marks are stripped (otherwise U+0345 turns
+    # into Greek iota before the Mn filter runs).
+    pre_mapped = value.translate(_PRE_NFKD_CONFUSABLES)
+    decomposed = unicodedata.normalize("NFKD", pre_mapped)
     chars: list[str] = []
     for ch in decomposed:
         if ch.isspace():
             chars.append(" ")
             continue
+        if _in_ranges(ch, _IGNORED_INVISIBLE_RANGES):
+            continue
         cat = unicodedata.category(ch)
         if cat in _IGNORED_CATEGORIES:
             continue
-        if cat == "Mn" and _is_ignored_diacritic(ch):
+        if cat == "Mn" and _in_ranges(ch, _IGNORED_MARK_RANGES):
             continue
         if cat.startswith("P"):
             chars.append(" ")
             continue
         chars.append(ch)
-    return " ".join("".join(chars).split()).translate(_CONFUSABLES)
+    return " ".join("".join(chars).split()).casefold().translate(_CONFUSABLES)
 
 
 def has_identity_content(value: str | None) -> bool:

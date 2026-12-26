@@ -223,6 +223,27 @@ def test_registry_rejects_symbol_only_names_on_edit(tmp_path):
             },
             "no name",
         ),
+        *[
+            (
+                {
+                    "version": 1,
+                    "reviewers": [
+                        {"name": bad, "token_hash": "sha256:" + "a" * 64},
+                    ],
+                },
+                "no name",
+            )
+            for bad in (
+                "\u3164",
+                "\uffa0",
+                "\u115f",
+                "\u1160",
+                "\u2800",
+                "\ufe0f",
+                "\u0345",
+                "\u037a",
+            )
+        ],
         (
             {
                 "version": 1,

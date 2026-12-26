@@ -305,6 +305,18 @@ class TestSegregationOfDuties:
             ("Alice", "Ali\u00adce"),
             ("Alice", "Alice\u2060"),
             ("Alice", "Alice\x00"),
+            # Invisible fillers, variation selectors, blank glyphs, and U+0345
+            ("Alice", "Alice\ufe0f"),
+            ("Alice", "Alice\ufe00"),
+            ("Alice", "Alice\U000e0100"),
+            ("Alice", "Alice\u180b"),
+            ("Alice", "Alice\u17b4"),
+            ("Alice", "Alice\u3164"),
+            ("Alice", "Alice\uffa0"),
+            ("Alice", "Alice\u115f"),
+            ("Alice", "Alice\u1160"),
+            ("Alice", "Alice\u2800"),
+            ("Alice", "Alice\u0345"),
             # Lookalike letters, compatibility forms and accents
             ("Alice", "\u0410lice"),  # Cyrillic А
             ("Alice", "Alic\u0435"),  # Cyrillic е
@@ -401,8 +413,26 @@ class TestSegregationOfDuties:
         flow.finalize_audit("Bob")
         assert flow.state.status == "COMPLETED"
 
-    @pytest.mark.parametrize("blank", ["\u200b", "\ufeff", ".", "...", " . \u200b "])
+    @pytest.mark.parametrize(
+        "blank",
+        [
+            "\u200b",
+            "\ufeff",
+            ".",
+            "...",
+            " . \u200b ",
+            "\u3164",
+            "\uffa0",
+            "\u115f",
+            "\u1160",
+            "\u2800",
+            "\ufe0f",
+            "\u0345",
+            "\u037a",
+        ],
+    )
     def test_invisible_or_punctuation_only_identity_rejected(self, blank):
+        assert not has_identity_content(blank)
         with pytest.raises(ValueError):
             AuditFlow().record_preparer(blank)
         flow = _at_gate(1)
