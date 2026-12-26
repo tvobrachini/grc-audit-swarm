@@ -118,3 +118,10 @@ class AuditState(BaseModel):
     # through the API, and recorded in its ``audit_created`` trail entry.
     # False for audits created before decisions existed.
     review_decisions_required: bool = False
+
+    # Explicit self-review mode (review_policy; DECISIONS.md ADR-015). Chosen
+    # at audit creation with a written reason and recorded in the chained
+    # ``audit_created`` trail entry; never toggled later. False (two-person
+    # rule) for every audit created before this field existed.
+    self_review: bool = False
+    self_review_reason: str = ""

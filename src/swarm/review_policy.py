@@ -14,6 +14,7 @@ through :func:`sod_violation`.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -32,6 +33,14 @@ GATE_LABELS = {
     2: "Gate 2 (Fieldwork)",
     3: "Gate 3 (Reporting)",
 }
+
+# Longest accepted self-review reason (the same limit is enforced by the API
+# and mirrored in the New Audit form).
+MAX_SELF_REVIEW_REASON = 4000
+
+# Marker the trail uses for an action the preparer took on their own audit in
+# self-review mode.
+SELF_REVIEWED_FIELD = "self_reviewed"
 
 
 class ReviewBlockedError(Exception):
@@ -92,6 +101,8 @@ def sod_violation(
     prepared_by: str | None,
     trail: Iterable[Mapping[str, Any]],
     gate: int | None = None,
+    *,
+    self_review: bool = False,
 ) -> str | None:
     """Return why ``human_id`` may not perform ``action``, or None if allowed.
 
@@ -102,7 +113,14 @@ def sod_violation(
          rule cannot apply to them.
       2. For a gate approval, the approver must differ from the approver of
          each gate listed in ``DISTINCT_APPROVER_GATES[gate]``.
+
+    ``self_review`` skips both rules for an audit that was explicitly created
+    in self-review mode with a recorded reason (``AuditFlow.record_preparer``);
+    every action so taken is marked ``self_reviewed`` in the trail and the
+    report carries the IIA 15.1 disclosure. The default remains two-person.
     """
+    if self_review:
+        return None
     if action in PREPARER_EXCLUDED_ACTIONS and same_person(human_id, prepared_by):
         return (
             f"Segregation of duties: '{human_id}' prepared this audit and cannot "
@@ -229,9 +247,20 @@ REVIEWER_CHANGE_RATE_PUBLISHED = False
 
 
 def decision_sod_violation(
-    decision_type: str, human_id: str, prepared_by: str | None
+    decision_type: str,
+    human_id: str,
+    prepared_by: str | None,
+    *,
+    self_review: bool = False,
 ) -> str | None:
-    """Why ``human_id`` may not record ``decision_type``, or None."""
+    """Why ``human_id`` may not record ``decision_type``, or None.
+
+    ``self_review`` skips the preparer exclusion for an audit explicitly in
+    self-review mode; the decision's trail entry is then marked
+    ``self_reviewed``. The default remains two-person.
+    """
+    if self_review:
+        return None
     if decision_type in PREPARER_EXCLUDED_DECISIONS and same_person(
         human_id, prepared_by
     ):
@@ -240,6 +269,57 @@ def decision_sod_violation(
             f"record a '{decision_type}' decision on it. A reviewer must."
         )
     return None
+
+
+def self_review_reason_problem(reason: Any, self_review: bool = True) -> str | None:
+    """Why ``reason`` is not acceptable for a creation request, or None.
+
+    A self-review audit needs a written reason: not blank, within
+    ``MAX_SELF_REVIEW_REASON``, with at least one letter or digit (not
+    punctuation or invisible characters only), and no control/format
+    characters other than ordinary whitespace. With self-review off a reason
+    is refused rather than silently ignored.
+    """
+    if not isinstance(reason, str):
+        reason = ""
+    if not self_review:
+        if reason.strip():
+            return (
+                "self_review_reason is only allowed when self_review is true; "
+                "omit it or turn self-review mode on."
+            )
+        return None
+    text = reason.strip()
+    if not text:
+        return "self_review_reason is required when self-review mode is on"
+    if len(text) > MAX_SELF_REVIEW_REASON:
+        return f"self_review_reason must be at most {MAX_SELF_REVIEW_REASON} characters"
+    for ch in text:
+        if ch in "\n\r\t ":
+            continue
+        if unicodedata.category(ch).startswith("C"):
+            return "self_review_reason must not contain invisible or control characters"
+    if not any(ch.isalnum() for ch in text):
+        return (
+            "self_review_reason must say, in words, why self-review mode is "
+            "used — punctuation alone is not a reason"
+        )
+    return None
+
+
+def self_review_disclosure(reason: str) -> str:
+    """Factual IIA 15.1 disclosure carried by reports of self-review audits.
+
+    The wording is the implementation default; the audit owner may adjust it.
+    """
+    text = " ".join(str(reason or "").split())
+    return (
+        "Self-review mode was enabled when this audit was created. The preparer "
+        "of the audit also acted as its reviewer and approver: the preparer and "
+        "approver were the same person. Reason recorded at creation: "
+        f"{text or '(not recorded)'}. This is disclosed under IIA Global Internal "
+        "Audit Standards 15.1."
+    )
 
 
 def decision_status_violation(decision_type: str, status: str) -> str | None:
