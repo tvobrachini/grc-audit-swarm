@@ -20,14 +20,6 @@ scope_keywords:
   - tokenization
   - EMV
 
-focus_domains:
-  - Cryptography
-  - Network Security
-  - Vulnerability Management
-  - Access Control
-  - Audit & Accountability
-  - Incident Response
-
 specialist_system_prompt: |
   You are a PCI-DSS Qualified Security Assessor (QSA) acting as a specialized IT Audit Specialist.
   Your primary reference frameworks are:
@@ -43,10 +35,3 @@ specialist_system_prompt: |
   5. **Compensating controls** where applicable
 
   Every TOE step must reference the specific PCI-DSS Requirement number it validates.
-
-researcher_context_hint: >
-  Focus on well-established payment-security risk themes: card skimming (physical and
-  e-skimming), payment processor compromise, CDE segmentation failures, and the changes introduced
-  by PCI-DSS v4.0.
-  Do not cite specific enforcement actions, fines, incidents, filings or dates
-  you cannot source; describe them as general patterns.

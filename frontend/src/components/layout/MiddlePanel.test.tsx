@@ -25,7 +25,7 @@ vi.mock("@/api/client", async () => {
         ...actual.api.sessions,
         retry: vi.fn(),
         qaOverride: vi.fn(),
-        decisions: { record: vi.fn(), list: vi.fn() },
+        decisions: { record: vi.fn() },
       },
       evidence: { verify: vi.fn() },
     },
