@@ -271,17 +271,20 @@ def decision_sod_violation(
     return None
 
 
+_INVISIBLE_FILLERS = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0"})
+
+
 def self_review_reason_problem(reason: Any, self_review: bool = True) -> str | None:
     """Why ``reason`` is not acceptable for a creation request, or None.
 
     A self-review audit needs a written reason: not blank, within
     ``MAX_SELF_REVIEW_REASON``, with at least one letter or digit (not
     punctuation or invisible characters only), and no control/format
-    characters other than ordinary whitespace. With self-review off a reason
-    is refused rather than silently ignored.
+    characters or invisible Hangul fillers other than ordinary whitespace.
+    With self-review off a reason is refused rather than silently ignored.
     """
     if not isinstance(reason, str):
-        reason = ""
+        return "self_review_reason must be a string"
     if not self_review:
         if reason.strip():
             return (
@@ -297,7 +300,7 @@ def self_review_reason_problem(reason: Any, self_review: bool = True) -> str | N
     for ch in text:
         if ch in "\n\r\t ":
             continue
-        if unicodedata.category(ch).startswith("C"):
+        if ch in _INVISIBLE_FILLERS or unicodedata.category(ch).startswith("C"):
             return "self_review_reason must not contain invisible or control characters"
     if not any(ch.isalnum() for ch in text):
         return (
@@ -314,11 +317,11 @@ def self_review_disclosure(reason: str) -> str:
     """
     text = " ".join(str(reason or "").split())
     return (
-        "Self-review mode was enabled when this audit was created. The preparer "
-        "of the audit also acted as its reviewer and approver: the preparer and "
-        "approver were the same person. Reason recorded at creation: "
-        f"{text or '(not recorded)'}. This is disclosed under IIA Global Internal "
-        "Audit Standards 15.1."
+        "Self-review mode was enabled when this audit was created, allowing "
+        "the preparer to review and approve work and the same person to "
+        "approve Gates 2 and 3. Reason recorded at creation: "
+        f"{text or '(not recorded)'}. This is disclosed under IIA Global "
+        "Internal Audit Standards 15.1."
     )
 
 

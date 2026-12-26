@@ -473,17 +473,16 @@ class AuditFlow:
         """
         prepared_by = _require_text(prepared_by, "prepared_by")
         identity_source = _identity_source(identity_source)
-        if self.state.prepared_by:
+        if self.state.prepared_by or any(
+            e.get("action") == "audit_created" for e in self.state.approval_trail
+        ):
             raise ValueError("prepared_by is already set for this audit")
-        self_review = bool(self_review)
+        if not isinstance(self_review, bool):
+            raise ValueError("self_review must be a boolean")
         problem = self_review_reason_problem(self_review_reason, self_review)
         if problem:
             raise ValueError(problem)
-        reason_clean = (
-            self_review_reason.strip()
-            if self_review and isinstance(self_review_reason, str)
-            else ""
-        )
+        reason_clean = self_review_reason.strip() if self_review else ""
         self.state.prepared_by = prepared_by
         self.state.self_review = self_review
         self.state.self_review_reason = reason_clean
@@ -519,28 +518,31 @@ class AuditFlow:
     def self_review_enabled(self) -> bool:
         """Whether this audit was created in explicit self-review mode (ADR-015).
 
-        The chained ``audit_created`` entry is authoritative when present, so
-        editing the stored flag cannot turn self-review on for a two-person
-        audit (or off for a self-review one). For hand-built state without an
-        ``audit_created`` entry the stored flag is used; legacy audits default
-        to False.
+        The first ``audit_created`` entry is authoritative when present, so
+        neither editing the stored flag nor appending a second ``audit_created``
+        entry can turn self-review on for a two-person audit (or off for a
+        self-review one). Legacy trails with entries but no ``audit_created``
+        entry stay two-person even if ``state.self_review`` is edited. Only
+        hand-built state with an empty trail falls back to the stored flag.
         """
         created = [
             e for e in self.state.approval_trail if e.get("action") == "audit_created"
         ]
         if created:
-            return any(e.get("self_review") == "true" for e in created)
-        return bool(self.state.self_review)
+            return created[0].get("self_review") == "true"
+        if self.state.approval_trail:
+            return False
+        return self.state.self_review is True
 
     def self_review_reason(self) -> str:
         """The self-review reason recorded at creation ("" when off)."""
         if not self.self_review_enabled():
             return ""
-        for e in reversed(self.state.approval_trail):
-            if e.get("action") == "audit_created" and e.get("self_review") == "true":
-                recorded = e.get("self_review_reason") or ""
-                if recorded:
-                    return str(recorded)
+        created = [
+            e for e in self.state.approval_trail if e.get("action") == "audit_created"
+        ]
+        if created:
+            return str(created[0].get("self_review_reason") or "")
         return self.state.self_review_reason
 
     def decision_context(self) -> DecisionContext:
@@ -1689,12 +1691,17 @@ class AuditFlow:
         if not ok:
             return
 
+        sod_note = (
+            "Self-review mode is enabled for this audit; any self-reviewed "
+            "action is marked in the trail and disclosed under IIA 15.1."
+            if self.self_review_enabled()
+            else "Gate 3 must be approved by someone other than the Gate 2 approver."
+        )
         self.state.current_human_dossier = (
             "Reporting complete: the final report passed the tone QA review. "
             "Review the report and the proposed deficiency classifications (a "
             "draft for your judgement), then approve Gate 3 to complete the "
-            "audit. Gate 3 must be approved by someone other than the Gate 2 "
-            "approver."
+            f"audit. {sod_note}"
         )
         if self.review_decisions_required():
             self.state.current_human_dossier += (

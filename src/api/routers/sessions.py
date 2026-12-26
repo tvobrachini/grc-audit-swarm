@@ -170,25 +170,16 @@ def _self_review(data: dict[str, Any], flow: AuditFlow | None) -> tuple[bool, st
     if flow is not None:
         return flow.self_review_enabled(), flow.self_review_reason()
     snapshot = data.get("state_snapshot") or {}
-    created = [
-        e
-        for e in snapshot.get("approval_trail") or []
-        if e.get("action") == "audit_created"
-    ]
+    trail = snapshot.get("approval_trail") or []
+    created = [e for e in trail if e.get("action") == "audit_created"]
     if created:
-        enabled = any(e.get("self_review") == "true" for e in created)
-        if not enabled:
+        first = created[0]
+        if first.get("self_review") != "true":
             return False, ""
-        reason = next(
-            (
-                str(e.get("self_review_reason") or "")
-                for e in reversed(created)
-                if e.get("self_review") == "true" and e.get("self_review_reason")
-            ),
-            "",
-        )
-        return True, reason or str(snapshot.get("self_review_reason") or "")
-    if snapshot.get("self_review"):
+        return True, str(first.get("self_review_reason") or "")
+    if trail:
+        return False, ""
+    if snapshot.get("self_review") is True:
         return True, str(snapshot.get("self_review_reason") or "")
     return False, ""
 
