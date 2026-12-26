@@ -196,6 +196,15 @@ class TestApproveIdempotency:
         executor.submit.assert_not_called()
         assert get_flow(sid).state.status == "WAITING_HUMAN_GATE_1"
 
+    @pytest.mark.parametrize("bad", ["\u200b", ".", "...", "$", "+", "😀"])
+    def test_approver_without_letters_or_digits_is_422(self, client, executor, bad):
+        sid = _new_session("WAITING_HUMAN_GATE_1")
+        resp = _approve(client, sid, human=bad)
+        assert resp.status_code == 422
+        assert "letter or digit" in resp.json()["detail"]
+        executor.submit.assert_not_called()
+        assert get_flow(sid).state.status == "WAITING_HUMAN_GATE_1"
+
     def test_session_without_flow_is_404(self, client, executor):
         sid = f"sess-{uuid.uuid4()}"
         session_manager.save_session(sid, "Empty", "ctx")  # no snapshot
@@ -260,6 +269,20 @@ class TestRetryEndpoint:
         resp = client.post(f"/api/sessions/{sid}/retry", headers=AUTH, json=body)
         assert resp.status_code == 422
 
+    @pytest.mark.parametrize("bad", ["\u200b", ".", "...", "$", "+", "😀"])
+    def test_retry_identity_without_letters_or_digits_is_422(
+        self, client, executor, bad
+    ):
+        sid = _new_session("ERROR_PHASE_1", racm=False)
+        resp = client.post(
+            f"/api/sessions/{sid}/retry",
+            headers=AUTH,
+            json={"phase": 1, "human_id": bad},
+        )
+        assert resp.status_code == 422
+        assert "letter or digit" in resp.json()["detail"]
+        executor.submit.assert_not_called()
+
     def test_missing_session_is_404(self, client, executor):
         resp = client.post(
             "/api/sessions/nope/retry",
@@ -312,6 +335,16 @@ class TestQAOverrideEndpoint:
         sid = _new_session("QA_REJECTED_PHASE_1")
         assert self._override(client, sid, reason="").status_code == 422
         assert self._override(client, sid, reason="   ").status_code == 422
+        assert get_flow(sid).state.status == "QA_REJECTED_PHASE_1"
+
+    @pytest.mark.parametrize("bad", ["\u200b", ".", "...", "$", "+", "😀"])
+    def test_override_identity_without_letters_or_digits_is_422(
+        self, client, executor, bad
+    ):
+        sid = _new_session("QA_REJECTED_PHASE_1")
+        resp = self._override(client, sid, human_id=bad)
+        assert resp.status_code == 422
+        assert "letter or digit" in resp.json()["detail"]
         assert get_flow(sid).state.status == "QA_REJECTED_PHASE_1"
 
 

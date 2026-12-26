@@ -135,6 +135,10 @@ def _info_rows(ctx: ExportContext, phase: int, notes: list[str]) -> list[list[st
         [f"{_PHASE_LABELS[phase]} artifact", ctx.artifact_state(phase)],
         ["Exported at (UTC)", datetime.now(UTC).isoformat(timespec="seconds")],
     ]
+    if ctx.self_review:
+        # _write_sheet applies sanitize_cell to every cell in these rows.
+        rows.append(["Self-review mode", "Enabled at creation (IIA 15.1)"])
+        rows.append(["Self-review reason", ctx.self_review_reason])
     rows.extend(["Note", n] for n in notes)
     return rows
 

@@ -156,6 +156,10 @@ def _make_mock_flow(status="WAITING_FOR_SCOPE"):
     flow.state.approval_trail = []
     flow.state.qa_rejection_reason = None
     flow.state.prepared_by = "preparer"
+    flow.state.self_review = False
+    flow.state.self_review_reason = ""
+    flow.self_review_enabled.return_value = False
+    flow.self_review_reason.return_value = ""
     flow.state.model_dump.return_value = {"status": status}
     return flow
 

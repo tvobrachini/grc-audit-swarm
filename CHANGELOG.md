@@ -5,11 +5,13 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 ## Unreleased
 
 **Self-review mode**
-- Added explicit opt-in self-review mode chosen at audit creation (`self_review: true` with a required, bounded `self_review_reason`; up to 4,000 characters, at least one letter or digit, no invisible or control characters other than whitespace). Supplying a reason with self-review off is rejected (422). Two-person review remains the default, and legacy audits without the new fields load unchanged.
-- The mode and reason are stored in the hash-chained `audit_created` trail entry, which is authoritative so neither can be toggled after creation.
-- In self-review mode, the preparer may approve Gates 1–3, override QA rejections, return work for rework, and record reviewer decisions (for both declared and per-reviewer-token identities); `normalise_identity` is used for same-person matching. Each such review action by the preparer is stamped `self_reviewed: "true"` in the trail and covered by the hash chain. `retry` and actions by other reviewers are not stamped.
-- `report.md`, `oscal.json`, and the report view show a factual IIA 15.1 disclosure naming the same-person fact and the creation reason when self-review is on (default wording pending owner sign-off, ADR-015), and omit it when off.
-- The New Audit modal adds a checkbox (off by default) and conditional reason field with accessible validation. The session header, approval gate, report view, and audit trail pane reflect self-review mode, approvals, and disclosure.
+- Added explicit opt-in self-review mode chosen at audit creation (`self_review: true` with a required, bounded `self_review_reason`; a string up to 4,000 characters, at least one letter or digit, no invisible or control characters or Hangul fillers other than whitespace). Supplying a reason with self-review off is rejected (422). Two-person review remains the default, and legacy audits without the new fields load unchanged.
+- The mode and reason are stored in the hash-chained `audit_created` trail entry; the first `audit_created` entry is authoritative (without falling back to mutable state fields), so neither can be toggled or overwritten after creation.
+- In self-review mode, the preparer may approve Gates 1–3, override QA rejections, return work for rework, and record reviewer decisions (for both declared and per-reviewer-token identities); `normalise_identity` is used for same-person matching. Each such review action by the preparer is stamped `self_reviewed: "true"` in the trail and covered by the hash chain. `retry`, `audit_created`, and actions by other reviewers are not stamped.
+- `report.md` and `oscal.json` show a factual IIA 15.1 disclosure stating that self-review mode was enabled and recording the creation reason (default wording pending owner sign-off, ADR-015), and `racm.xlsx` / `working-papers.xlsx` include `Self-review mode` and `Self-review reason` rows on their info sheets. Audits with self-review off omit them.
+
+**Removed unused code**
+- Deleted the optional System-1 decision engine (`src/swarm/decision_engine.py`) and its `typesafe` extra, the unused sampling tables and seeded selection, the PoLL jury and cross-family selector helpers, the unused probe, line-indexed quote, surgical-retry, research-hint and state-machine alias helpers, and the unused frontend CSS and API wrappers. The AICPA minimum sample-size floor, model-family detection and disjoint-family check stay.
 
 **Client evidence and models**
 - Evidence from a real AWS account or a scanner file goes to a model only with `ALLOW_CLIENT_EVIDENCE_TO_LLM=1`. Without it, Fieldwork stops in `ERROR_PHASE_2` before AWS or the file is read, and Reporting on such evidence stops too. The gateway checks again before every request. This applies to local models as well.
@@ -69,6 +71,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Fieldwork at Gate 3**
 - At Gate 3 and after completion the UI switches between Report, Fieldwork and Plan. Findings, evidence quotes, saved decisions and the RACM are readable there; Gate 3 is still approved on the report. Unsaved text in the report's forms is kept.
 - A summary above the report lists quotes that do not verify in the vault now, a QA override of the fieldwork and controls without a working paper, with links to the findings. It says so when the working papers, the plan or an old override could not be checked.
+- A damaged stored plan or working papers no longer crashes the weak-evidence summary or the findings board.
 - `report.md` has a section "Evidence Quotes Not Verified or Accepted by Override", with one line per control, or a line saying the working papers could not be read. It is left out when there is nothing to list.
 
 **Current models**
@@ -79,6 +82,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Spaces and newlines around an API key are ignored. A key with other characters that a header cannot hold is refused without showing it, and any run of 8 or more key characters in a provider's message is redacted, also when encoded.
 - The path, query and login of a base URL can hold a secret, so they are redacted in a provider's message, and a base URL that cannot be read is not quoted. `httpx` no longer logs the full URL of each request.
 - `evals/run.py` refuses an `--env-file` that does not exist, instead of ignoring it.
+
+**Error and log redaction**
+- Stored errors, QA rejection reasons, human dossiers, retry/override trail entries, phase error logs, and SSE/job error messages now share `redact_error_text` (`src/swarm/evidence.py`), replacing account IDs, AWS access key IDs (`AKIA`/`ASIA`/`ABIA`/`ACCA`), labelled AWS secret access keys and session tokens (`aws_secret_access_key`, `secret_access_key`, `SecretAccessKey`, `aws_session_token`, `session_token`, `SessionToken`), provider API keys (`sk-`, `gsk_`, `nvapi-`, `AIza`, `Bearer`), URL userinfo credentials, and sensitive query parameters (`api_key`, `apikey`, `x-api-key`, `x_api_key`, `access_token`, `auth_token`, `session_token`, `refresh_token`, `token`, `client_secret`, `secret`, `private_key`, `key`, `x-amz-security-token`, `x-amz-signature`, `x-amz-credential`, `sig`, `password`) with `[REDACTED]`.
 
 **Recovery**
 - An audit whose phase was running when the API stopped moves to `ERROR_PHASE_n` at the next start, with the reason, and can be retried. So does one whose phase job fails outside the crew, or whose result cannot be saved.
@@ -91,6 +97,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - One malformed stored session no longer breaks the audit list. It is left out of the list and logged.
 
 **Review findings**
+- Segregation-of-duties name comparisons (and duplicate checks in the reviewer-tokens registry) now ignore zero-width/invisible format and control characters, invisible fillers and variation selectors, Latin/Greek/Cyrillic combining diacritics, compatibility forms, Latin lookalike letters from Cyrillic/Greek (including Greek lunate sigma), and punctuation such as trailing dots; names that hold no letter or digit after normalisation are refused. Non-decomposing distinct Cyrillic letters (`ү`/`у`, `һ`/`н`) and kana/Arabic/Hebrew/Indic distinguishing marks are preserved, while NFKD-decomposing Cyrillic letters with combining diacritics (`й`/`и`, `ї`/`і`, `ў`/`у`, `ё`/`е`, `ѓ`/`г`, `ќ`/`к`) fold with their base letter.
 - The audit trail pane says "Different model family" where it said "Cross-Family PoLL": no jury runs.
 - Half of a surrogate pair in a new audit's text, or in its uploaded scope document, is replaced with U+FFFD. One already stored in an audit's name, theme, context, frameworks or preparer no longer makes the audit list or that audit fail with a 500. One inside a stored plan, working papers or report still does.
 - A scope limitation form left open closes when the audit leaves Gate 3.

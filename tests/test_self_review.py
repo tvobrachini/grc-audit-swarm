@@ -6,12 +6,14 @@ OSCAL, and never silently available: two-person review stays the default for
 every audit that does not opt in.
 """
 
+import io
 import json
 import os
 import sys
 import uuid
 from unittest.mock import MagicMock, patch
 
+import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
@@ -28,7 +30,13 @@ from flow_builders import (  # type: ignore[import-not-found]
     run_phase,
 )
 
-from api.exports import ExportContext, oscal_json, report_markdown
+from api.exports import (
+    ExportContext,
+    oscal_json,
+    racm_xlsx,
+    report_markdown,
+    working_papers_xlsx,
+)
 from api.job_store import get_flow, remove_flow, set_flow
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow, DecisionValidationError
@@ -36,6 +44,7 @@ from swarm.review_policy import (
     MAX_SELF_REVIEW_REASON,
     SegregationOfDutiesError,
     self_review_disclosure,
+    self_review_reason_problem,
 )
 from swarm.schema import QA_PushbackSchema
 from swarm.state.machine import AuditStateMachine, AuditStatus
@@ -307,6 +316,136 @@ class TestCreation:
         self_review.begin_phase_2(PREPARER)
         assert self_review.state.approval_trail[-1]["self_reviewed"] == "true"
 
+    def test_first_audit_created_is_authoritative_over_later_entries_and_state(
+        self, client
+    ):
+        # (a) Appended second audit_created cannot flip two-person -> self-review.
+        two_person = _at_gate(1, self_review=False)
+        two_person.state.approval_trail.append(
+            {
+                "gate": "Audit created",
+                "human": PREPARER,
+                "timestamp": "2026-01-01T00:01:00+00:00",
+                "action": "audit_created",
+                "self_review": "true",
+                "self_review_reason": "Injected later.",
+            }
+        )
+        assert two_person.self_review_enabled() is False
+        assert two_person.self_review_reason() == ""
+        with pytest.raises(SegregationOfDutiesError):
+            two_person.begin_phase_2(PREPARER)
+        sid_two = _store(two_person, cache=False)
+        detail_two = client.get(f"/api/sessions/{sid_two}", headers=AUTH).json()
+        assert detail_two["self_review"] is False
+        assert detail_two["self_review_reason"] == ""
+
+        # (a) Appended second audit_created cannot overwrite original reason.
+        self_review = _at_gate(1, self_review=True)
+        self_review.state.approval_trail.append(
+            {
+                "gate": "Audit created",
+                "human": PREPARER,
+                "timestamp": "2026-01-01T00:01:00+00:00",
+                "action": "audit_created",
+                "self_review": "true",
+                "self_review_reason": "Overwritten reason.",
+            }
+        )
+        assert self_review.self_review_enabled() is True
+        assert self_review.self_review_reason() == REASON
+        sid_sr = _store(self_review, cache=False)
+        detail_sr = client.get(f"/api/sessions/{sid_sr}", headers=AUTH).json()
+        assert detail_sr["self_review"] is True
+        assert detail_sr["self_review_reason"] == REASON
+
+        # (b) Missing reason on audit_created[0] never falls back to mutable state.
+        missing_reason = _at_gate(1, self_review=True)
+        missing_reason.state.approval_trail[0].pop("self_review_reason", None)
+        missing_reason.state.self_review_reason = "Spoofed state reason."
+        assert missing_reason.self_review_enabled() is True
+        assert missing_reason.self_review_reason() == ""
+        sid_mr = _store(missing_reason, cache=False)
+        detail_mr = client.get(f"/api/sessions/{sid_mr}", headers=AUTH).json()
+        assert detail_mr["self_review"] is True
+        assert detail_mr["self_review_reason"] == ""
+
+        # (c) Legacy audit with approvals and no audit_created ignores state flag.
+        legacy = AuditFlow(initial_status="WAITING_HUMAN_GATE_2")
+        legacy.state.self_review = True
+        legacy.state.self_review_reason = "Edited onto legacy audit."
+        legacy.state.approval_trail = [
+            {
+                "gate": "Gate 1 (Planning)",
+                "human": "Alice",
+                "timestamp": "2026-01-01T00:00:00+00:00",
+                "action": "gate_approval",
+            }
+        ]
+        assert legacy.self_review_enabled() is False
+        assert legacy.self_review_reason() == ""
+        sid_leg = _store(legacy, cache=False)
+        detail_leg = client.get(f"/api/sessions/{sid_leg}", headers=AUTH).json()
+        assert detail_leg["self_review"] is False
+        assert detail_leg["self_review_reason"] == ""
+
+        # (d) record_preparer refuses when audit_created exists even if prepared_by cleared.
+        cleared = _at_gate(1, self_review=False)
+        cleared.state.prepared_by = ""
+        with pytest.raises(ValueError, match="already set"):
+            cleared.record_preparer(
+                PREPARER, self_review=True, self_review_reason=REASON
+            )
+
+    @pytest.mark.parametrize("bad_flag", ["true", "false", "0", 1, 0, None])
+    def test_strict_boolean_self_review_checks(self, client, bad_flag):
+        flow = AuditFlow()
+        with pytest.raises(ValueError, match="boolean"):
+            flow.record_preparer(
+                PREPARER,
+                self_review=bad_flag,  # type: ignore[arg-type]
+                self_review_reason=REASON,
+            )
+
+        sid = f"strict-bool-{uuid.uuid4()}"
+        session_manager.save_session(
+            sid,
+            "Strict bool audit",
+            "ctx",
+            status="WAITING_FOR_SCOPE",
+            state_snapshot={
+                "status": "WAITING_FOR_SCOPE",
+                "self_review": bad_flag,
+                "self_review_reason": REASON,
+                "approval_trail": [],
+            },
+        )
+        detail = client.get(f"/api/sessions/{sid}", headers=AUTH).json()
+        assert detail["self_review"] is False
+        assert detail["self_review_reason"] == ""
+
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "\u115f",
+            "\u1160",
+            "\u3164",
+            "\uffa0",
+            "Solo auditor\u3164",
+            "Solo auditor\uffa0",
+            None,
+            123,
+            ["Solo practitioner."],
+        ],
+    )
+    def test_reason_validation_rejects_hangul_fillers_and_non_strings(self, reason):
+        assert self_review_reason_problem(reason, self_review=True) is not None
+        if not isinstance(reason, str):
+            assert (
+                self_review_reason_problem(reason, self_review=False)
+                == "self_review_reason must be a string"
+            )
+
 
 # ── Policy: default unchanged, explicit self-review relaxed and marked ───────
 
@@ -483,7 +622,7 @@ class TestDisclosure:
         )
         assert "Self-Review Disclosure (IIA 15.1)" in on
         assert REASON in on
-        assert "preparer and approver were the same person" in on
+        assert "allowing the preparer to review and approve work" in on
         assert "[self-reviewed:" in on
 
         off_trail = [dict(e) for e in trail]
@@ -533,7 +672,7 @@ class TestDisclosure:
         result_props = {p["name"]: p["value"] for p in result["props"]}
         assert result_props["self-review"] == "true"
         assert result_props["self-review-reason"] == REASON
-        assert "preparer and approver were the same person" in result["remarks"]
+        assert "allowing the preparer to review and approve work" in result["remarks"]
         metadata_remarks = doc["assessment-results"]["metadata"]["remarks"]
         assert "15.1" in metadata_remarks
         entries = result["assessment-log"]["entries"]
@@ -593,7 +732,7 @@ class TestDisclosure:
         assert report.status_code == 200, report.text
         assert "Self-Review Disclosure (IIA 15.1)" in report.text
         assert REASON in report.text
-        assert "preparer and approver were the same person" in report.text
+        assert "allowing the preparer to review and approve work" in report.text
         assert "[self-reviewed:" in report.text
 
         oscal = client.get(f"/api/sessions/{sid}/export/oscal.json", headers=AUTH)
@@ -618,9 +757,9 @@ class TestDisclosure:
 
     def test_policy_helpers_are_shared_with_disclosure(self):
         assert self_review_disclosure("  ") == (
-            "Self-review mode was enabled when this audit was created. The preparer "
-            "of the audit also acted as its reviewer and approver: the preparer and "
-            "approver were the same person. Reason recorded at creation: "
+            "Self-review mode was enabled when this audit was created, allowing "
+            "the preparer to review and approve work and the same person to "
+            "approve Gates 2 and 3. Reason recorded at creation: "
             "(not recorded). This is disclosed under IIA Global Internal Audit "
             "Standards 15.1."
         )
@@ -635,6 +774,71 @@ class TestDisclosure:
         md = report_markdown(make_report(), [], ctx)
         assert "## Self-Review Disclosure (IIA 15.1)" in md
         assert REASON in md
+
+    def test_xlsx_info_sheets_include_self_review_rows_only_when_on(self):
+        formula_reason = "=SUM(1,1) sole practitioner"
+        on_ctx = ExportContext(
+            "s1",
+            "Self audit",
+            "COMPLETED",
+            frozenset({1, 2, 3}),
+            self_review=True,
+            self_review_reason=formula_reason,
+        )
+        off_ctx = ExportContext(
+            "s1",
+            "Plain audit",
+            "COMPLETED",
+            frozenset({1, 2, 3}),
+        )
+
+        for data_on, data_off in (
+            (racm_xlsx(make_racm(), on_ctx), racm_xlsx(make_racm(), off_ctx)),
+            (
+                working_papers_xlsx(make_verified_papers(), on_ctx),
+                working_papers_xlsx(make_verified_papers(), off_ctx),
+            ),
+        ):
+            wb_on = openpyxl.load_workbook(io.BytesIO(data_on))
+            rows_on = {
+                row[0]: row[1]
+                for row in wb_on["Export Info"].iter_rows(values_only=True)
+                if row and row[0] is not None
+            }
+            assert rows_on["Self-review mode"] == "Enabled at creation (IIA 15.1)"
+            # Sanitized exactly once (not double-prefixed).
+            assert rows_on["Self-review reason"] == f"'{formula_reason}"
+
+            wb_off = openpyxl.load_workbook(io.BytesIO(data_off))
+            labels_off = {
+                row[0]
+                for row in wb_off["Export Info"].iter_rows(values_only=True)
+                if row and row[0] is not None
+            }
+            assert "Self-review mode" not in labels_off
+            assert "Self-review reason" not in labels_off
+
+    def test_generate_reporting_dossier_matches_self_review_mode(self):
+        sr_flow = _at_gate(2, self_review=True)
+        sr_flow.begin_phase_3(PREPARER)
+        run_phase(sr_flow, 3, [crew_result(3, APPROVED, make_report())])
+        assert "Self-review mode is enabled" in sr_flow.state.current_human_dossier
+        assert "IIA 15.1" in sr_flow.state.current_human_dossier
+        assert (
+            "someone other than the Gate 2 approver"
+            not in sr_flow.state.current_human_dossier
+        )
+
+        plain_flow = _at_gate(2, self_review=False)
+        plain_flow.begin_phase_3("Ivan In-Charge")
+        run_phase(plain_flow, 3, [crew_result(3, APPROVED, make_report())])
+        assert (
+            "someone other than the Gate 2 approver"
+            in plain_flow.state.current_human_dossier
+        )
+        assert (
+            "Self-review mode is enabled" not in plain_flow.state.current_human_dossier
+        )
 
     def test_decision_validation_still_requires_rationale_when_self_review(self):
         flow = _at_gate(2)

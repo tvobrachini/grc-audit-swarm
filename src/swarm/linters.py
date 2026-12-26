@@ -7,7 +7,7 @@ for the Audit Factory AI architecture, grounded in:
 * Authoritative Audit Standards:
   - IIA Global Internal Audit Standards (GIAS 2024/2025) Domains 13, 14 & 15
   - PCAOB AS 2201 (ICFR), AS 1105 (Audit Evidence), AS 1215 (Audit Documentation)
-  - AICPA AT-C Section 205 (SOC 2 Type I/II) & Audit Guide Sampling Tables
+  - AICPA AT-C Section 205 (SOC 2 Type I/II) & minimum sample-size floor
   - ISACA ITAF 4th Edition
 * Authoritative AI Research:
   - Gao et al. (EMNLP 2023 — ALCE), Min et al. (EMNLP 2023 — FActScore),
@@ -23,7 +23,6 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from enum import StrEnum
 
 from swarm.evidence import EvidenceAssuranceProtocol, vault_metadata
 from swarm.sampling import (
@@ -49,16 +48,6 @@ from swarm.schema import (
     WorkingPaperSchema,
 )
 
-
-class EvidenceHierarchyTier(StrEnum):
-    """PCAOB AS 1105 / IIA Standard 14.3 Evidence Reliability Hierarchy."""
-
-    TIER_1_SYSTEM_GENERATED = "Tier 1: System-generated / Cryptographically sealed"
-    TIER_2_EXTERNAL_DOCUMENTARY = "Tier 2: External / Independent documentary"
-    TIER_3_INTERNAL_DOCUMENTARY = "Tier 3: Internal documentary / Policy / Ticket"
-    TIER_4_INQUIRY_OBSERVATION = "Tier 4: Management inquiry / Uncorroborated statement"
-
-
 # Auditing standards govern the auditor, not the audited entity's controls (D13)
 _AUDITING_STANDARD_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bPCAOB\b", re.IGNORECASE),
@@ -68,24 +57,6 @@ _AUDITING_STANDARD_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bAT-C\s+\d{3}\b", re.IGNORECASE),
     re.compile(r"\bSSAE\s*18\b", re.IGNORECASE),
     re.compile(r"\bISAE\s*3402\b", re.IGNORECASE),
-)
-
-# Recognised control frameworks & canonical clause patterns (D13)
-_KNOWN_CONTROL_FRAMEWORK_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bNIST\s+(?:SP\s+)?800-53\b", re.IGNORECASE),
-    re.compile(r"\bNIST\s+CSF\b", re.IGNORECASE),
-    re.compile(r"\bNIST\s+(?:SP\s+)?800-66\b", re.IGNORECASE),
-    re.compile(r"\bCIS\b", re.IGNORECASE),
-    re.compile(r"\bISO(?:/IEC)?\s*2700[12]\b", re.IGNORECASE),
-    re.compile(r"\bSOC\s*2\b|\bTSC\b|\bCC[1-9]\.\d+\b", re.IGNORECASE),
-    re.compile(r"\bCOSO\b", re.IGNORECASE),
-    re.compile(r"\bCOBIT\b", re.IGNORECASE),
-    re.compile(r"\bPCI(?:[-\s]?DSS)?\b", re.IGNORECASE),
-    re.compile(r"\bHIPAA\b|\b45\s*CFR\b", re.IGNORECASE),
-    re.compile(r"\bGDPR\b|\bArt(?:icle|\.)?\s*\d+\b", re.IGNORECASE),
-    re.compile(r"\bSCF\b", re.IGNORECASE),
-    re.compile(r"\bOWASP\b", re.IGNORECASE),
-    re.compile(r"\bAWS\s+Well-Architected\b", re.IGNORECASE),
 )
 
 # Forbidden AI-slop phrases (D14)
@@ -160,15 +131,8 @@ class LintReport:
     def errors(self) -> list[LintViolation]:
         return [v for v in self.violations if v.severity == "error"]
 
-    @property
-    def warnings(self) -> list[LintViolation]:
-        return [v for v in self.violations if v.severity == "warning"]
-
-    def affected_subjects(self) -> list[str]:
-        return list(dict.fromkeys(v.subject_id for v in self.errors if v.subject_id))
-
     def to_feedback(self) -> str:
-        """Compact, surgical feedback string for agent or single-control retry."""
+        """Compact feedback string for the next crew attempt."""
         if not self.errors:
             return ""
         lines = [f"[{v.rule_id}] ({v.subject_id}): {v.message}" for v in self.errors]
@@ -522,29 +486,6 @@ def _extract_year_bounds(
         year = int(fy_match.group(1))
         return (datetime.date(year, 1, 1), datetime.date(year, 12, 31))
     return None
-
-
-def classify_evidence_tier(source_operation: str) -> EvidenceHierarchyTier:
-    """Classify an evidence collection source into PCAOB AS 1105 / IIA 14.3 tiers (D11)."""
-    src = (source_operation or "").strip().lower()
-    if any(
-        prefix in src
-        for prefix in (
-            "aws.",
-            "iam:",
-            "s3:",
-            "s3control:",
-            "sts:",
-            "cloudtrail:",
-            "config:",
-        )
-    ):
-        return EvidenceHierarchyTier.TIER_1_SYSTEM_GENERATED
-    if "external" in src or "soc1" in src or "soc2" in src:
-        return EvidenceHierarchyTier.TIER_2_EXTERNAL_DOCUMENTARY
-    if "inquiry" in src or "interview" in src or "walkthrough_notes" in src:
-        return EvidenceHierarchyTier.TIER_4_INQUIRY_OBSERVATION
-    return EvidenceHierarchyTier.TIER_3_INTERNAL_DOCUMENTARY
 
 
 def lint_distortion_traps(

@@ -1,5 +1,6 @@
 import logging
 import re
+import traceback
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -51,14 +52,14 @@ from swarm.audit_flow import (
     PhaseArtifactMissingError,
     ReviewBlockedError,
 )
-from swarm.evidence import _redact_account_ids
+from swarm.evidence import redact_error_text
 from swarm.review_decisions import (
     DecisionContext,
     EffectiveView,
     decision_states,
     effective_view,
 )
-from swarm.review_policy import MAX_SELF_REVIEW_REASON
+from swarm.review_policy import MAX_SELF_REVIEW_REASON, has_identity_content
 from swarm.schema import (
     FinalReportSchema,
     ReviewDecision,
@@ -170,25 +171,16 @@ def _self_review(data: dict[str, Any], flow: AuditFlow | None) -> tuple[bool, st
     if flow is not None:
         return flow.self_review_enabled(), flow.self_review_reason()
     snapshot = data.get("state_snapshot") or {}
-    created = [
-        e
-        for e in snapshot.get("approval_trail") or []
-        if e.get("action") == "audit_created"
-    ]
+    trail = snapshot.get("approval_trail") or []
+    created = [e for e in trail if e.get("action") == "audit_created"]
     if created:
-        enabled = any(e.get("self_review") == "true" for e in created)
-        if not enabled:
+        first = created[0]
+        if first.get("self_review") != "true":
             return False, ""
-        reason = next(
-            (
-                str(e.get("self_review_reason") or "")
-                for e in reversed(created)
-                if e.get("self_review") == "true" and e.get("self_review_reason")
-            ),
-            "",
-        )
-        return True, reason or str(snapshot.get("self_review_reason") or "")
-    if snapshot.get("self_review"):
+        return True, str(first.get("self_review_reason") or "")
+    if trail:
+        return False, ""
+    if snapshot.get("self_review") is True:
         return True, str(snapshot.get("self_review_reason") or "")
     return False, ""
 
@@ -389,9 +381,6 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
 
 _UNIX_PATH_RE = re.compile(r"(?<![:\w])/(?:[\w.-]+/)+[\w.-]*")
 _WIN_PATH_RE = re.compile(r"\b[A-Za-z]:\\[^\s'\"]+")
-_SECRET_RE = re.compile(
-    r"(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:sk-|gsk_|nvapi-)[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+\S+)"
-)
 _MAX_ERROR_REASON_LEN = 200
 
 _PHASE_SPEC: dict[int, tuple[str, str, str]] = {
@@ -403,8 +392,7 @@ _PHASE_SPEC: dict[int, tuple[str, str, str]] = {
 
 def _safe_error_reason(exc: Exception) -> str:
     """Concise, sanitized error message safe for SSE events and job status."""
-    text = _redact_account_ids(str(exc))
-    text = _SECRET_RE.sub("[REDACTED]", text)
+    text = redact_error_text(str(exc))
     text = _UNIX_PATH_RE.sub("<path>", text)
     text = _WIN_PATH_RE.sub("<path>", text)
     text = " ".join(text.split())
@@ -429,13 +417,22 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
         with session_lock(session_id):
             saved = _repo.save(session_id, flow)
     except Exception as exc:
-        logger.exception("Phase %d failed for session %s", phase, session_id)
+        logger.error(
+            "Phase %d failed for session %s\n%s",
+            phase,
+            session_id,
+            redact_error_text(traceback.format_exc()),
+        )
         reason = _safe_error_reason(exc)
         try:
             if started:
                 _stop_phase(session_id, flow, phase, reason, entries)
         except Exception:
-            logger.exception("Error status of session %s not saved", session_id)
+            logger.error(
+                "Error status of session %s not saved\n%s",
+                session_id,
+                redact_error_text(traceback.format_exc()),
+            )
         set_job(job_id, "failed", reason)
         push_event(session_id, {"type": "error", "reason": reason})
         return
@@ -596,6 +593,11 @@ def create_session_with_document(
     prepared_by, source = who.resolve(prepared_by, "prepared_by")
     if not prepared_by.strip():
         raise HTTPException(status_code=422, detail="prepared_by must not be blank")
+    if not has_identity_content(prepared_by):
+        raise HTTPException(
+            status_code=422,
+            detail="prepared_by must contain a letter or digit",
+        )
     data = document.file.read(MAX_UPLOAD_BYTES + 1)
     try:
         doc = extract_scope_document(document.filename, data)
@@ -753,7 +755,8 @@ def remove_session(
     409 once any gate has been approved or the audit completed: signed-off
     work and its approval trail are retained. Who deletes it is required
     (the ``deleted_by`` query parameter, or the authenticated reviewer when
-    reviewer tokens are configured; 422 when blank) and logged.
+    reviewer tokens are configured; 422 when blank or without a letter or
+    digit) and logged.
     """
     deleted_by, identity_source = who.resolve(deleted_by, "deleted_by")
     deleted_by = " ".join(deleted_by.split())
@@ -761,6 +764,11 @@ def remove_session(
         raise HTTPException(
             status_code=422,
             detail="deleted_by must not be blank: say who is deleting this audit.",
+        )
+    if not has_identity_content(deleted_by):
+        raise HTTPException(
+            status_code=422,
+            detail="deleted_by must contain a letter or digit: say who is deleting this audit.",
         )
     # Serialise with approve/retry/override so an action racing a delete
     # cannot re-cache the flow after it was removed.

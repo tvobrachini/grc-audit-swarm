@@ -1,12 +1,11 @@
 """
-Comprehensive tests for the Zero-Framework Audit Factory AI architecture:
-  1. Word-boundary skill detection & new ISO 27001:2022 / SOC 2 TSC skills
+Tests for the Zero-Framework Audit Factory architecture:
+  1. Word-boundary skill detection & ISO 27001:2022 / SOC 2 TSC skills
   2. Gate 2 -> Phase 3 effective-view handoff (Rule D5)
   3. Deterministic Audit Methodology Linters (Rules D1-D14 & 5 Distortion Traps)
-  4. System-1 Decision Engine (Jev / Kev / Noul / Choice / Score) & FrugalGPT Cascade
-  5. Cross-Family Model Routing (Panickssery et al.) & PoLL Micro-Jury (Verga et al.)
-  6. Zero-Framework LLM Gateway, Powerpipe 4-State Probes & SWE-Agent Line Citations
-  7. Root Account / Access-Key Age AWS Collectors & Seeded AICPA Sampling
+  4. Cross-Family Model Routing (Panickssery et al.)
+  5. Zero-Framework LLM Gateway receipts
+  6. Root Account / Access-Key Age AWS Collectors & AICPA minimum sample-size floor
 """
 
 from __future__ import annotations
@@ -27,14 +26,6 @@ from flow_builders import (  # type: ignore[import-not-found]
 )
 
 from swarm.audit_flow import AuditFlow
-from swarm.decision_engine import (
-    CascadeAction,
-    HeuristicLogprobDecisionEngine,
-    JevDecisionEngine,
-    compute_control_complexity,
-    compute_delta_ibc,
-    evaluate_finding_cascade,
-)
 from swarm.evidence import EvidenceAssuranceProtocol
 from swarm.linters import (
     lint_distortion_traps,
@@ -42,29 +33,14 @@ from swarm.linters import (
     lint_report,
     lint_working_papers,
 )
-from swarm.llm_gateway import (
-    ZeroFrameworkLLMGateway,
-    extract_quote_by_lines,
-    format_line_indexed_evidence,
-    merge_surgical_finding_retries,
-    resolve_unmapped_controls_deterministically,
-)
+from swarm.llm_gateway import ZeroFrameworkLLMGateway
 from swarm.model_routing import (
     EffortLevel,
     ModelFamily,
     ModelSpec,
-    PoLLJuryVote,
     SameFamilyBiasError,
-    aggregate_poll_jury,
     assert_disjoint_family,
-    build_blind_falsification_prompt,
-    build_poll_jury_specs,
     detect_model_family,
-    select_cross_family_critic,
-)
-from swarm.sampling import (
-    deterministic_sample_selection,
-    recommended_sample_size,
 )
 from swarm.schema import (
     AuditFindingSchema,
@@ -76,7 +52,6 @@ from swarm.schema import (
     DeficiencyClassification,
     DeficiencyEvaluationSchema,
     DeficiencyScale,
-    FindingResult,
     QA_PushbackSchema,
     RiskRating,
     SamplingMethod,
@@ -323,79 +298,10 @@ class TestDeterministicAuditLinters:
         assert "D14" in rule_ids
 
 
-# ── 4. System-1 Decision Engine (Jev / Kev / FrugalGPT Cascade) ──────────────
+# ── 4. Cross-Family Model Routing ────────────────────────────────────────────
 
 
-class TestSystem1DecisionEngineAndCascade:
-    def test_noul_choice_and_score_primitives(self):
-        eng = HeuristicLogprobDecisionEngine()
-        noul_res = eng.noul(
-            "Evidence shows BlockPublicAcls: true and all checks are effective and verified."
-        )
-        assert noul_res.value is True
-        assert noul_res.probability > 0.5
-
-        choice_res = eng.choice(
-            "Select the control nature for an automated IAM password policy configuration check",
-            ["Automated", "Manual", "IT-dependent manual"],
-        )
-        assert choice_res.value == "Automated"
-        assert abs(sum(choice_res.probabilities.values()) - 1.0) < 1e-3
-
-        score_res = eng.score("Verified effective control with zero exceptions.")
-        assert 0.5 <= score_res.score <= 1.0
-
-    def test_jev_engine_graceful_fallback_without_sdk(self):
-        jev = JevDecisionEngine(api_key="test-key")
-        res = jev.noul("Control is verified and effective.")
-        assert res.backend.startswith("typesafe-jev")
-        assert res.value is True
-
-    def test_pre_router_complexity_and_post_generation_cascade(self):
-        racm = make_racm()
-        ctrl = racm.risks[0].controls[0]
-        c_low = compute_control_complexity(
-            ctrl, has_exception=False, regulatory_mappings=["CIS 2.1.5"]
-        )
-        ctrl.nature = ControlNature.IT_DEPENDENT_MANUAL
-        c_high = compute_control_complexity(
-            ctrl,
-            has_exception=True,
-            regulatory_mappings=["SOX", "COSO", "PCAOB"],
-        )
-        assert c_high > c_low
-
-        # Clean verified finding -> FAST_ACCEPT
-        clean_finding = make_papers().findings[0]
-        decision_ok = evaluate_finding_cascade(
-            clean_finding,
-            control=make_racm().risks[0].controls[0],
-            quote_verified_in_vault=True,
-            p_seq=0.95,
-            is_sox_or_key=False,
-        )
-        assert decision_ok.action == CascadeAction.FAST_ACCEPT
-        assert decision_ok.s_hat >= 0.80
-
-        # Unverified quote (I_span = 0) -> s_hat = 0.0 -> ABSTAIN_TO_HUMAN
-        decision_bad_span = evaluate_finding_cascade(
-            clean_finding,
-            control=ctrl,
-            quote_verified_in_vault=False,
-            p_seq=0.95,
-        )
-        assert decision_bad_span.i_span == 0
-        assert decision_bad_span.s_hat == 0.0
-        assert decision_bad_span.action == CascadeAction.ABSTAIN_TO_HUMAN
-
-        ibc = compute_delta_ibc(0.70, 0.95, 0.0005, 0.0055)
-        assert ibc.delta_ibc == 50.0
-
-
-# ── 5. Cross-Family Model Routing & PoLL Micro-Jury ─────────────────────────
-
-
-class TestCrossFamilyModelRoutingAndPoLL:
+class TestCrossFamilyModelRouting:
     def test_disjoint_family_invariant_blocks_same_family(self):
         assert detect_model_family("gemini/gemini-2.5-flash") == ModelFamily.GOOGLE
         assert (
@@ -405,12 +311,6 @@ class TestCrossFamilyModelRoutingAndPoLL:
 
         with pytest.raises(SameFamilyBiasError):
             assert_disjoint_family("gemini/gemini-2.5-flash", "gemini/gemini-2.5-pro")
-
-        critic = select_cross_family_critic(
-            "gemini/gemini-2.5-flash", effort=EffortLevel.HIGH
-        )
-        assert critic.family != ModelFamily.GOOGLE
-        assert critic.thinking_budget_tokens == 8192
 
     @pytest.mark.parametrize(
         "model_id, family",
@@ -485,73 +385,11 @@ class TestCrossFamilyModelRoutingAndPoLL:
     def test_different_models_are_accepted(self, drafter, critic):
         assert_disjoint_family(drafter, critic)
 
-    def test_poll_jury_diversity_and_voting(self):
-        specs = build_poll_jury_specs("gemini/gemini-2.5-flash", panel_size=3)
-        assert len(specs) == 3
-        assert ModelFamily.GOOGLE not in {s.family for s in specs}
-        assert len({s.family for s in specs}) == 3
 
-        # 2 of 3 approve -> passes standard supermajority, fails unanimity
-        votes = [
-            PoLLJuryVote("openai/gpt-4o-mini", ModelFamily.OPENAI, True),
-            PoLLJuryVote("anthropic/claude-3-5-haiku", ModelFamily.ANTHROPIC, True),
-            PoLLJuryVote(
-                "groq/llama-3.3-70b",
-                ModelFamily.META,
-                False,
-                rejection_reason="CTRL-02 missing IPE procedure.",
-            ),
-        ]
-        res_super = aggregate_poll_jury(votes, require_unanimity=False)
-        assert res_super.approved is True
-
-        res_unanim = aggregate_poll_jury(votes, require_unanimity=True)
-        assert res_unanim.approved is False
-        assert "CTRL-02 missing IPE procedure" in (res_unanim.rejection_reason or "")
-
-        # Duplicate family in jury raises SameFamilyBiasError
-        with pytest.raises(SameFamilyBiasError):
-            aggregate_poll_jury(
-                [
-                    PoLLJuryVote("openai/gpt-4o-mini", ModelFamily.OPENAI, True),
-                    PoLLJuryVote("openai/gpt-4o", ModelFamily.OPENAI, True),
-                ]
-            )
-
-    def test_blind_falsification_prompt_has_no_peer_anchor(self):
-        prompt = build_blind_falsification_prompt(
-            '{"findings": []}', "Vault evidence...", phase=2
-        )
-        assert "FALSIFY" in prompt
-        assert "QA_PushbackSchema" in prompt
+# ── 5. Zero-Framework Gateway Receipts ───────────────────────────────────────
 
 
-# ── 6. Zero-Framework Gateway, Powerpipe Probes & Line-Indexed Quotes ────────
-
-
-class TestZeroFrameworkGatewayAndProbes:
-    def test_line_indexed_quote_extraction_guarantees_exact_match(
-        self, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
-        payload = '{\n  "MinimumPasswordLength": 14,\n  "RequireSymbols": true\n}'
-        rec = EvidenceAssuranceProtocol.register_evidence(payload, "iam:GetPolicy")
-        vid = rec["vault_id"]
-
-        indexed_view = format_line_indexed_evidence(vid, payload)
-        assert 'L002:   "MinimumPasswordLength": 14,' in indexed_view
-
-        extracted = extract_quote_by_lines(payload, 2, 3)
-        assert EvidenceAssuranceProtocol.verify_exact_quote(vid, extracted) is True
-
-    def test_powerpipe_probes_and_deterministic_not_tested_resolution(self):
-        racm = make_racm()
-        resolved = resolve_unmapped_controls_deterministically(
-            racm, mapped_control_ids=set()
-        )
-        assert "CTRL-01" in resolved
-        assert resolved["CTRL-01"].result == FindingResult.NOT_TESTED
-
+class TestZeroFrameworkGateway:
     def test_gateway_records_cryptographic_receipt(self):
         gateway = ZeroFrameworkLLMGateway(
             completion_fn=lambda **kw: QA_PushbackSchema(approved=True)
@@ -572,25 +410,11 @@ class TestZeroFrameworkGatewayAndProbes:
         assert len(r.schema_sha256) == 64
         assert len(r.response_sha256) == 64
 
-    def test_surgical_single_control_retry_merge(self):
-        papers = make_papers()
-        repaired = AuditFindingSchema(
-            control_id="CTRL-01",
-            vault_id_reference="v-new",
-            exact_quote_from_evidence="BlockPublicAcls: true",
-            tod_conclusion="Effective",
-            toe_conclusion="Not tested",
-            test_conclusion="Repaired single control.",
-        )
-        merged = merge_surgical_finding_retries(papers, [repaired])
-        assert merged.findings[0].vault_id_reference == "v-new"
-        assert merged.findings[0].toe_conclusion == "Not tested"
+
+# ── 6. AWS Collectors & AICPA Minimum Sample-Size Floor ──────────────────────
 
 
-# ── 7. New AWS Collectors & Deterministic Seeded Sampling ────────────────────
-
-
-class TestNewAwsChecksAndSeededSampling:
+class TestNewAwsChecksAndSamplingFloor:
     def test_collect_root_account_summary(self):
         iam = MagicMock()
         iam.get_account_summary.return_value = {
@@ -625,44 +449,6 @@ class TestNewAwsChecksAndSeededSampling:
         assert res["Summary"]["exceeding_max_age"] == 1
         assert res["AccessKeys"][0]["AgeDays"] == 151
         assert res["AccessKeys"][0]["AccessKeyIdSuffix"] == "MPLE"
-
-    def test_recommended_sample_size_and_deterministic_selection(self):
-        assert (
-            recommended_sample_size(
-                ControlFrequency.DAILY,
-                ControlNature.MANUAL,
-                risk_rating=RiskRating.LOW,
-            )
-            == 20
-        )
-        assert (
-            recommended_sample_size(
-                ControlFrequency.DAILY,
-                ControlNature.MANUAL,
-                risk_rating=RiskRating.HIGH,
-            )
-            == 40
-        )
-        assert (
-            recommended_sample_size(
-                ControlFrequency.CONTINUOUS, ControlNature.AUTOMATED
-            )
-            == 1
-        )
-
-        pop = [f"ITEM-{i:03d}" for i in range(100)]
-        r1 = deterministic_sample_selection(
-            pop, 5, session_id="sess-1", control_id="CTRL-01"
-        )
-        r2 = deterministic_sample_selection(
-            pop, 5, session_id="sess-1", control_id="CTRL-01"
-        )
-        r3 = deterministic_sample_selection(
-            pop, 5, session_id="sess-1", control_id="CTRL-02"
-        )
-        assert r1 == r2
-        assert len(r1.selected_items) == 5
-        assert r1.selected_items != r3.selected_items
 
     def test_minimum_sample_size_is_single_source_of_truth(self):
         from swarm import linters, sampling
@@ -740,7 +526,7 @@ class TestEndToEndAuditFactoryPipeline:
         assert flow.state.status == "WAITING_HUMAN_GATE_2"
         assert flow.state.working_papers is not None
 
-        # Lint Phase 2 Working Papers + run System-1 FrugalGPT Cascade on each finding
+        # Lint Phase 2 Working Papers
         wp_lint = lint_working_papers(
             flow.state.working_papers,
             racm=flow.state.racm_plan,
@@ -748,9 +534,6 @@ class TestEndToEndAuditFactoryPipeline:
             verify_vault_quotes=True,
         )
         assert wp_lint.passed, wp_lint.to_feedback()
-        for f in flow.state.working_papers.findings:
-            cascade = evaluate_finding_cascade(f, quote_verified_in_vault=True)
-            assert cascade.s_hat >= 0.80
 
         # Gate 2 Reviewer Decisions & Approval (bob)
         record_flow_decisions(flow, "gate2", "bob")

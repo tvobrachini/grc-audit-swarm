@@ -63,11 +63,143 @@ class ApprovalMissingError(ReviewBlockedError):
     """A gate cannot be approved without the approvals of the earlier gates."""
 
 
+# Mapped before NFKD because NFKD turns Greek lunate sigma into final/capital
+# sigma, losing the Latin "c" lookalike before _CONFUSABLES runs.
+_PRE_NFKD_CONFUSABLES = str.maketrans({"ϲ": "c", "Ϲ": "c"})
+
+# Single-letter visual homoglyphs mapped to ASCII Latin after NFKD, mark
+# stripping, and casefold. Within Cyrillic and Greek each source letter maps
+# to a distinct target, so distinct non-decomposing names in either script do
+# not collide (NFKD-decomposing Cyrillic letters such as й/и, ї/і, ў/у, ё/е,
+# ѓ/г, ќ/к fold with their base letter because their combining diacritics are
+# in _IGNORED_MARK_RANGES). Latin/IPA entries fold lookalike letters into their
+# Latin base. Distinct Latin Extended letters (ø, ł, đ, …) are deliberately not
+# folded: they are real letters in their languages, not compatibility lookalikes.
+_CONFUSABLES = str.maketrans(
+    {
+        # Cyrillic
+        "а": "a",
+        "в": "b",
+        "с": "c",
+        "ԁ": "d",
+        "е": "e",
+        "н": "h",
+        "і": "i",
+        "ј": "j",
+        "к": "k",
+        "ӏ": "l",
+        "м": "m",
+        "о": "o",
+        "р": "p",
+        "ԛ": "q",
+        "ѕ": "s",
+        "т": "t",
+        "ѵ": "v",
+        "ԝ": "w",
+        "х": "x",
+        "у": "y",
+        # Greek
+        "α": "a",
+        "β": "b",
+        "ϲ": "c",
+        "ε": "e",
+        "η": "h",
+        "ι": "i",
+        "ϳ": "j",
+        "κ": "k",
+        "μ": "m",
+        "ν": "n",
+        "ο": "o",
+        "ρ": "p",
+        "τ": "t",
+        "υ": "y",
+        "χ": "x",
+        "ζ": "z",
+        # Latin / IPA lookalikes not decomposed by NFKD
+        "ɑ": "a",
+        "ɡ": "g",
+        "ı": "i",
+        "ɩ": "i",
+    }
+)
+
+_IGNORED_CATEGORIES = frozenset({"Cf", "Cc"})
+# Invisible fillers, variation selectors, and blank characters outside Cf/Cc
+# (Hangul/Braille fillers are Lo/So; variation selectors are Mn).
+_IGNORED_INVISIBLE_RANGES = (
+    (0x115F, 0x1160),  # Hangul Choseong/Jungseong Filler
+    (0x17B4, 0x17B5),  # Khmer Vowel Inherent Aq/Aa
+    (0x180B, 0x180D),  # Mongolian Free Variation Selectors 1-3
+    (0x180F, 0x180F),  # Mongolian Free Variation Selector 4
+    (0x2800, 0x2800),  # Braille Pattern Blank
+    (0x3164, 0x3164),  # Hangul Filler
+    (0xFE00, 0xFE0F),  # Variation Selectors
+    (0xFFA0, 0xFFA0),  # Halfwidth Hangul Filler
+    (0xE0100, 0xE01EF),  # Variation Selectors Supplement
+)
+# Combining marks are ignored only where they are diacritics layered on a
+# Latin/Greek/Cyrillic letter and the accent is not identity. Kana voicing
+# marks (U+3099/U+309A), Arabic hamza/marks, Hebrew points and Indic nukta or
+# vowel signs are outside these ranges and stay significant.
+_IGNORED_MARK_RANGES = (
+    (0x0300, 0x036F),  # Combining Diacritical Marks
+    (0x1AB0, 0x1AFF),  # Combining Diacritical Marks Extended
+    (0x1DC0, 0x1DFF),  # Combining Diacritical Marks Supplement
+    (0xFE20, 0xFE2F),  # Combining Half Marks
+)
+
+
+def _in_ranges(ch: str, ranges: tuple[tuple[int, int], ...]) -> bool:
+    codepoint = ord(ch)
+    return any(lo <= codepoint <= hi for lo, hi in ranges)
+
+
 def normalise_identity(value: str | None) -> str:
-    """Case- and whitespace-insensitive form of a declared identity."""
+    """Canonical form of a declared or authenticated identity for comparison.
+
+    Ignores case, extra whitespace, punctuation (such as trailing dots),
+    invisible format/control characters (zero-width spaces, BOM, soft hyphen),
+    invisible fillers and variation selectors (Hangul/Braille blanks, Khmer
+    inherent vowels, Mongolian/Unicode variation selectors),
+    Latin/Greek/Cyrillic combining diacritics, compatibility variants (NFKD),
+    and single-letter lookalikes from Cyrillic, Greek, Latin/IPA. Non-decomposing
+    distinct Cyrillic letters (such as ``ү``/``у`` and ``һ``/``н``) and distinct
+    Latin Extended letters (``ø``, ``ł``, ``đ``, …) are preserved; NFKD-decomposing
+    Cyrillic letters with combining diacritics (such as ``й``/``и``, ``ї``/``і``,
+    ``ў``/``у``, ``ё``/``е``, ``ѓ``/``г``, ``ќ``/``к``) fold with their base
+    letter. Combining marks that distinguish names in other scripts (kana
+    voicing, Arabic hamza, Hebrew points, Indic nukta and vowel signs) are
+    also preserved.
+    """
     if not isinstance(value, str):
         return ""
-    return " ".join(value.split()).casefold()
+    # Map Greek lunate sigma before NFKD so it is not decomposed away; do not
+    # casefold until after combining marks are stripped (otherwise U+0345 turns
+    # into Greek iota before the Mn filter runs).
+    pre_mapped = value.translate(_PRE_NFKD_CONFUSABLES)
+    decomposed = unicodedata.normalize("NFKD", pre_mapped)
+    chars: list[str] = []
+    for ch in decomposed:
+        if ch.isspace():
+            chars.append(" ")
+            continue
+        if _in_ranges(ch, _IGNORED_INVISIBLE_RANGES):
+            continue
+        cat = unicodedata.category(ch)
+        if cat in _IGNORED_CATEGORIES:
+            continue
+        if cat == "Mn" and _in_ranges(ch, _IGNORED_MARK_RANGES):
+            continue
+        if cat.startswith("P"):
+            chars.append(" ")
+            continue
+        chars.append(ch)
+    return " ".join("".join(chars).split()).casefold().translate(_CONFUSABLES)
+
+
+def has_identity_content(value: str | None) -> bool:
+    """Whether an identity contains a letter or digit after normalisation."""
+    return any(ch.isalnum() for ch in normalise_identity(value))
 
 
 def same_person(a: str | None, b: str | None) -> bool:
@@ -271,17 +403,20 @@ def decision_sod_violation(
     return None
 
 
+_INVISIBLE_FILLERS = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0"})
+
+
 def self_review_reason_problem(reason: Any, self_review: bool = True) -> str | None:
     """Why ``reason`` is not acceptable for a creation request, or None.
 
     A self-review audit needs a written reason: not blank, within
     ``MAX_SELF_REVIEW_REASON``, with at least one letter or digit (not
     punctuation or invisible characters only), and no control/format
-    characters other than ordinary whitespace. With self-review off a reason
-    is refused rather than silently ignored.
+    characters or invisible Hangul fillers other than ordinary whitespace.
+    With self-review off a reason is refused rather than silently ignored.
     """
     if not isinstance(reason, str):
-        reason = ""
+        return "self_review_reason must be a string"
     if not self_review:
         if reason.strip():
             return (
@@ -297,7 +432,7 @@ def self_review_reason_problem(reason: Any, self_review: bool = True) -> str | N
     for ch in text:
         if ch in "\n\r\t ":
             continue
-        if unicodedata.category(ch).startswith("C"):
+        if ch in _INVISIBLE_FILLERS or unicodedata.category(ch).startswith("C"):
             return "self_review_reason must not contain invisible or control characters"
     if not any(ch.isalnum() for ch in text):
         return (
@@ -314,11 +449,11 @@ def self_review_disclosure(reason: str) -> str:
     """
     text = " ".join(str(reason or "").split())
     return (
-        "Self-review mode was enabled when this audit was created. The preparer "
-        "of the audit also acted as its reviewer and approver: the preparer and "
-        "approver were the same person. Reason recorded at creation: "
-        f"{text or '(not recorded)'}. This is disclosed under IIA Global Internal "
-        "Audit Standards 15.1."
+        "Self-review mode was enabled when this audit was created, allowing "
+        "the preparer to review and approve work and the same person to "
+        "approve Gates 2 and 3. Reason recorded at creation: "
+        f"{text or '(not recorded)'}. This is disclosed under IIA Global "
+        "Internal Audit Standards 15.1."
     )
 
 
