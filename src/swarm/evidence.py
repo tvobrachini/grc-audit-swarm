@@ -33,7 +33,6 @@ else:
 _DEFAULT_EVIDENCE_DIR = os.path.join(
     os.path.dirname(__file__), "..", "..", "evidence_vault"
 )
-EVIDENCE_DIR = os.environ.get("EVIDENCE_VAULT_PATH", _DEFAULT_EVIDENCE_DIR)
 
 # Matches 12-digit AWS account IDs (standalone — not part of longer numbers),
 # in either bare form (123456789012) or the hyphenated 4-4-4 form some AWS

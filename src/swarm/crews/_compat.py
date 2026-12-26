@@ -21,7 +21,6 @@ from swarm.client_evidence import refuse_client_evidence
 from swarm.llm_gateway import ZeroFrameworkLLMGateway
 from swarm.model_routing import (
     DEFAULT_GEMINI_MODEL,
-    EffortLevel,
     ModelSpec,
     detect_model_family,
 )
@@ -85,14 +84,6 @@ class LLM:
         for k, v in kwargs.items():
             setattr(self, k, v)
 
-    def to_model_spec(self, effort: EffortLevel = EffortLevel.MEDIUM) -> ModelSpec:
-        return ModelSpec(
-            model_id=self.model,
-            family=detect_model_family(self.model),
-            effort=effort,
-            temperature=self.temperature,
-        )
-
 
 class Agent:
     """Zero-framework Agent configuration holder."""
@@ -144,7 +135,6 @@ class Task:
 
 class Process:
     sequential = "sequential"
-    hierarchical = "hierarchical"
 
 
 class TokenUsage(dict[str, int]):

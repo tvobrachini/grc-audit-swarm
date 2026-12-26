@@ -74,7 +74,7 @@ def _drafting_provider() -> str:
     return next(iter(configured))
 
 
-def get_crew_llm(temperature: float = 0.1, prefer_fast: bool = False) -> LLM:
+def get_crew_llm(temperature: float = 0.1) -> LLM:
     """
     The LLM of the drafting agents, on the provider :func:`_drafting_provider` picks.
 

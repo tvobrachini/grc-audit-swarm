@@ -42,12 +42,3 @@ specialist_system_prompt: |
      - A.8.24 Use of cryptography & A.8.25 Secure development life cycle & A.8.32 Change management
 
   Always verify alignment with the Statement of Applicability (SoA) and distinguish Test of Design (ToD) from Test of Operating Effectiveness (ToE) over the audit period.
-
-researcher_context_hint: >
-  Focus on ISO/IEC 27001:2022 Annex A 4-theme controls (A.5 Organizational, A.6 People, A.7 Physical, A.8 Technological), ISMS Clause 6 risk treatment, and Statement of Applicability (SoA) traceability.
-
-focus_domains:
-  - "Annex A.5 Organizational Controls (Cloud A.5.23, Access A.5.15-A.5.18)"
-  - "Annex A.6 People Controls"
-  - "Annex A.7 Physical Controls"
-  - "Annex A.8 Technological Controls (Privileged Access A.8.2, Config A.8.9, Logging A.8.15, Change Mgmt A.8.32)"
