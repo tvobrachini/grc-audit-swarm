@@ -38,7 +38,10 @@ _DEFAULT_EVIDENCE_DIR = os.path.join(
 # in either bare form (123456789012) or the hyphenated 4-4-4 form some AWS
 # consoles/CLIs display (1234-5678-9012).
 _ACCOUNT_ID_RE = re.compile(r"(?<!\d)\d{12}(?!\d)|(?<!\d)\d{4}-\d{4}-\d{4}(?!\d)")
-_URL_USERINFO_RE = re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#\"'<>)]+@")
+# Negative lookbehind prevents O(n^2) retries after '.', '+', '-' inside scheme-like runs.
+_URL_USERINFO_RE = re.compile(
+    r"((?<![\w+.-])[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#\"'<>)]+@"
+)
 _URL_QUERY_SECRET_RE = re.compile(
     r"(?i)([?&](?:"
     r"api_key|apikey|x-api-key|x_api_key"
@@ -47,16 +50,49 @@ _URL_QUERY_SECRET_RE = re.compile(
     r"|x-amz-security-token|x-amz-signature|x-amz-credential|sig|password"
     r")=)(?:\[REDACTED\][^&#\s\"'<>)\]]*|[^&#\s\"'<>)\]]+)"
 )
+# Quoted string bodies: plain JSON/Python quotes vs double-encoded (\"...\") JSON.
+# In double-encoded JSON, a literal backslash encodes as 4 backslashes (\\\\),
+# a literal quote as 3 backslashes + quote (\\\"), and the closing quote as 1 (\",
+# i.e. 4n+1 backslashes closes while 4n+3 continues).
+_DQ_BODY = r"""(?:\\.|[^"\\\r\n])*"""
+_SQ_BODY = r"""(?:\\.|[^'\\\r\n])*"""
+_ESC_DQ_BODY = r"""(?:\\\\\\\\|\\\\\\"|\\\\[^\\\r\n]|\\[^"\\\r\n]|[^\\\r\n])*"""
+_ESC_SQ_BODY = r"""(?:\\\\\\\\|\\\\\\'|\\\\[^\\\r\n]|\\[^'\\\r\n]|[^\\\r\n])*"""
+
+_AWS_LABEL_KEY = (
+    r"""(?i)((?:\\?["'])?(?:aws_secret_access_key|secret_access_key|secretaccesskey"""
+    r"""|aws_session_token|session_token|sessiontoken)(?:\\?["'])?[ \t]*[:=][ \t]*)"""
+)
 _AWS_LABELLED_SECRET_RE = re.compile(
-    r"""(?i)((?:\\?["'])?(?:aws_secret_access_key|secret_access_key|secretaccesskey|aws_session_token|session_token|sessiontoken)(?:\\?["'])?[ \t]*[:=][ \t]*)"""
-    r"""(?:(\\?["'])((?:\\\\\\["']|(?!\2)(?:\\.|[^\\\r\n]))*)(\2)|(\\?["'])([^\s\r\n]+)|(\[REDACTED\][^\s,;'"}\])&]*|[^\s,;'"}\])&]+))"""
+    _AWS_LABEL_KEY
+    + rf"""(?:(\\")({_ESC_DQ_BODY})(\\")"""
+    + rf"""|(\\')({_ESC_SQ_BODY})(\\')"""
+    + rf"""|(")({_DQ_BODY})(")"""
+    + rf"""|(')({_SQ_BODY})(')"""
+    + r"""|(\\?["'])([^\s\r\n]+)"""
+    + r"""|(\[REDACTED\][^\s,;'"}\])&]*|[^\s,;'"}\])&]+))"""
+)
+_BEARER_ESC_JSON_RE = re.compile(
+    rf"""(?<=\\")(?i:bearer)[ \t]+({_ESC_DQ_BODY})(?=\\")"""
+)
+_BEARER_JSON_RE = re.compile(rf"""(?<=")(?i:bearer)[ \t]+({_DQ_BODY})(?=")""")
+_BEARER_QUOTED_RE = re.compile(
+    rf"""(?<![0-9A-Za-z"'])(?i:bearer)[ \t]+(?:"""
+    rf"""\\"(?:{_ESC_DQ_BODY}\\"|[^\s\r\n]+)"""
+    rf"""|\\'(?:{_ESC_SQ_BODY}\\'|[^\s\r\n]+)"""
+    rf"""|"(?:{_DQ_BODY}"|[^\s\r\n]+)"""
+    rf"""|'(?:{_SQ_BODY}'|[^\s\r\n]+)"""
+    rf""")"""
+)
+_BEARER_UNQUOTED_RE = re.compile(
+    r"""(?<![0-9A-Za-z])(?i:bearer)[ \t]+"""
+    r"""(?:\[REDACTED\][^\s,;'"}\])&]*(?:\][^\s,;'"}\])&]+)*|[^\s,;'"}\])&]+(?:\][^\s,;'"}\])&]+)*)"""
 )
 _SECRET_RE = re.compile(
     r"""(?<![0-9A-Za-z])(?:"""
     r"""(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}(?![0-9A-Za-z])"""
     r"""|(?:sk-|gsk_|nvapi-)[A-Za-z0-9_-]{10,}"""
     r"""|AIza[0-9A-Za-z_-]{20,}"""
-    r"""|(?i:bearer)[ \t]+(?:(\\*["'])(?:\\\\\\["']|(?!\1)(?:\\.|[^\\\r\n]))*\1|(?:\[REDACTED\][^\s,;'"}\])]*|[^\s,;'"}\])]+(?:\][^\s,;'"}\])]+)*))"""
     r""")"""
 )
 _UUID_RE = re.compile(
@@ -185,20 +221,23 @@ def _redact_account_ids(text: str) -> str:
 
 
 def _redact_labelled_secret(match: re.Match[str]) -> str:
-    prefix, open_q, quoted_value, close_q, trunc_q = (
-        match.group(1),
-        match.group(2),
-        match.group(3),
-        match.group(4),
-        match.group(5),
-    )
-    if open_q is not None and close_q is not None:
-        if not quoted_value:
-            return match.group(0)
-        return f"{prefix}{open_q}[REDACTED]{close_q}"
+    prefix = match.group(1)
+    for idx in (2, 5, 8, 11):
+        open_q = match.group(idx)
+        if open_q is not None:
+            quoted_value = match.group(idx + 1)
+            close_q = match.group(idx + 2)
+            if not quoted_value:
+                return match.group(0)
+            return f"{prefix}{open_q}[REDACTED]{close_q}"
+    trunc_q = match.group(14)
     if trunc_q is not None:
         return f"{prefix}{trunc_q}[REDACTED]"
     return f"{prefix}[REDACTED]"
+
+
+def _redact_bearer_json_value(match: re.Match[str]) -> str:
+    return match.group(0) if not match.group(1) else "[REDACTED]"
 
 
 def redact_error_text(text: str) -> str:
@@ -209,6 +248,10 @@ def redact_error_text(text: str) -> str:
     """
     text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
     text = _URL_QUERY_SECRET_RE.sub(r"\1[REDACTED]", text)
+    text = _BEARER_ESC_JSON_RE.sub(_redact_bearer_json_value, text)
+    text = _BEARER_JSON_RE.sub(_redact_bearer_json_value, text)
+    text = _BEARER_QUOTED_RE.sub("[REDACTED]", text)
+    text = _BEARER_UNQUOTED_RE.sub("[REDACTED]", text)
     text = _SECRET_RE.sub("[REDACTED]", text)
     text = _AWS_LABELLED_SECRET_RE.sub(_redact_labelled_secret, text)
     return _redact_account_ids(text)

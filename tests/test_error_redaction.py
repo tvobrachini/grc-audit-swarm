@@ -1,5 +1,6 @@
 """Tests for shared error and log redaction across evidence, audit_flow, and sessions."""
 
+import json
 import logging
 import os
 import sys
@@ -574,3 +575,108 @@ class TestReviewHardeningRegressions:
             assert redact_error_text(once) == once, (
                 f"Not idempotent: {sample!r} -> {once!r}"
             )
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "a." * 20000 + "x",
+            "a+" * 10000 + "x",
+            "a-" * 10000 + "x",
+        ],
+    )
+    def test_url_userinfo_scheme_prefix_redos_is_linear(self, payload):
+        from swarm.evidence import redact_error_text
+
+        start = time.monotonic()
+        out = redact_error_text(payload)
+        elapsed = time.monotonic() - start
+        assert elapsed < 0.1
+        assert out == payload
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            (
+                'Authorization: Bearer "my-secret-jwt-value',
+                "Authorization: [REDACTED]",
+            ),
+            (
+                "Authorization: Bearer 'my-secret-jwt-value",
+                "Authorization: [REDACTED]",
+            ),
+            (
+                'Bearer "abc\\"',
+                "[REDACTED]",
+            ),
+            (
+                'Authorization: Bearer \\"my-secret-jwt-value',
+                "Authorization: [REDACTED]",
+            ),
+            (
+                'Authorization: Bearer "my-secret-jwt-value next',
+                "Authorization: [REDACTED] next",
+            ),
+            (
+                "Bearer [REDACTED]a]b",
+                "[REDACTED]",
+            ),
+            (
+                "https://x?auth=Bearer tok123&next=/home",
+                "https://x?auth=[REDACTED]&next=/home",
+            ),
+        ],
+    )
+    def test_bearer_edge_cases_and_idempotency(self, raw, expected):
+        from swarm.evidence import redact_error_text
+
+        once = redact_error_text(raw)
+        assert once == expected
+        assert redact_error_text(once) == once
+
+    def test_bearer_inside_json_and_double_encoded_json(self):
+        from swarm.evidence import redact_error_text
+
+        raw_embedded = json.dumps({"Authorization": 'Bearer abc"SECRET'})
+        out_embedded = redact_error_text(raw_embedded)
+        assert json.loads(out_embedded) == {"Authorization": "[REDACTED]"}
+        assert "SECRET" not in out_embedded
+        assert redact_error_text(out_embedded) == out_embedded
+
+        raw_double = json.dumps(json.dumps({"Authorization": "Bearer supersecret"}))
+        out_double = redact_error_text(raw_double)
+        assert json.loads(json.loads(out_double)) == {"Authorization": "[REDACTED]"}
+        assert "supersecret" not in out_double
+        assert redact_error_text(out_double) == out_double
+
+        raw_double_bs = json.dumps(json.dumps({"Authorization": "Bearer abc\\"}))
+        out_double_bs = redact_error_text(raw_double_bs)
+        assert json.loads(json.loads(out_double_bs)) == {"Authorization": "[REDACTED]"}
+        assert redact_error_text(out_double_bs) == out_double_bs
+
+        raw_empty = json.dumps({"Authorization": "Bearer "})
+        assert redact_error_text(raw_empty) == raw_empty
+
+    def test_aws_labelled_secret_double_encoded_trailing_backslash(self):
+        from swarm.evidence import redact_error_text
+
+        raw = json.dumps(
+            json.dumps(
+                {
+                    "SecretAccessKey": "abc\\",  # pragma: allowlist secret
+                    "region": "us-east-1",
+                }
+            )
+        )
+        out = redact_error_text(raw)
+        parsed = json.loads(json.loads(out))
+        assert parsed == {"SecretAccessKey": "[REDACTED]", "region": "us-east-1"}
+        assert "abc" not in out
+        assert redact_error_text(out) == out
+
+        raw_single = json.dumps({"SecretAccessKey": "abc\\", "region": "us-east-1"})
+        out_single = redact_error_text(raw_single)
+        assert json.loads(out_single) == {
+            "SecretAccessKey": "[REDACTED]",
+            "region": "us-east-1",
+        }
+        assert redact_error_text(out_single) == out_single
