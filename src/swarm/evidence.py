@@ -275,8 +275,18 @@ def _scan_unquoted_end(text: str, start: int) -> int:
         ch = text[i]
         if ch in _UNQUOTED_STOPS:
             break
-        if ch == "\\" and i + 1 < n and text[i + 1] in ('"', "'"):
-            break
+        if ch == "\\":
+            bs = 0
+            while i + bs < n and text[i + bs] == "\\":
+                bs += 1
+            if i + bs < n and text[i + bs] in ('"', "'"):
+                if bs % 2 == 1:
+                    i += bs - 1
+                    break
+                i += bs
+                continue
+            i += bs
+            continue
         if ch == "]" and (
             i + 1 == n or text[i + 1] in _UNQUOTED_STOPS or text[i + 1] == "]"
         ):
@@ -313,7 +323,7 @@ def _redact_bearer_tokens(text: str) -> str:
                         parts.append(text[content_end:close_end])
                     cursor = close_end
                     continue
-                end = _scan_non_ws_end(text, val_start)
+                end = _scan_unquoted_end(text, val_start)
                 if end > val_start:
                     parts.append(text[cursor:start])
                     parts.append("[REDACTED]")
@@ -387,7 +397,11 @@ def _redact_aws_labelled_secrets(text: str) -> str:
                     parts.append(text[content_end:close_end])
                 cursor = close_end
                 continue
-            end = _scan_non_ws_end(text, content_start)
+            end = (
+                _scan_unquoted_end(text, content_start)
+                if escaped
+                else _scan_non_ws_end(text, content_start)
+            )
             if end > content_start:
                 parts.append(text[cursor:content_start])
                 parts.append("[REDACTED]")

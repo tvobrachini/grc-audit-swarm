@@ -757,3 +757,72 @@ class TestReviewHardeningRegressions:
         raw_double_redacted = "Bearer [REDACTED][REDACTED]"
         assert redact_error_text(raw_double_redacted) == "[REDACTED]"
         assert redact_error_text("[REDACTED]") == "[REDACTED]"
+
+    @pytest.mark.parametrize(
+        "payload,expected",
+        [
+            (
+                {"msg": "Authorization: Bearer abc\\", "region": "us-east-1"},
+                {"msg": "Authorization: [REDACTED]", "region": "us-east-1"},
+            ),
+            (
+                {"msg": "Authorization: Bearer abc\\\\", "region": "us-east-1"},
+                {"msg": "Authorization: [REDACTED]", "region": "us-east-1"},
+            ),
+            (
+                {
+                    "msg": "SecretAccessKey=abc\\",
+                    "region": "us-east-1",
+                },  # pragma: allowlist secret
+                {
+                    "msg": "SecretAccessKey=[REDACTED]",
+                    "region": "us-east-1",
+                },  # pragma: allowlist secret
+            ),
+            (
+                {"msg": "Authorization: Bearer abc\\"},
+                {"msg": "Authorization: [REDACTED]"},
+            ),
+            (
+                {"msg": "SecretAccessKey=abc\\"},  # pragma: allowlist secret
+                {"msg": "SecretAccessKey=[REDACTED]"},  # pragma: allowlist secret
+            ),
+        ],
+    )
+    def test_single_encoded_json_unquoted_trailing_backslash(self, payload, expected):
+        from swarm.evidence import redact_error_text
+
+        raw = json.dumps(payload)
+        out = redact_error_text(raw)
+        assert json.loads(out) == expected
+        assert redact_error_text(out) == out
+
+    def test_unclosed_quote_preceded_bearer_stops_at_delimiter(self):
+        from swarm.evidence import redact_error_text
+
+        for msg, expected_msg in [
+            ('foo "Bearer secret', 'foo "[REDACTED]'),
+            ("foo 'Bearer secret", "foo '[REDACTED]"),
+        ]:
+            raw = json.dumps({"msg": msg, "region": "us-east-1"})
+            out = redact_error_text(raw)
+            assert json.loads(out) == {"msg": expected_msg, "region": "us-east-1"}
+            assert redact_error_text(out) == out
+
+        comma_raw = 'foo "Bearer secret, next=ok'
+        comma_out = redact_error_text(comma_raw)
+        assert comma_out == 'foo "[REDACTED], next=ok'
+        assert redact_error_text(comma_out) == comma_out
+
+    def test_unclosed_double_encoded_aws_secret_is_idempotent(self):
+        from swarm.evidence import redact_error_text
+
+        raw_quote = r'\"SecretAccessKey\": \"abc" error: \"timeout\"'  # pragma: allowlist secret
+        out_quote = redact_error_text(raw_quote)
+        assert " error: " in out_quote
+        assert redact_error_text(out_quote) == out_quote
+
+        raw_even = r'\"SecretAccessKey\": \"abc\\\\"SECRET\", \"region\": \"us-east-1\"'  # pragma: allowlist secret
+        out_even = redact_error_text(raw_even)
+        assert r" \"region\"" in out_even
+        assert redact_error_text(out_even) == out_even
