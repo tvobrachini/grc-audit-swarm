@@ -1,4 +1,5 @@
 import type { SessionDetail } from "@/api/client";
+import { selfReviewDisclosure } from "@/api/selfReview";
 import { leavesUntested } from "@/api/status";
 import { CheckCircle, FileText } from "lucide-react";
 import { clsx } from "clsx";
@@ -137,6 +138,21 @@ export function ReportView({ session, onOpenFinding }: Props) {
               : "Final report draft"}
         </h3>
       </div>
+
+      {session.self_review && (
+        <section
+          role="note"
+          aria-label="Self-review disclosure"
+          className="shrink-0 rounded-lg border border-amber-700/40 bg-amber-900/10 p-3"
+        >
+          <p className="text-[11px] font-semibold text-amber-300">
+            Self-Review Disclosure (IIA 15.1)
+          </p>
+          <p className="mt-1 whitespace-pre-wrap break-words text-[11px] text-[var(--color-text-secondary)]">
+            {selfReviewDisclosure(session.self_review_reason ?? "")}
+          </p>
+        </section>
+      )}
 
       {onOpenFinding && <WeakEvidence session={session} onOpenFinding={onOpenFinding} />}
 

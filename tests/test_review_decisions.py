@@ -207,6 +207,11 @@ class TestPolicy:
         assert policy.decision_sod_violation(dtype, " pat  PREPARER", PREPARER)
         assert policy.decision_sod_violation(dtype, IN_CHARGE, PREPARER) is None
 
+    @pytest.mark.parametrize("variant", ["Alice\u200b", "\u0410lice", "Alice."])
+    def test_preparer_excluded_across_normalisation(self, variant):
+        assert policy.decision_sod_violation("sign_off", variant, "Alice")
+        assert policy.decision_sod_violation("sign_off", "Bob", "Alice") is None
+
     @pytest.mark.parametrize("dtype", ["writeup", "management_response"])
     def test_preparer_may_draft_and_transcribe(self, dtype):
         assert policy.decision_sod_violation(dtype, PREPARER, PREPARER) is None
@@ -348,6 +353,38 @@ class TestRecording:
                     "decision_type": "sign_off",
                     "subject_id": "CTRL-01",
                     "decided_by": " ",
+                },
+                "decided_by",
+            ),
+            (
+                {
+                    "decision_type": "sign_off",
+                    "subject_id": "CTRL-01",
+                    "decided_by": "\u200b",
+                },
+                "decided_by",
+            ),
+            (
+                {
+                    "decision_type": "sign_off",
+                    "subject_id": "CTRL-01",
+                    "decided_by": "...",
+                },
+                "decided_by",
+            ),
+            (
+                {
+                    "decision_type": "sign_off",
+                    "subject_id": "CTRL-01",
+                    "decided_by": "$",
+                },
+                "decided_by",
+            ),
+            (
+                {
+                    "decision_type": "sign_off",
+                    "subject_id": "CTRL-01",
+                    "decided_by": "😀",
                 },
                 "decided_by",
             ),
@@ -1246,6 +1283,24 @@ def test_api_decision_lifecycle(client):
         assert "Management response" in report
         verify = c.get(f"/api/sessions/{sid}/trail/verify", headers=AUTH).json()
         assert verify["ok"] is True and verify["decisions_changed"] == []
+    finally:
+        remove_flow(sid)
+
+
+@pytest.mark.parametrize("bad", ["\u200b", ".", "...", "$", "+", "😀"])
+def test_api_decision_rejects_identity_without_letters_or_digits(client, bad):
+    c = client
+    sid = _new_session(c)
+    try:
+        r = _post(
+            c,
+            sid,
+            decision_type="sign_off",
+            subject_id="CTRL-01",
+            decided_by=bad,
+        )
+        assert r.status_code == 422
+        assert "letter or digit" in r.json()["detail"]
     finally:
         remove_flow(sid)
 

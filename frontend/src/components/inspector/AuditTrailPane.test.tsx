@@ -107,6 +107,51 @@ describe("AuditTrailPane", () => {
     expect(screen.getByText(/Gate 2 \(Fieldwork\)/)).toBeInTheDocument();
   });
 
+  it("marks self-reviewed actions and shows the self-review mode on creation", () => {
+    const { rerender } = render(
+      <AuditTrailPane
+        session={makeSession({
+          approval_trail: [
+            {
+              gate: "Gate 1 (Planning)",
+              human: "Pat Preparer",
+              timestamp: "2026-01-01T00:00:00",
+              action: "gate_approval",
+            },
+          ],
+        })}
+      />
+    );
+    expect(screen.queryByText("Self-reviewed")).not.toBeInTheDocument();
+
+    rerender(
+      <AuditTrailPane
+        session={makeSession({
+          approval_trail: [
+            {
+              gate: "Audit created",
+              human: "Pat Preparer",
+              timestamp: "2026-01-01T00:00:00",
+              action: "audit_created",
+              self_review: "true",
+              self_review_reason: "Sole practitioner.",
+            },
+            {
+              gate: "Gate 1 (Planning)",
+              human: "Pat Preparer",
+              timestamp: "2026-01-01T00:01:00",
+              action: "gate_approval",
+              self_reviewed: "true",
+            },
+          ],
+        })}
+      />
+    );
+    expect(screen.getByText("Self-review mode")).toBeInTheDocument();
+    expect(screen.getByText(/Sole practitioner\./)).toBeInTheDocument();
+    expect(screen.getByText("Self-reviewed")).toBeInTheDocument();
+  });
+
   it("renders return_for_rework entries with notes", () => {
     const session = makeSession({
       approval_trail: [
