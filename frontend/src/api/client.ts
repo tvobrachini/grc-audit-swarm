@@ -211,11 +211,6 @@ export interface ReviewDecisionRecord {
   state: string;
 }
 
-export interface ReviewDecisionsResponse {
-  decisions: ReviewDecisionRecord[];
-  effective: EffectiveView | null;
-}
-
 export interface RecordDecisionBody {
   decision_type: DecisionType;
   subject_id: string;
@@ -503,8 +498,6 @@ export const api = {
         { method: "POST", body: JSON.stringify({ phase, human_id, notes, gate }) },
         reviewerHeaders()
       ),
-    verifyTrail: (id: string) =>
-      request<TrailVerification>(`/api/sessions/${id}/trail/verify`),
     /** Delete an unapproved draft. The server requires who is deleting it:
      * `deletedBy`, or the reviewer token when REVIEWER_TOKENS_FILE is set. */
     delete: async (id: string, deletedBy: string) => {
@@ -519,8 +512,6 @@ export const api = {
     export: (id: string, kind: ExportKind) =>
       download(`/api/sessions/${id}/export/${kind}`, kind),
     decisions: {
-      list: (id: string) =>
-        request<ReviewDecisionsResponse>(`/api/sessions/${id}/decisions`),
       record: (id: string, body: RecordDecisionBody) =>
         request<ReviewDecisionRecord>(
           `/api/sessions/${id}/decisions`,

@@ -158,6 +158,23 @@ class TestUploaderIdentity:
         resp = _upload(client, "sess-1", "prowler.json", content, uploaded_by="  ")
         assert resp.status_code == 422
 
+    @pytest.mark.parametrize(
+        "bad", ["\u200b", ".", "...", "$", "+", "😀", " $ \u200b "]
+    )
+    def test_uploaded_by_without_letters_or_digits_rejected_before_parsing(
+        self, client, bad
+    ):
+        resp = _upload(
+            client,
+            "sess-1",
+            "prowler.txt",
+            b"not a prowler export",
+            uploaded_by=bad,
+        )
+        assert resp.status_code == 422
+        detail = resp.json()["detail"]
+        assert "uploaded_by" in detail and "letter or digit" in detail
+
     def test_declared_uploader_recorded(self, client):
         content = (FIXTURES / "prowler_ocsf_sample.json").read_bytes()
         resp = _upload(client, "sess-1", "prowler.json", content)

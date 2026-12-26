@@ -4,10 +4,50 @@ import { OpenEvidenceRecord } from "./EvidenceRecord";
 
 interface CitedFinding {
   control_id: string;
-  vault_id_reference?: string;
-  exact_quote_from_evidence?: string;
-  toe_conclusion?: string;
+  vault_id_reference?: string | null;
+  exact_quote_from_evidence?: string | null;
+  toe_conclusion?: string | null;
   result?: string | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isOptionalString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isCitedFinding(value: unknown): value is CitedFinding {
+  return (
+    isRecord(value) &&
+    typeof value.control_id === "string" &&
+    isOptionalString(value.vault_id_reference) &&
+    isOptionalString(value.exact_quote_from_evidence) &&
+    isOptionalString(value.toe_conclusion) &&
+    isOptionalString(value.result)
+  );
+}
+
+/** Findings from stored working papers, or null if damaged or missing. */
+function readFindings(workingPapers: unknown): CitedFinding[] | null {
+  if (!isRecord(workingPapers) || !Array.isArray(workingPapers.findings)) return null;
+  if (!workingPapers.findings.every(isCitedFinding)) return null;
+  return workingPapers.findings;
+}
+
+/** Control IDs in the stored RACM, or null if damaged or missing. */
+function plannedControlIds(racm: unknown): string[] | null {
+  if (!isRecord(racm) || !Array.isArray(racm.risks)) return null;
+  const ids: string[] = [];
+  for (const risk of racm.risks) {
+    if (!isRecord(risk) || !Array.isArray(risk.controls)) return null;
+    for (const control of risk.controls) {
+      if (!isRecord(control) || typeof control.control_id !== "string") return null;
+      ids.push(control.control_id);
+    }
+  }
+  return ids;
 }
 
 /** Whether the finding must have a quote in the vault. Mirrors
@@ -37,17 +77,16 @@ function fieldworkOverrides(trail: TrailEntry[]) {
 /** RACM controls without a working paper, or null if that cannot be told: the
  * RACM or the server's view of the findings is missing or leaves some out. */
 function controlsWithoutPaper(session: SessionDetail): string[] | null {
-  const racm = session.racm_plan as {
-    risks?: { controls: { control_id: string }[] }[];
-  } | null;
+  const planned = plannedControlIds(session.racm_plan);
+  if (!planned) return null;
   const views = new Map((session.effective?.findings ?? []).map((f) => [f.control_id, f]));
-  const planned = racm?.risks?.flatMap((r) => r.controls.map((c) => c.control_id));
-  if (!planned?.every((id) => views.get(id)?.has_working_paper !== undefined)) return null;
+  if (!planned.every((id) => views.get(id)?.has_working_paper !== undefined)) return null;
   return [...views.values()].filter((f) => f.has_working_paper === false).map((f) => f.control_id);
 }
 
 /** Control IDs from a trail value; mirrors _split_ids in audit_flow.py. */
-function splitIds(raw = ""): string[] {
+function splitIds(raw: unknown = ""): string[] {
+  if (typeof raw !== "string") return [];
   try {
     const ids: unknown = JSON.parse(raw);
     if (Array.isArray(ids)) return ids.map(String);
@@ -68,8 +107,7 @@ interface Props {
 export function WeakEvidence({ session, onOpenFinding }: Props) {
   const qc = useQueryClient();
   // Papers that no longer fit the schema arrive as they were stored, or not at all.
-  const stored = (session.working_papers as { findings?: unknown } | null)?.findings;
-  const findings = Array.isArray(stored) ? (stored as CitedFinding[]) : null;
+  const findings = readFindings(session.working_papers);
   const views = new Map((session.effective?.findings ?? []).map((f) => [f.control_id, f]));
   const cited = (findings ?? [])
     .filter((f) => needsQuote(f) || f.vault_id_reference)
