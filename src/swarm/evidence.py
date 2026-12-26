@@ -852,6 +852,62 @@ class EvidenceAssuranceProtocol:
             return None
 
     @staticmethod
+    def delete_record(vault_id: str, *, session_id: str) -> dict[str, str] | None:
+        """Delete a single vault record explicitly bound to ``session_id``.
+
+        Returns ``{"vault_id": vault_id, "digest": digest}`` on deletion, or
+        ``None`` if the ID is malformed, the file is missing/symlinked/unreadable,
+        unbound (legacy), or bound to a different session. Never decrypts the
+        payload so retention/deletion still works without ``VAULT_ENCRYPTION_KEY``.
+        """
+        if not session_id or not _UUID_RE.fullmatch(vault_id or ""):
+            return None
+        base = os.path.realpath(EvidenceAssuranceProtocol._evidence_dir())
+        raw_path = os.path.join(base, f"{vault_id}.json")
+        if os.path.islink(raw_path):
+            logger.warning("Refusing to delete symlinked vault entry %s", vault_id)
+            return None
+        path = os.path.normpath(os.path.realpath(raw_path))
+        if not path.startswith(base + os.sep):
+            return None
+        record = _stored_record(vault_id)
+        if not record:
+            return None
+        bound = record_session_id(record)
+        if bound is None or bound not in (session_id, _redact_account_ids(session_id)):
+            return None
+        digest = str(record.get("hmac_sha256") or record.get("sha256") or "")
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            return None
+        return {"vault_id": vault_id, "digest": digest}
+
+    @staticmethod
+    def delete_session_records(session_id: str) -> list[dict[str, str]]:
+        """Delete every UUID vault record explicitly bound to ``session_id``.
+
+        Unbound legacy records and records bound to other sessions are never
+        deleted. Returns a list of ``{"vault_id": ..., "digest": ...}`` sorted
+        by ``vault_id``.
+        """
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError("session_id must be a non-empty string")
+        evidence_dir = EvidenceAssuranceProtocol._evidence_dir()
+        if not os.path.isdir(evidence_dir):
+            return []
+        deleted: list[dict[str, str]] = []
+        for name in sorted(os.listdir(evidence_dir)):
+            if not name.endswith(".json") or not _UUID_RE.fullmatch(name[:-5]):
+                continue
+            removed = EvidenceAssuranceProtocol.delete_record(
+                name[:-5], session_id=session_id
+            )
+            if removed is not None:
+                deleted.append(removed)
+        return deleted
+
+    @staticmethod
     def migrate_legacy_digests() -> dict:
         """Replace the plain SHA-256 on encrypted records with the keyed HMAC.
 
@@ -1180,9 +1236,24 @@ def incomplete_collections(
 if __name__ == "__main__":
     import sys
 
-    if sys.argv[1:] != ["migrate-digests"]:
-        sys.exit("usage: python -m swarm.evidence migrate-digests")
-    logging.basicConfig(level=logging.INFO)
-    result = EvidenceAssuranceProtocol.migrate_legacy_digests()
-    print(json.dumps(result))
-    sys.exit(1 if result["failed"] else 0)
+    args = sys.argv[1:]
+    if args == ["migrate-digests"]:
+        logging.basicConfig(level=logging.INFO)
+        result = EvidenceAssuranceProtocol.migrate_legacy_digests()
+        print(json.dumps(result))
+        sys.exit(1 if result["failed"] else 0)
+    if len(args) == 2 and args[0] == "delete-session" and args[1].strip():
+        logging.basicConfig(level=logging.INFO)
+        deleted = EvidenceAssuranceProtocol.delete_session_records(args[1])
+        print(
+            json.dumps(
+                {
+                    "deleted_count": len(deleted),
+                    "vault_ids": [d["vault_id"] for d in deleted],
+                }
+            )
+        )
+        sys.exit(0)
+    sys.exit(
+        "usage: python -m swarm.evidence {migrate-digests | delete-session <session_id>}"
+    )

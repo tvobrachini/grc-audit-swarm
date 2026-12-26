@@ -862,6 +862,14 @@ def _trail_line(e: dict[str, str], cancelled: bool = False) -> str:
         )
         if e.get("supersedes"):
             entry += f", superseding {_one_line(e['supersedes'])}"
+    if e.get("action") == "evidence_deleted":
+        entry += f" — vault record {_one_line(e.get('vault_id'))}"
+        if e.get("digest"):
+            entry += f" (digest {_one_line(e['digest'])[:12]}…)"
+    if e.get("action") == "evidence_purged":
+        entry += f" — {_one_line(e.get('deleted_count'))} vault record(s)"
+        if e.get("vault_ids_sha256"):
+            entry += f" (ids sha256 {_one_line(e['vault_ids_sha256'])[:12]}…)"
     if e.get("reason"):
         entry += f" — reason: {_one_line(e['reason'])}"
     if e.get("qa_rejection_reason"):

@@ -1,15 +1,28 @@
+import hashlib
 import logging
+from datetime import UTC, datetime
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
+from api.auth import ReviewerIdentity, reviewer_identity
 from api.job_store import get_flow
-from api.models import EvidenceCitation, EvidenceRecord, VerifyEvidenceRequest
+from api.models import (
+    EvidenceCitation,
+    EvidenceRecord,
+    VerifyEvidenceRequest,
+    _phase_from_status,
+    replace_surrogates,
+)
 from api.routers.sessions import (
+    _action,
     _artifact_dict,
     _migrated_snapshot_artifact,
     _require_session,
+    _save_action,
 )
-from swarm.evidence import read_evidence
+from swarm import trail as audit_trail
+from swarm.evidence import EvidenceAssuranceProtocol, read_evidence, redact_error_text
+from swarm.review_policy import has_identity_content
 from swarm.schema import WorkingPaperSchema
 
 router = APIRouter()
@@ -17,11 +30,30 @@ session_router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+def _resolve_deleted_by(deleted_by: str, who: ReviewerIdentity) -> tuple[str, str]:
+    resolved, source = who.resolve(deleted_by, "deleted_by")
+    resolved = " ".join(replace_surrogates(resolved).split())
+    if not resolved:
+        raise HTTPException(
+            status_code=422,
+            detail="deleted_by must not be blank: say who is deleting evidence.",
+        )
+    if not has_identity_content(resolved):
+        raise HTTPException(
+            status_code=422,
+            detail="deleted_by must contain a letter or digit: say who is deleting evidence.",
+        )
+    return resolved, source
+
+
+def _sanitize_reason(reason: str) -> str:
+    return redact_error_text(" ".join(replace_surrogates(reason).split()))
+
+
 @router.post("/verify")
 def verify_evidence(req: VerifyEvidenceRequest) -> dict:
     try:
         from swarm.evidence import (
-            EvidenceAssuranceProtocol,
             collection_status,
             pass_objection,
         )
@@ -99,3 +131,160 @@ def get_evidence_record(
             for control_id, quote in quotes
         ],
     )
+
+
+@session_router.delete("/{session_id}/evidence/{vault_id}", status_code=204)
+def delete_evidence_record(
+    session_id: str,
+    vault_id: str,
+    deleted_by: str = Query("", max_length=200),
+    reason: str = Query("", max_length=1000),
+    who: ReviewerIdentity = Depends(reviewer_identity),
+) -> None:
+    """Delete one evidence record bound to this audit before Gate 2 approval.
+
+    Returns 409 while a phase runs or once Gate 2/3 is approved or the audit is
+    COMPLETED. Returns the same empty 404 for a missing, malformed, unreadable,
+    unbound, or cross-session record. Stamps an ``evidence_deleted`` entry into
+    the hash-chained approval trail.
+    """
+    actor, source = _resolve_deleted_by(deleted_by, who)
+    clean_reason = _sanitize_reason(reason)
+
+    with _action(session_id) as flow:
+        status = flow.state.status
+        in_force = flow.approvals_in_force()
+        if (
+            2 in in_force
+            or 3 in in_force
+            or status == "COMPLETED"
+            or _phase_from_status(status) >= 3
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Cannot delete an individual evidence record after Gate 2 "
+                    f"approval or completion (status={status})."
+                ),
+            )
+        deleted = EvidenceAssuranceProtocol.delete_record(
+            vault_id, session_id=session_id
+        )
+        if deleted is None:
+            raise HTTPException(status_code=404)
+        entry = {
+            "gate": "Evidence Vault",
+            "human": actor,
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "action": "evidence_deleted",
+            "vault_id": deleted["vault_id"],
+            "digest": deleted["digest"],
+            "identity_source": source,
+        }
+        if clean_reason:
+            entry["reason"] = clean_reason
+        audit_trail.append_entry(flow.state.approval_trail, entry)
+        try:
+            _save_action(session_id, flow)
+        except Exception:
+            logger.error(
+                "Vault record %s (digest=%s) for session %s was unlinked by %r (%s), "
+                "but saving the approval trail failed",
+                deleted["vault_id"],
+                deleted["digest"],
+                session_id,
+                actor,
+                source,
+            )
+            raise
+    logger.info(
+        "Evidence record %s (digest=%s) for session %s deleted by %r (%s)",
+        deleted["vault_id"],
+        deleted["digest"],
+        session_id,
+        actor,
+        source,
+    )
+
+
+@session_router.delete("/{session_id}/evidence")
+def purge_session_evidence(
+    session_id: str,
+    deleted_by: str = Query("", max_length=200),
+    reason: str = Query("", max_length=1000),
+    who: ReviewerIdentity = Depends(reviewer_identity),
+) -> dict[str, object]:
+    """Purge all vault records bound to this audit (draft cleanup or retention).
+
+    Allowed only before Gate 1 approval or after the audit is ``COMPLETED``;
+    refused with 409 while a phase runs or mid-review (past Gate 1 and not
+    COMPLETED). Requires both ``deleted_by`` and ``reason`` (422 otherwise) and
+    stamps an ``evidence_purged`` entry into the hash-chained approval trail.
+    """
+    actor, source = _resolve_deleted_by(deleted_by, who)
+    clean_reason = _sanitize_reason(reason)
+    if not clean_reason:
+        raise HTTPException(
+            status_code=422,
+            detail="reason must not be blank: explain why session evidence is being purged.",
+        )
+    if not has_identity_content(clean_reason):
+        raise HTTPException(
+            status_code=422,
+            detail="reason must contain a letter or digit: explain why session evidence is being purged.",
+        )
+
+    with _action(session_id) as flow:
+        status = flow.state.status
+        in_force = flow.approvals_in_force()
+        if status != "COMPLETED" and (
+            _phase_from_status(status) >= 2 or bool(in_force)
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Cannot purge session evidence while the audit is in review "
+                    f"(status={status}). Purge is allowed before Gate 1 approval "
+                    "or after the audit is COMPLETED."
+                ),
+            )
+        deleted = EvidenceAssuranceProtocol.delete_session_records(session_id)
+        vault_ids = [d["vault_id"] for d in deleted]
+        vault_ids_sha256 = hashlib.sha256(
+            "\n".join(vault_ids).encode("utf-8")
+        ).hexdigest()
+        audit_trail.append_entry(
+            flow.state.approval_trail,
+            {
+                "gate": "Evidence Vault",
+                "human": actor,
+                "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+                "action": "evidence_purged",
+                "deleted_count": str(len(deleted)),
+                "vault_ids_sha256": vault_ids_sha256,
+                "reason": clean_reason,
+                "identity_source": source,
+            },
+        )
+        try:
+            _save_action(session_id, flow)
+        except Exception:
+            logger.error(
+                "Purged %d vault record(s) (ids_sha256=%s) for session %s by %r (%s), "
+                "but saving the approval trail failed",
+                len(deleted),
+                vault_ids_sha256,
+                session_id,
+                actor,
+                source,
+            )
+            raise
+    logger.info(
+        "Purged %d vault record(s) (ids_sha256=%s) for session %s by %r (%s)",
+        len(deleted),
+        vault_ids_sha256,
+        session_id,
+        actor,
+        source,
+    )
+    return {"deleted_count": len(deleted), "vault_ids": vault_ids}

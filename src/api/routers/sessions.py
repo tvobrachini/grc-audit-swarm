@@ -52,7 +52,7 @@ from swarm.audit_flow import (
     PhaseArtifactMissingError,
     ReviewBlockedError,
 )
-from swarm.evidence import redact_error_text
+from swarm.evidence import EvidenceAssuranceProtocol, redact_error_text
 from swarm.review_decisions import (
     DecisionContext,
     EffectiveView,
@@ -748,6 +748,7 @@ def _has_sign_off(session_id: str, data: dict[str, Any]) -> bool:
 def remove_session(
     session_id: str,
     deleted_by: str = Query("", max_length=200),
+    delete_evidence: bool = Query(True),
     who: ReviewerIdentity = Depends(reviewer_identity),
 ) -> None:
     """Delete an unapproved draft audit.
@@ -756,7 +757,8 @@ def remove_session(
     work and its approval trail are retained. Who deletes it is required
     (the ``deleted_by`` query parameter, or the authenticated reviewer when
     reviewer tokens are configured; 422 when blank or without a letter or
-    digit) and logged.
+    digit) and logged. By default (``delete_evidence=true``), vault records
+    explicitly bound to this draft are deleted as well.
     """
     deleted_by, identity_source = who.resolve(deleted_by, "deleted_by")
     deleted_by = " ".join(deleted_by.split())
@@ -772,6 +774,7 @@ def remove_session(
         )
     # Serialise with approve/retry/override so an action racing a delete
     # cannot re-cache the flow after it was removed.
+    deleted_evidence_count = 0
     with session_lock(session_id):
         data = get_session(session_id)
         if data and _has_sign_off(session_id, data):
@@ -787,9 +790,24 @@ def remove_session(
         except Exception as exc:
             logger.exception("Session %s could not be deleted", session_id)
             raise _not_saved() from exc
+        if delete_evidence:
+            try:
+                deleted_evidence_count = len(
+                    EvidenceAssuranceProtocol.delete_session_records(session_id)
+                )
+            except Exception:
+                logger.exception(
+                    "Could not delete bound vault records for draft audit %s",
+                    session_id,
+                )
         remove_flow(session_id)
     logger.info(
-        "Draft audit %s deleted by %r (%s)", session_id, deleted_by, identity_source
+        "Draft audit %s deleted by %r (%s); deleted %d bound vault record(s)%s",
+        session_id,
+        deleted_by,
+        identity_source,
+        deleted_evidence_count,
+        "" if delete_evidence else " (delete_evidence=false)",
     )
 
 
