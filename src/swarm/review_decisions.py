@@ -480,8 +480,10 @@ def build_decision(
             f"decision_type must be one of: {allowed}"
         ) from exc
     decided_by = _text(decided_by)
-    if not decided_by or not policy.normalise_identity(decided_by):
+    if not decided_by:
         raise DecisionValidationError("decided_by is required")
+    if not policy.has_identity_content(decided_by):
+        raise DecisionValidationError("decided_by must contain a letter or digit")
     rationale = _text(rationale)
     try:
         source = IdentitySource(identity_source)

@@ -84,7 +84,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - One malformed stored session no longer breaks the audit list. It is left out of the list and logged.
 
 **Review findings**
-- Segregation-of-duties name comparisons (and duplicate checks in the reviewer-tokens registry) now ignore zero-width/invisible format and control characters, combining accents, compatibility forms, Latin lookalike letters from Cyrillic/Greek, and punctuation such as trailing dots; names that hold no letter or digit after normalisation are refused.
+- Segregation-of-duties name comparisons (and duplicate checks in the reviewer-tokens registry) now ignore zero-width/invisible format and control characters, Latin/Greek/Cyrillic combining diacritics, compatibility forms, Latin lookalike letters from Cyrillic/Greek (including Greek lunate sigma), and punctuation such as trailing dots; names that hold no letter or digit after normalisation are refused. Distinct Cyrillic letters and kana/Arabic/Indic marks that distinguish names are preserved.
 - The audit trail pane says "Different model family" where it said "Cross-Family PoLL": no jury runs.
 - Half of a surrogate pair in a new audit's text, or in its uploaded scope document, is replaced with U+FFFD. One already stored in an audit's name, theme, context, frameworks or preparer no longer makes the audit list or that audit fail with a 500. One inside a stored plan, working papers or report still does.
 - A scope limitation form left open closes when the audit leaves Gate 3.

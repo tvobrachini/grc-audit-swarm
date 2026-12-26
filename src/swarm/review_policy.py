@@ -55,9 +55,13 @@ class ApprovalMissingError(ReviewBlockedError):
     """A gate cannot be approved without the approvals of the earlier gates."""
 
 
-# Single-letter visual homoglyphs mapped to ASCII Latin after NFKD + casefold.
-# Each non-Latin script maps injectively so distinct names in that script
-# (e.g. "Иван" vs "Олег") never collide.
+# Single-letter visual homoglyphs mapped to ASCII Latin after casefold, once
+# before NFKD (compatibility forms such as Greek lunate sigma decompose to a
+# non-lookalike) and again after it. Within Cyrillic and Greek each source
+# letter maps to a distinct target, so distinct names in either script do not
+# collide. Latin/IPA entries fold lookalike letters into their Latin base.
+# Distinct Latin Extended letters (ø, ł, đ, …) are deliberately not folded:
+# they are real letters in their languages, not compatibility lookalikes.
 _CONFUSABLES = str.maketrans(
     {
         # Cyrillic
@@ -66,7 +70,6 @@ _CONFUSABLES = str.maketrans(
         "с": "c",
         "ԁ": "d",
         "е": "e",
-        "һ": "h",
         "н": "h",
         "і": "i",
         "ј": "j",
@@ -82,10 +85,10 @@ _CONFUSABLES = str.maketrans(
         "ԝ": "w",
         "х": "x",
         "у": "y",
-        "ү": "y",
         # Greek
         "α": "a",
         "β": "b",
+        "ϲ": "c",
         "ε": "e",
         "η": "h",
         "ι": "i",
@@ -107,7 +110,22 @@ _CONFUSABLES = str.maketrans(
     }
 )
 
-_IGNORED_CATEGORIES = frozenset({"Cf", "Cc", "Mn"})
+_IGNORED_CATEGORIES = frozenset({"Cf", "Cc"})
+# Combining marks are ignored only where they are diacritics layered on a
+# Latin/Greek/Cyrillic letter and the accent is not identity. Kana voicing
+# marks (U+3099/U+309A), Arabic hamza/marks, Hebrew points and Indic nukta or
+# vowel signs are outside these ranges and stay significant.
+_IGNORED_MARK_RANGES = (
+    (0x0300, 0x036F),  # Combining Diacritical Marks
+    (0x1AB0, 0x1AFF),  # Combining Diacritical Marks Extended
+    (0x1DC0, 0x1DFF),  # Combining Diacritical Marks Supplement
+    (0xFE20, 0xFE2F),  # Combining Half Marks
+)
+
+
+def _is_ignored_diacritic(ch: str) -> bool:
+    codepoint = ord(ch)
+    return any(lo <= codepoint <= hi for lo, hi in _IGNORED_MARK_RANGES)
 
 
 def normalise_identity(value: str | None) -> str:
@@ -115,12 +133,18 @@ def normalise_identity(value: str | None) -> str:
 
     Ignores case, extra whitespace, punctuation (such as trailing dots),
     invisible format/control characters (zero-width spaces, BOM, soft hyphen),
-    combining marks and compatibility variants (NFKD), and single-letter Latin
-    lookalikes from Cyrillic, Greek and Latin Extended scripts.
+    Latin/Greek/Cyrillic combining diacritics, compatibility variants (NFKD),
+    and single-letter lookalikes from Cyrillic, Greek, Latin/IPA. Distinct
+    Latin Extended letters (ø, ł, đ, …) are preserved. Combining marks that
+    distinguish names in other scripts (kana voicing, Arabic hamza, Hebrew
+    points, Indic nukta and vowel signs) are also preserved.
     """
     if not isinstance(value, str):
         return ""
-    decomposed = unicodedata.normalize("NFKD", value).casefold()
+    # Translate once before NFKD too: compatibility forms such as Greek lunate
+    # sigma (ϲ -> ς, then casefolded to σ) otherwise lose their lookalike.
+    pre_mapped = value.casefold().translate(_CONFUSABLES)
+    decomposed = unicodedata.normalize("NFKD", pre_mapped).casefold()
     chars: list[str] = []
     for ch in decomposed:
         if ch.isspace():
@@ -129,11 +153,18 @@ def normalise_identity(value: str | None) -> str:
         cat = unicodedata.category(ch)
         if cat in _IGNORED_CATEGORIES:
             continue
+        if cat == "Mn" and _is_ignored_diacritic(ch):
+            continue
         if cat.startswith("P"):
             chars.append(" ")
             continue
         chars.append(ch)
     return " ".join("".join(chars).split()).translate(_CONFUSABLES)
+
+
+def has_identity_content(value: str | None) -> bool:
+    """Whether an identity contains a letter or digit after normalisation."""
+    return any(ch.isalnum() for ch in normalise_identity(value))
 
 
 def same_person(a: str | None, b: str | None) -> bool:

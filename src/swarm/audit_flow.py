@@ -70,7 +70,7 @@ from swarm.review_policy import (
     ReviewBlockedError,
     SegregationOfDutiesError,
     UnverifiedEvidenceError,
-    normalise_identity,
+    has_identity_content,
     sod_violation,
 )
 from swarm.schema import (
@@ -215,7 +215,7 @@ def _require_text(value: str, what: str) -> str:
 
 def _require_identity(value: str, what: str) -> str:
     cleaned = _require_text(value, what)
-    if not normalise_identity(cleaned):
+    if not has_identity_content(cleaned):
         raise ValueError(f"{what} must contain a letter or digit")
     return cleaned
 

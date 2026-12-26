@@ -44,7 +44,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from swarm.review_policy import normalise_identity
+from swarm.review_policy import has_identity_content, normalise_identity
 
 logger = logging.getLogger(__name__)
 
@@ -148,9 +148,9 @@ class ReviewerRegistry:
         return match
 
     def find(self, name: str) -> ReviewerEntry | None:
-        key = normalise_identity(name)
-        if not key:
+        if not has_identity_content(name):
             return None
+        key = normalise_identity(name)
         return next(
             (e for e in self.entries if normalise_identity(e.name) == key), None
         )
@@ -160,9 +160,12 @@ def parse_registry(data: Any) -> ReviewerRegistry:
     """Validate the JSON content of a tokens file.
 
     Raises ReviewerTokensError for anything unexpected: a wrong version, a
-    blank or over-long name, two names that differ only in case or spacing
-    (the segregation-of-duties checks could not tell them apart), a digest
-    in the wrong form, or one digest under two names.
+    blank or over-long name, or a name holding no letter or digit, two names
+    that are equal after identity normalisation (case, spacing, punctuation,
+    invisible characters, Latin/Greek/Cyrillic diacritics, compatibility forms
+    or Cyrillic/Greek Latin lookalikes; the segregation-of-duties checks
+    could not tell them apart), a digest in the wrong form, or one digest under
+    two names.
     """
     if not isinstance(data, dict):
         raise ReviewerTokensError("the tokens file must hold a JSON object")
@@ -181,7 +184,7 @@ def parse_registry(data: Any) -> ReviewerRegistry:
         if not isinstance(item, dict):
             raise ReviewerTokensError(f"reviewers[{i}] must be an object")
         name = _clean_name(item.get("name"))
-        if not name:
+        if not name or not has_identity_content(name):
             raise ReviewerTokensError(f"reviewers[{i}] has no name")
         if len(name) > MAX_NAME_LENGTH:
             raise ReviewerTokensError(f"reviewers[{i}] name is too long")
@@ -191,8 +194,6 @@ def parse_registry(data: Any) -> ReviewerRegistry:
                 f"reviewers[{i}] token_hash must be 'sha256:' and 64 hex digits"
             )
         key = normalise_identity(name)
-        if not key:
-            raise ReviewerTokensError(f"reviewers[{i}] has no name")
         if key in names:
             raise ReviewerTokensError(f"reviewers[{i}]: duplicate name")
         if token_hash in hashes:
@@ -345,10 +346,10 @@ def add_reviewer(path: Path, name: str, *, replace: bool = False) -> str:
         raise ReviewerTokensError("the reviewer name must not be blank")
     if len(name) > MAX_NAME_LENGTH:
         raise ReviewerTokensError("the reviewer name is too long")
-    reviewers = _load_for_edit(path)
+    if not has_identity_content(name):
+        raise ReviewerTokensError("the reviewer name must contain a letter or digit")
     key = normalise_identity(name)
-    if not key:
-        raise ReviewerTokensError("the reviewer name must not be blank")
+    reviewers = _load_for_edit(path)
     existing = [r for r in reviewers if normalise_identity(r["name"]) == key]
     if existing and not replace:
         raise ReviewerTokensError(
@@ -369,10 +370,10 @@ def add_reviewer(path: Path, name: str, *, replace: bool = False) -> str:
 
 
 def remove_reviewer(path: Path, name: str) -> bool:
+    if not has_identity_content(name):
+        return False
     reviewers = _load_for_edit(path)
     key = normalise_identity(name)
-    if not key:
-        return False
     kept = [r for r in reviewers if normalise_identity(r["name"]) != key]
     if len(kept) == len(reviewers):
         return False

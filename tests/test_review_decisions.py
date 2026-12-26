@@ -372,6 +372,22 @@ class TestRecording:
                 },
                 "decided_by",
             ),
+            (
+                {
+                    "decision_type": "sign_off",
+                    "subject_id": "CTRL-01",
+                    "decided_by": "$",
+                },
+                "decided_by",
+            ),
+            (
+                {
+                    "decision_type": "sign_off",
+                    "subject_id": "CTRL-01",
+                    "decided_by": "😀",
+                },
+                "decided_by",
+            ),
         ],
     )
     def test_validation_errors_at_gate_2(self, kwargs, match):
@@ -1267,6 +1283,24 @@ def test_api_decision_lifecycle(client):
         assert "Management response" in report
         verify = c.get(f"/api/sessions/{sid}/trail/verify", headers=AUTH).json()
         assert verify["ok"] is True and verify["decisions_changed"] == []
+    finally:
+        remove_flow(sid)
+
+
+@pytest.mark.parametrize("bad", ["\u200b", ".", "...", "$", "+", "😀"])
+def test_api_decision_rejects_identity_without_letters_or_digits(client, bad):
+    c = client
+    sid = _new_session(c)
+    try:
+        r = _post(
+            c,
+            sid,
+            decision_type="sign_off",
+            subject_id="CTRL-01",
+            decided_by=bad,
+        )
+        assert r.status_code == 422
+        assert "letter or digit" in r.json()["detail"]
     finally:
         remove_flow(sid)
 
