@@ -1143,7 +1143,7 @@ class AuditFlow:
             if step != ("retry", f"Retry ({label})"):
                 break
             if not reason and e.get("previous_status") == f"QA_REJECTED_PHASE_{phase}":
-                reason = (e.get("previous_reason") or "").strip()
+                reason = redact_error_text((e.get("previous_reason") or "").strip())
         feedback = _REWORK_FEEDBACK.format(notes=notes) if notes else ""
         if reason:
             feedback += _QA_FEEDBACK[phase][1].format(reason=reason)

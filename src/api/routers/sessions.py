@@ -1,5 +1,6 @@
 import logging
 import re
+import traceback
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -382,13 +383,22 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
         with session_lock(session_id):
             saved = _repo.save(session_id, flow)
     except Exception as exc:
-        logger.exception("Phase %d failed for session %s", phase, session_id)
+        logger.error(
+            "Phase %d failed for session %s\n%s",
+            phase,
+            session_id,
+            redact_error_text(traceback.format_exc()),
+        )
         reason = _safe_error_reason(exc)
         try:
             if started:
                 _stop_phase(session_id, flow, phase, reason, entries)
         except Exception:
-            logger.exception("Error status of session %s not saved", session_id)
+            logger.error(
+                "Error status of session %s not saved\n%s",
+                session_id,
+                redact_error_text(traceback.format_exc()),
+            )
         set_job(job_id, "failed", reason)
         push_event(session_id, {"type": "error", "reason": reason})
         return

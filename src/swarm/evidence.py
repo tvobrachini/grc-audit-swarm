@@ -38,21 +38,26 @@ _DEFAULT_EVIDENCE_DIR = os.path.join(
 # in either bare form (123456789012) or the hyphenated 4-4-4 form some AWS
 # consoles/CLIs display (1234-5678-9012).
 _ACCOUNT_ID_RE = re.compile(r"(?<!\d)\d{12}(?!\d)|(?<!\d)\d{4}-\d{4}-\d{4}(?!\d)")
-_URL_USERINFO_RE = re.compile(
-    r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://)(?:[^/\s@]*:[^/\s@]+|[^/\s@]+)@"
-)
+_URL_USERINFO_RE = re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s?#\"'<>)]+@")
 _URL_QUERY_SECRET_RE = re.compile(
-    r"(?i)([?&](?:api_key|access_token|token|secret|key)=)(?:\[REDACTED\]|[^&#\s\"'<>)\]]+)"
+    r"(?i)([?&](?:"
+    r"api_key|apikey|x-api-key|x_api_key"
+    r"|access_token|auth_token|session_token|refresh_token|token"
+    r"|client_secret|secret|private_key|key"
+    r"|x-amz-security-token|x-amz-signature|x-amz-credential|sig|password"
+    r")=)(?:\[REDACTED\][^&#\s\"'<>)\]]*|[^&#\s\"'<>)\]]+)"
 )
 _AWS_LABELLED_SECRET_RE = re.compile(
-    r"""(?i)(["']?(?:aws_secret_access_key|secretaccesskey|aws_session_token|sessiontoken)["']?\s*[:=]\s*)"""
-    r"""(?:(["'])([^"']*)\2|(?:\[REDACTED\]|[^\s,;'"}\])]+))"""
+    r"""(?i)((?:\\?["'])?(?:aws_secret_access_key|secret_access_key|secretaccesskey|aws_session_token|session_token|sessiontoken)(?:\\?["'])?[ \t]*[:=][ \t]*)"""
+    r"""(?:(\\?["'])((?:\\\\\\["']|(?!\2)(?:\\.|[^\\\r\n]))*)(\2)|(\\?["'])([^\s\r\n]+)|(\[REDACTED\][^\s,;'"}\])&]*|[^\s,;'"}\])&]+))"""
 )
 _SECRET_RE = re.compile(
-    r"""(?:(?<![0-9A-Za-z])(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])"""
+    r"""(?<![0-9A-Za-z])(?:"""
+    r"""(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}(?![0-9A-Za-z])"""
     r"""|(?:sk-|gsk_|nvapi-)[A-Za-z0-9_-]{10,}"""
     r"""|AIza[0-9A-Za-z_-]{20,}"""
-    r"""|Bearer\s+[^\s,;'"}\])]+)"""
+    r"""|(?i:bearer)[ \t]+(?:(\\*["'])(?:\\\\\\["']|(?!\1)(?:\\.|[^\\\r\n]))*\1|(?:\[REDACTED\][^\s,;'"}\])]*|[^\s,;'"}\])]+(?:\][^\s,;'"}\])]+)*))"""
+    r""")"""
 )
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -180,11 +185,19 @@ def _redact_account_ids(text: str) -> str:
 
 
 def _redact_labelled_secret(match: re.Match[str]) -> str:
-    prefix, quote, quoted_value = match.group(1), match.group(2), match.group(3)
-    if quote is not None:
+    prefix, open_q, quoted_value, close_q, trunc_q = (
+        match.group(1),
+        match.group(2),
+        match.group(3),
+        match.group(4),
+        match.group(5),
+    )
+    if open_q is not None and close_q is not None:
         if not quoted_value:
             return match.group(0)
-        return f"{prefix}{quote}[REDACTED]{quote}"
+        return f"{prefix}{open_q}[REDACTED]{close_q}"
+    if trunc_q is not None:
+        return f"{prefix}{trunc_q}[REDACTED]"
     return f"{prefix}[REDACTED]"
 
 
@@ -196,8 +209,8 @@ def redact_error_text(text: str) -> str:
     """
     text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
     text = _URL_QUERY_SECRET_RE.sub(r"\1[REDACTED]", text)
-    text = _AWS_LABELLED_SECRET_RE.sub(_redact_labelled_secret, text)
     text = _SECRET_RE.sub("[REDACTED]", text)
+    text = _AWS_LABELLED_SECRET_RE.sub(_redact_labelled_secret, text)
     return _redact_account_ids(text)
 
 

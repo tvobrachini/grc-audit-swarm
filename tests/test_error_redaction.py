@@ -3,6 +3,7 @@
 import logging
 import os
 import sys
+import time
 from unittest.mock import patch
 
 import pytest
@@ -196,6 +197,7 @@ class TestAuditFlowErrorRedaction:
     def test_fail_phase_redacts_stored_reason_and_dossier(self):
         flow = make_flow(1)
         flow.machine.start_phase_1()
+        flow._commit_status()
         flow.fail_phase(
             1,
             f"Crew error on arn:aws:iam::123456789012:root key={_AKIA} "
@@ -211,6 +213,7 @@ class TestAuditFlowErrorRedaction:
         caplog.set_level(logging.WARNING)
         flow = make_flow(1)
         flow.machine.start_phase_1()
+        flow._commit_status()
         bad_reason = (
             f"Bad key {_AKIA} with aws_session_token={_TOKEN_VAL} "
             f"for account 123456789012 using {_SK_KEY} "
@@ -239,6 +242,7 @@ class TestAuditFlowErrorRedaction:
         caplog.set_level(logging.ERROR)
         flow = make_flow(1)
         flow.machine.start_phase_1()
+        flow._commit_status()
         err = RuntimeError(
             f"HTTP 401 with {_SK_KEY}, {_AKIA}, "
             f"aws_secret_access_key={_SECRET_VAL}, account 123456789012"
@@ -331,3 +335,242 @@ class TestSessionsSafeErrorDelegation:
         out = sessions._safe_error_reason(ValueError("boom"))
         assert called_with == ["boom"]
         assert out == "ValueError: CLEANED"
+
+    def test_run_phase_redacts_phase_and_stop_exception_logs(self, caplog):
+        from api.routers import sessions
+
+        caplog.set_level(logging.ERROR)
+        flow = make_flow(1)
+        flow.machine.start_phase_1()
+        flow._commit_status()
+        phase_err = RuntimeError(
+            f"Phase boom {_AKIA} aws_secret_access_key={_SECRET_VAL} "
+            f"https://user:pw@api.example.com/v1?x-amz-signature=sig12345"  # pragma: allowlist secret
+        )
+        stop_err = RuntimeError(
+            f"Stop boom {_SK_KEY} session_token={_TOKEN_VAL} account 123456789012"
+        )
+        with (
+            patch("api.routers.sessions._get_or_load_flow", return_value=flow),
+            patch("api.routers.sessions._repo"),
+            patch.object(flow, "generate_planning", side_effect=phase_err),
+            patch("api.routers.sessions._stop_phase", side_effect=stop_err),
+        ):
+            sessions._run_phase("sess-redact", "job-redact", 1)
+
+        for secret in (
+            _AKIA,
+            _SECRET_VAL,
+            "user:pw",
+            "sig12345",
+            _SK_KEY,
+            _TOKEN_VAL,
+            "123456789012",
+        ):
+            assert secret not in caplog.text, f"Leaked {secret!r} in logs"
+        assert "Phase 1 failed for session sess-redact" in caplog.text
+        assert "Error status of session sess-redact not saved" in caplog.text
+
+
+class TestReviewHardeningRegressions:
+    def test_url_userinfo_redos_is_linear_and_fast(self):
+        from swarm.evidence import redact_error_text
+
+        text = "https://" + "a:" * 20000 + "noatsign"
+        start = time.monotonic()
+        out = redact_error_text(text)
+        elapsed = time.monotonic() - start
+        assert elapsed < 0.1
+        assert out == text
+
+    def test_url_userinfo_literal_at_in_password_and_slashless_emails(self):
+        from swarm.evidence import redact_error_text
+
+        pw_url = "https://user:p@ssword@api.internal/v1"  # pragma: allowlist secret
+        assert redact_error_text(pw_url) == "https://[REDACTED]@api.internal/v1"
+        assert (
+            redact_error_text("https://api.example.com?email=alice@example.com")
+            == "https://api.example.com?email=alice@example.com"
+        )
+        assert (
+            redact_error_text("https://api.example.com#contact=alice@example.com")
+            == "https://api.example.com#contact=alice@example.com"
+        )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "risk-assessment-2026",
+            "risk-control-matrix",
+            "task-verification",
+            "disk-encryption",
+            "mask-credentials",
+            "desk-review_2026",
+            "flask-authentication",
+            "KeyBearer token",
+            "Role AROA1234567890ABCDEF",
+        ],
+    )
+    def test_ordinary_grc_words_and_role_ids_preserved(self, text):
+        from swarm.evidence import redact_error_text
+
+        assert redact_error_text(text) == text
+
+    @pytest.mark.parametrize("prefix", ["AKIA", "ASIA", "ABIA", "ACCA"])
+    def test_aws_access_key_prefixes_redacted(self, prefix):
+        from swarm.evidence import redact_error_text
+
+        key = prefix + "IOSFODNN7EXAMPLE"
+        out = redact_error_text(f"bad key {key}")
+        assert key not in out
+        assert out == "bad key [REDACTED]"
+
+    def test_bearer_case_quotes_brackets_and_session_token_combo(self):
+        from swarm.evidence import redact_error_text
+
+        assert redact_error_text(f"bearer {_BEARER_TOK}") == "[REDACTED]"
+        assert redact_error_text(f'BEARER "{_BEARER_TOK}"') == "[REDACTED]"
+        assert redact_error_text(f"Bearer '{_BEARER_TOK}'") == "[REDACTED]"
+        assert redact_error_text("Bearer [REDACTED]") == "[REDACTED]"
+        assert redact_error_text("Bearer [REDACTED]tailsecret") == "[REDACTED]"
+        assert redact_error_text("Bearer abc]def") == "[REDACTED]"
+        assert redact_error_text(f"[Authorization: Bearer {_BEARER_TOK}]") == (
+            "[Authorization: [REDACTED]]"
+        )
+        assert (
+            redact_error_text(f"SessionToken: Bearer {_BEARER_TOK}")
+            == "SessionToken: [REDACTED]"
+        )
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            (
+                f'{{\\"SecretAccessKey\\": \\"{_SECRET_VAL}\\"}}',
+                '{\\"SecretAccessKey\\": \\"[REDACTED]\\"}',
+            ),
+            (
+                '{\\"SecretAccessKey\\": \\"abc\\\\\\"def\\"}',
+                '{\\"SecretAccessKey\\": \\"[REDACTED]\\"}',
+            ),
+            (
+                '{\\"SecretAccessKey\\": \\"\\"}',
+                '{\\"SecretAccessKey\\": \\"\\"}',
+            ),
+            (
+                f'{{"SecretAccessKey": "a\'b\\"{_SECRET_VAL}"}}',
+                '{"SecretAccessKey": "[REDACTED]"}',
+            ),
+            (
+                f'{{"SecretAccessKey": "{_SECRET_VAL}',
+                '{"SecretAccessKey": "[REDACTED]',
+            ),
+            (
+                '{"SecretAccessKey": "abc\'def',
+                '{"SecretAccessKey": "[REDACTED]',
+            ),
+            (
+                f"secret_access_key={_SECRET_VAL}",
+                "secret_access_key=[REDACTED]",
+            ),
+            (
+                f"session_token={_TOKEN_VAL}",
+                "session_token=[REDACTED]",
+            ),
+            (
+                "aws_secret_access_key=\nTraceback (most recent call last):",
+                "aws_secret_access_key=\nTraceback (most recent call last):",
+            ),
+            (
+                "aws_secret_access_key=[REDACTED]REAL_SECRET",
+                "aws_secret_access_key=[REDACTED]",
+            ),
+            (
+                "aws_secret_access_key=[REDACTED]",
+                "aws_secret_access_key=[REDACTED]",
+            ),
+        ],
+    )
+    def test_aws_labelled_secret_edge_cases(self, raw, expected):
+        from swarm.evidence import redact_error_text
+
+        once = redact_error_text(raw)
+        assert once == expected
+        assert redact_error_text(once) == once
+
+    @pytest.mark.parametrize(
+        "param",
+        [
+            "api_key",
+            "apikey",
+            "x-api-key",
+            "x_api_key",
+            "access_token",
+            "auth_token",
+            "session_token",
+            "refresh_token",
+            "token",
+            "client_secret",
+            "secret",
+            "private_key",
+            "key",
+            "x-amz-security-token",
+            "x-amz-signature",
+            "x-amz-credential",
+            "sig",
+            "password",
+        ],
+    )
+    def test_expanded_url_query_params_and_redacted_tail(self, param):
+        from swarm.evidence import redact_error_text
+
+        url = f"https://api.example.com/v1?page=1&{param}=secretval99&ok=true"
+        expected = f"https://api.example.com/v1?page=1&{param}=[REDACTED]&ok=true"
+        assert redact_error_text(url) == expected
+        assert redact_error_text(expected) == expected
+
+        tail_url = f"https://api.example.com/v1?{param}=[REDACTED]REAL_SECRET&ok=true"
+        assert redact_error_text(tail_url) == (
+            f"https://api.example.com/v1?{param}=[REDACTED]&ok=true"
+        )
+
+    def test_carried_feedback_redacts_legacy_previous_reason(self):
+        flow = make_flow(1)
+        flow.state.approval_trail.append(
+            {
+                "action": "retry",
+                "gate": "Retry (Planning)",
+                "previous_status": "QA_REJECTED_PHASE_1",
+                "previous_reason": (
+                    f"Legacy {_AKIA} secret_access_key={_SECRET_VAL} "
+                    f"https://user:pw@api.example.com/v1?x-amz-signature=sig999"  # pragma: allowlist secret
+                ),
+            }
+        )
+        feedback = flow._carried_feedback(1) or ""
+        assert feedback
+        for secret in (_AKIA, _SECRET_VAL, "user:pw", "sig999"):
+            assert secret not in feedback
+        assert "[REDACTED]" in feedback
+
+    def test_idempotent_all_new_patterns(self):
+        from swarm.evidence import redact_error_text
+
+        samples = [
+            f"https://user:p@ssword@api.internal/v1?x-amz-security-token={_TOKEN_VAL}&sig=abc123",  # pragma: allowlist secret
+            "ABIA" + "IOSFODNN7EXAMPLE",
+            "ACCA" + "IOSFODNN7EXAMPLE",
+            f"bearer '{_BEARER_TOK}'",
+            "Bearer abc]def",
+            f"SessionToken: Bearer {_BEARER_TOK}",
+            f'{{\\"secret_access_key\\": \\"{_SECRET_VAL}\\"}}',
+            f'{{"session_token": "{_TOKEN_VAL}',
+            "aws_secret_access_key=[REDACTED]LEAK",
+            "https://api.example.com?password=[REDACTED]LEAK&ok=1",
+            "aws_secret_access_key=\nTraceback line",
+        ]
+        for sample in samples:
+            once = redact_error_text(sample)
+            assert redact_error_text(once) == once, (
+                f"Not idempotent: {sample!r} -> {once!r}"
+            )
