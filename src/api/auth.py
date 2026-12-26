@@ -97,8 +97,9 @@ class ReviewerIdentity:
         blank one with 422, as before). Authenticated mode returns the
         token's name; a typed name that names someone else is refused (403)
         rather than silently replaced, so a mistaken or impersonating client
-        finds out. A typed name that matches (ignoring case and spacing) is
-        accepted and the token's spelling is recorded.
+        finds out. A typed name that matches after identity normalisation
+        (case, spacing, punctuation, invisible characters, accented/lookalike
+        forms) is accepted and the token's spelling is recorded.
         """
         if self.name is None:
             return typed or "", "declared"

@@ -146,7 +146,7 @@ The API therefore checks `POST`, `PUT`, `PATCH` and `DELETE` requests (`src/api/
 
 A refusal is `403` with `{"detail": ..., "code": "origin_not_allowed"}`, and is logged. If you serve the UI from another origin than the API, add that origin to `CORS_ALLOWED_ORIGINS`. The Compose nginx forwards the browser's `Host` (with port) so same-origin requests match. Limits: this is not a CSRF token; it relies on browsers sending `Origin` / `Sec-Fetch-Site`, and it does not address DNS rebinding against a proxy reachable on a hostname you do not control (keep Compose bound to `127.0.0.1`, see below).
 
-Two destructive or evidence-writing routes also require a named person: the Prowler upload (`uploaded_by` form field, recorded in the vault record's metadata) and deleting a draft audit (`DELETE /api/sessions/{id}?deleted_by=<name>`, logged). When `REVIEWER_TOKENS_FILE` is set, the reviewer's `X-Reviewer-Token` supplies the identity instead. A blank identity gets 422.
+Two destructive or evidence-writing routes also require a named person: the Prowler upload (`uploaded_by` form field, recorded in the vault record's metadata) and deleting a draft audit (`DELETE /api/sessions/{id}?deleted_by=<name>`, logged). When `REVIEWER_TOKENS_FILE` is set, the reviewer's `X-Reviewer-Token` supplies the identity instead. A blank identity or one holding no letter or digit after normalisation gets 422.
 
 ## Untrusted documents
 

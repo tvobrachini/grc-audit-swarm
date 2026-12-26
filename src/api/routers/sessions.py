@@ -59,6 +59,7 @@ from swarm.review_decisions import (
     decision_states,
     effective_view,
 )
+from swarm.review_policy import has_identity_content
 from swarm.schema import (
     FinalReportSchema,
     ReviewDecision,
@@ -550,6 +551,11 @@ def create_session_with_document(
     prepared_by, source = who.resolve(prepared_by, "prepared_by")
     if not prepared_by.strip():
         raise HTTPException(status_code=422, detail="prepared_by must not be blank")
+    if not has_identity_content(prepared_by):
+        raise HTTPException(
+            status_code=422,
+            detail="prepared_by must contain a letter or digit",
+        )
     data = document.file.read(MAX_UPLOAD_BYTES + 1)
     try:
         doc = extract_scope_document(document.filename, data)
@@ -691,7 +697,8 @@ def remove_session(
     409 once any gate has been approved or the audit completed: signed-off
     work and its approval trail are retained. Who deletes it is required
     (the ``deleted_by`` query parameter, or the authenticated reviewer when
-    reviewer tokens are configured; 422 when blank) and logged.
+    reviewer tokens are configured; 422 when blank or without a letter or
+    digit) and logged.
     """
     deleted_by, identity_source = who.resolve(deleted_by, "deleted_by")
     deleted_by = " ".join(deleted_by.split())
@@ -699,6 +706,11 @@ def remove_session(
         raise HTTPException(
             status_code=422,
             detail="deleted_by must not be blank: say who is deleting this audit.",
+        )
+    if not has_identity_content(deleted_by):
+        raise HTTPException(
+            status_code=422,
+            detail="deleted_by must contain a letter or digit: say who is deleting this audit.",
         )
     # Serialise with approve/retry/override so an action racing a delete
     # cannot re-cache the flow after it was removed.
