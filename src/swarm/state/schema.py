@@ -132,3 +132,7 @@ class AuditState(BaseModel):
     # and preparer confirmation that scope/documents hold no unmasked client data.
     mask_terms: list[str] = Field(default_factory=list)
     scope_no_client_data_confirmed: bool = False
+
+    # AWS account binding (only fingerprints — never raw 12-digit account IDs).
+    expected_account_fingerprint: str = ""
+    aws_account_fingerprint: str = ""

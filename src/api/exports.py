@@ -97,6 +97,21 @@ class ExportContext:
     self_review_reason: str = ""
     # Audit period covered by the engagement (empty if not recorded).
     audit_period: str = ""
+    # AWS account fingerprints (empty if unset/unobserved; never raw account IDs).
+    expected_account_fingerprint: str = ""
+    aws_account_fingerprint: str = ""
+    # ``result`` of the newest account check (empty if there was none).
+    account_check_result: str = ""
+
+    @property
+    def observed_account_text(self) -> str:
+        """The observed fingerprint, or why a check that passed gave none."""
+        if self.account_check_result == "credentials_only":
+            return (
+                "Not established: the AWS credentials match the expected account, "
+                "but the Prowler file does not name the account of every record"
+            )
+        return self.aws_account_fingerprint
 
     @property
     def report_approved(self) -> bool:
@@ -148,6 +163,12 @@ def _info_rows(ctx: ExportContext, phase: int, notes: list[str]) -> list[list[st
         # _write_sheet applies sanitize_cell to every cell in these rows.
         rows.append(["Self-review mode", "Enabled at creation (IIA 15.1)"])
         rows.append(["Self-review reason", ctx.self_review_reason])
+    if ctx.expected_account_fingerprint:
+        rows.append(
+            ["Expected AWS account fingerprint", ctx.expected_account_fingerprint]
+        )
+    if ctx.observed_account_text:
+        rows.append(["Observed AWS account fingerprint", ctx.observed_account_text])
     rows.extend(["Note", n] for n in notes)
     return rows
 
@@ -942,6 +963,18 @@ def _findings_detail_section(
 def _trail_line(
     e: dict[str, str], cancelled: bool = False, superseded: bool = False
 ) -> str:
+    if e.get("action") == "aws_account_checked":
+        entry = (
+            f"- **{_one_line(e.get('gate'))}** at {_one_line(e.get('timestamp'))} "
+            f"({_one_line(e['action'])})"
+        )
+        if e.get("result"):
+            entry += f" — result: {_one_line(e['result'])}"
+        if e.get("expected_account_fingerprint"):
+            entry += f" — expected: {_one_line(e['expected_account_fingerprint'])}"
+        if e.get("aws_account_fingerprint"):
+            entry += f" — observed: {_one_line(e['aws_account_fingerprint'])}"
+        return sanitize_report(entry)
     entry = (
         f"- **{_one_line(e.get('gate'))}** — {_one_line(e.get('human'))} "
         f"at {_one_line(e.get('timestamp'))}"
@@ -958,6 +991,13 @@ def _trail_line(
         entry += f" ({_one_line(e['action'])})"
     if e.get("action") == "audit_created" and _one_line(e.get("audit_period")):
         entry += f" — audit period: {_one_line(e['audit_period'])}"
+    if e.get("action") == "audit_created" and _one_line(
+        e.get("expected_account_fingerprint")
+    ):
+        entry += (
+            " — expected AWS account fingerprint: "
+            f"{_one_line(e['expected_account_fingerprint'])}"
+        )
     if e.get("action") == "review_decision":
         entry += (
             f" — {_one_line(e.get('decision_type'))} on {_one_line(e.get('subject'))}"
@@ -1122,12 +1162,35 @@ def report_markdown(
         detailed_body = strip_draft_wording(detailed_body)
     exec_body = sanitize_report(exec_body)
     detailed_body = sanitize_report(detailed_body)
+    audit_period = _one_line(ctx.audit_period) or (
+        "Not recorded. The audit period field is empty; confirm any audit period "
+        "stated in the report text: it may come from the scope text or be assumed "
+        "by Planning"
+    )
     lines = [
         sanitize_report(f"# GRC Audit Report — {_one_line(ctx.session_name)}"),
         "",
         f"> Report status: {ctx.artifact_state(3)} (session status {ctx.status}).",
-        sanitize_report(
-            f"> Audit period: {_one_line(ctx.audit_period) or 'Not recorded'}."
+        sanitize_report(f"> Audit period: {audit_period}."),
+        *(
+            [
+                sanitize_report(
+                    "> Expected AWS account fingerprint: "
+                    f"{_one_line(ctx.expected_account_fingerprint)}."
+                )
+            ]
+            if _one_line(ctx.expected_account_fingerprint)
+            else []
+        ),
+        *(
+            [
+                sanitize_report(
+                    "> Observed AWS account fingerprint: "
+                    f"{_one_line(ctx.observed_account_text)}."
+                )
+            ]
+            if _one_line(ctx.observed_account_text)
+            else []
         ),
         "",
         *_self_review_disclosure_section(ctx),
@@ -1216,6 +1279,8 @@ def oscal_json(
         report_approved=ctx.report_approved,
         theme=theme,
         audit_period=ctx.audit_period,
+        expected_account_fingerprint=ctx.expected_account_fingerprint,
+        aws_account_fingerprint=ctx.aws_account_fingerprint,
         self_review=ctx.self_review,
         self_review_reason=ctx.self_review_reason,
         report=report,

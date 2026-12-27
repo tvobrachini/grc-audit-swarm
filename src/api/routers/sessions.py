@@ -44,6 +44,7 @@ from api.scope_document import (
     extract_scope_document,
     merge_business_context,
 )
+from swarm import aws_identity
 from swarm.audit_flow import (
     AuditFlow,
     DecisionValidationError,
@@ -77,7 +78,7 @@ from swarm.session_manager import (
     save_session,
 )
 from swarm.state.repository import FlowRepository
-from swarm.trail import verify_trail
+from swarm.trail import SYSTEM_IDENTITY_SOURCE, verify_trail
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +206,33 @@ def _audit_period(data: dict[str, Any], flow: AuditFlow | None) -> str:
     return str(snapshot.get("audit_period") or "")
 
 
+def _expected_account_fingerprint(data: dict[str, Any], flow: AuditFlow | None) -> str:
+    """Expected AWS account fingerprint from the live flow or snapshot.
+
+    Prefers the first ``audit_created`` trail entry when it carries
+    ``expected_account_fingerprint``.
+    """
+    if flow is not None:
+        return flow.expected_account_fingerprint()
+    snapshot = data.get("state_snapshot") or {}
+    trail = snapshot.get("approval_trail") or []
+    created = [e for e in trail if e.get("action") == "audit_created"]
+    if created and "expected_account_fingerprint" in created[0]:
+        return str(created[0].get("expected_account_fingerprint") or "")
+    return str(snapshot.get("expected_account_fingerprint") or "")
+
+
+def _aws_account_fingerprint(data: dict[str, Any], flow: AuditFlow | None) -> str:
+    """Observed AWS account fingerprint, from the trail and never from the
+    editable ``aws_account_fingerprint`` beside it."""
+    if flow is not None:
+        return aws_identity.observed_account_fingerprint(flow.state.approval_trail)
+    snapshot = data.get("state_snapshot") or {}
+    return aws_identity.observed_account_fingerprint(
+        snapshot.get("approval_trail") or []
+    )
+
+
 def _build_summary(session_id: str, data: dict[str, Any]) -> SessionSummary:
     flow = get_flow(session_id)
     status = flow.state.status if flow else data.get("status", "WAITING_FOR_SCOPE")
@@ -220,6 +248,8 @@ def _build_summary(session_id: str, data: dict[str, Any]) -> SessionSummary:
         prepared_by=_prepared_by(data, flow),
         self_review=self_review,
         self_review_reason=self_review_reason,
+        expected_account_fingerprint=_expected_account_fingerprint(data, flow),
+        aws_account_fingerprint=_aws_account_fingerprint(data, flow),
     )
 
 
@@ -364,6 +394,8 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             review_decisions_required=flow.review_decisions_required(),
             scope_no_client_data_confirmed=s.scope_no_client_data_confirmed,
             mask_terms=list(s.mask_terms),
+            expected_account_fingerprint=_expected_account_fingerprint(data, flow),
+            aws_account_fingerprint=_aws_account_fingerprint(data, flow),
         )
     # flow not in memory — return stored snapshot
     snapshot = data.get("state_snapshot", {})
@@ -405,6 +437,8 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             snapshot.get("scope_no_client_data_confirmed", False)
         ),
         mask_terms=list(snapshot.get("mask_terms") or []),
+        expected_account_fingerprint=_expected_account_fingerprint(data, None),
+        aws_account_fingerprint=_aws_account_fingerprint(data, None),
     )
 
 
@@ -438,7 +472,7 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
         return
     running_status, method_name, artifact = _PHASE_SPEC[phase]
     started = flow.state.status == running_status
-    entries = len(flow.state.approval_trail)
+    entries = _reviewer_entries(flow)
     try:
         push_event(session_id, {"type": "status", "status": running_status})
         flow.save_running = lambda: _save_running(session_id, flow)
@@ -491,16 +525,24 @@ def _save_running(session_id: str, flow: AuditFlow) -> None:
             raise LookupError("the audit is no longer stored")
 
 
+def _reviewer_entries(flow: AuditFlow) -> int:
+    """Trail entries not written by the phase job itself."""
+    return sum(
+        e.get("identity_source") != SYSTEM_IDENTITY_SOURCE
+        for e in flow.state.approval_trail
+    )
+
+
 def _stop_phase(
     session_id: str, flow: AuditFlow, phase: int, reason: str, entries: int
 ) -> None:
     """Move a phase whose job failed to ERROR_PHASE_n and save it.
 
-    ``entries`` is the trail length when the job started. A longer trail means
+    ``entries`` is ``_reviewer_entries`` when the job started. More of them means
     a reviewer already acted on the result, which saved it: nothing to stop.
     """
     with session_lock(session_id):
-        if len(flow.state.approval_trail) != entries:
+        if _reviewer_entries(flow) != entries:
             return
         if flow.state.status != f"ERROR_PHASE_{phase}":
             # The run may have finished; unsaved, it counts as still running.
@@ -543,6 +585,9 @@ def _not_saved() -> HTTPException:
 def _action(session_id: str) -> Iterator[AuditFlow]:
     """The flow, locked for one human action, which is undone if anything raises.
 
+    409 if the trail does not verify: every action adds to it, and an entry on a
+    broken chain (for example under another key) would break it for good.
+
     Submit a phase only after this block: by then the action is saved, so an
     error must not undo it, and the job takes the lock itself.
     """
@@ -553,6 +598,10 @@ def _action(session_id: str) -> Iterator[AuditFlow]:
             raise HTTPException(
                 status_code=409,
                 detail=f"Cannot change the audit while a phase runs (status={status})",
+            )
+        if problem := flow.trail_problem():
+            raise HTTPException(
+                status_code=409, detail=f"Nothing was changed. {problem}"
             )
         before = flow.state.model_copy(deep=True)
         try:
@@ -610,6 +659,8 @@ def create_session(
         self_review_reason=req.self_review_reason,
         scope_no_client_data_confirmed=req.scope_no_client_data_confirmed,
         mask_terms=req.mask_terms,
+        expected_account_id=req.expected_account_id,
+        expected_account_fingerprint=req.expected_account_fingerprint,
     )
 
 
@@ -625,6 +676,8 @@ def create_session_with_document(
     self_review_reason: str = Form("", max_length=MAX_SELF_REVIEW_REASON),
     scope_no_client_data_confirmed: bool = Form(False),
     mask_terms: list[str] = Form(default_factory=list),
+    expected_account_id: str = Form("", max_length=64),
+    expected_account_fingerprint: str = Form("", max_length=64),
     document: UploadFile = File(...),
     who: ReviewerIdentity = Depends(reviewer_identity),
 ) -> SessionSummary:
@@ -671,6 +724,8 @@ def create_session_with_document(
         self_review_reason=self_review_reason,
         scope_no_client_data_confirmed=scope_no_client_data_confirmed,
         mask_terms=normalized_terms,
+        expected_account_id=expected_account_id,
+        expected_account_fingerprint=expected_account_fingerprint,
     )
 
 
@@ -686,6 +741,8 @@ def _create_and_launch(
     self_review_reason: str = "",
     scope_no_client_data_confirmed: bool = False,
     mask_terms: list[str] | None = None,
+    expected_account_id: str = "",
+    expected_account_fingerprint: str = "",
 ) -> SessionSummary:
     if _scope_confirmation_required() and not scope_no_client_data_confirmed:
         raise HTTPException(
@@ -720,6 +777,12 @@ def _create_and_launch(
     audit_period = audit_period.strip()
     try:
         normalized_terms = normalize_mask_terms(replace_surrogates(mask_terms or []))
+        resolved_account_fp = aws_identity.resolve_expected_account_fingerprint(
+            expected_account_id=replace_surrogates(expected_account_id),
+            expected_account_fingerprint=replace_surrogates(
+                expected_account_fingerprint
+            ),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     name = name or f"{theme[:40]} audit"
@@ -742,6 +805,7 @@ def _create_and_launch(
             audit_period=audit_period,
             scope_no_client_data_confirmed=scope_no_client_data_confirmed,
             mask_terms=normalized_terms,
+            expected_account_fingerprint=resolved_account_fp,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -785,6 +849,8 @@ def _create_and_launch(
         prepared_by=flow.state.prepared_by,
         self_review=flow.self_review_enabled(),
         self_review_reason=flow.self_review_reason(),
+        expected_account_fingerprint=flow.expected_account_fingerprint(),
+        aws_account_fingerprint=_aws_account_fingerprint({}, flow),
     )
 
 
@@ -972,6 +1038,8 @@ def _summary(
         prepared_by=_prepared_by(data, flow),
         self_review=self_review,
         self_review_reason=self_review_reason,
+        expected_account_fingerprint=_expected_account_fingerprint(data, flow),
+        aws_account_fingerprint=_aws_account_fingerprint(data, flow),
     )
 
 

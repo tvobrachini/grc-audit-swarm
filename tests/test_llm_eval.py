@@ -470,7 +470,10 @@ def test_replay_records_the_minimum_reviewer_decisions(replay_results):
             assert {e["decision_id"] for e in entries} == {
                 d["decision_id"] for d in decisions
             }
-            assert all(e["identity_source"] == "declared" for e in trail)
+            # Everyone here is a declared name, except the app's own account check.
+            for e in trail:
+                automated = e["action"] == "aws_account_checked"
+                assert e["identity_source"] == ("system" if automated else "declared")
             artifacts = {
                 "racm_plan": raw["racm"],
                 "working_papers": raw["working_papers"],
