@@ -338,6 +338,182 @@ class TestMaskingSessionUnit:
                 should_mask(source=EvidenceSource.CLIENT, mask_terms=("Acme",)) is False
             )
 
+    def test_should_mask_fails_closed_for_unknown_source(self, monkeypatch):
+        from swarm.masking import should_mask
+
+        monkeypatch.delenv("MASK_LLM_PROMPTS", raising=False)
+        assert should_mask(source=EvidenceSource.UNKNOWN, mask_terms=()) is True
+        assert should_mask(source="unexpected-legacy-value", mask_terms=()) is True
+        assert should_mask(source=EvidenceSource.SIMULATED, mask_terms=()) is False
+        assert should_mask(source=EvidenceSource.DEMO, mask_terms=()) is False
+
+    def test_many_distinct_json_names_is_fast(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        payload = json.dumps(
+            [{"Name": f"resource-prod-{i:04d}-secret"} for i in range(400)]
+        )
+        t0 = time.monotonic()
+        masked = s.mask(payload)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0
+        assert "resource-prod-0399-secret" not in masked
+        assert s.unmask(masked) == payload
+
+    def test_placeholder_substrings_inside_json_and_arns(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        json_text = json.dumps(
+            {
+                "UserName": "alice-secret-[USER_1]",
+                "Bucket": "corp-[AWS_ACCOUNT_1]-backups",
+                "Name": "client-[TERM_1]-prod",
+            }
+        )
+        masked_json = s.mask(json_text)
+        for leak in ("alice-secret", "corp-", "-backups", "client-", "-prod"):
+            assert leak not in masked_json
+        assert s.unmask(masked_json) == json_text
+
+        s2 = MaskingSession()
+        assert "[AWS_ACCOUNT_1]" in s2.mask("Account 123456789012")
+        arn_text = (
+            "arn:aws:iam::[AWS_ACCOUNT_1]:user/bob-secret "
+            "arn:aws:iam::999988887777:user/[USER_1]alice-secret"
+        )
+        masked_arn = s2.mask(arn_text)
+        assert "bob-secret" not in masked_arn
+        assert "alice-secret" not in masked_arn
+        assert "999988887777" not in masked_arn
+        assert "[IP_" not in masked_arn
+        assert "arn:aws:iam::" in masked_arn
+        assert s2.unmask(masked_arn) == arn_text
+
+    def test_escaped_json_fields_and_arn_trailing_backslash(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        inner = json.dumps(
+            {
+                "UserName": "alice-prod",
+                "Name": 'acme "west"',
+                "Note": "saw arn:aws:iam::123456789012:user/charlie-ops",
+            }
+        )
+        outer = json.dumps({"exact_quote_from_evidence": inner}) + ' prose acme "west"'
+        masked = s.mask(outer)
+        for leak in ("alice-prod", "west", "123456789012", "charlie-ops"):
+            assert leak not in masked
+        assert '\\"UserName\\": \\"[USER_1]\\"' in masked
+        # ARN stopped before \" so the escaped JSON string stays valid JSON.
+        json.loads(masked.split(" prose ", 1)[0])
+        assert s.unmask(masked) == outer
+
+        # Escaped ARN directly before closing \"
+        direct = r'{"q":"arn:aws:s3:::acme-secret-bucket\"}"}'
+        masked_direct = s.mask(direct)
+        assert "acme-secret-bucket" not in masked_direct
+        assert '\\"' in masked_direct
+        assert s.unmask(masked_direct) == direct
+
+        # Linear-time scanning on repeated unclosed \"Name\": \" patterns.
+        t0 = time.monotonic()
+        rep1 = '\\"Name\\": \\"' * 5000
+        rep2 = '\\"Name\\": \\"aaaa' * 2000
+        assert s.unmask(s.mask(rep1)) == rep1
+        assert s.unmask(s.mask(rep2)) == rep2
+        assert time.monotonic() - t0 < 1.0
+
+    def test_trailing_punctuation_emails_and_ipv4(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        text = (
+            "Contact alice@acme.com. Source IP was 203.0.113.42. IPv6 2001:db8::1. "
+            "a+b@sub.example.com. backup: bob@acme.com.au. owner: alice@acme.com-prod "
+            "uk: foo@bar.co.uk skip: 1.2.3.4.5"
+        )
+        masked = s.mask(text)
+        for leak in (
+            "alice@acme.com",
+            "203.0.113.42",
+            "2001:db8::1",
+            "a+b@sub.example.com",
+            "bob@acme.com.au",
+            "foo@bar.co.uk",
+        ):
+            assert leak not in masked
+        assert "-prod" in masked
+        assert "1.2.3.4.5" in masked
+        assert "[EMAIL_" in masked
+        assert "[IP_" in masked
+        assert s.unmask(masked) == text
+
+    def test_ipv6_colon_prefixed_and_std_vector(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        text = "ip:2001:db8::1 src:fe80::1 client:2001:db8::2 addr:2001:db8::3"
+        masked = s.mask(text)
+        for leak in ("2001:db8::1", "fe80::1", "2001:db8::2", "2001:db8::3"):
+            assert leak not in masked
+        assert "src:[IP_" in masked
+        assert "sr[IP_" not in masked
+        assert "ip:[IP_" in masked
+        assert "client:[IP_" in masked
+        assert "addr:[IP_" in masked
+        assert s.unmask(masked) == text
+
+        untouched = "std::vector and d:: and a:b:c and 0:0:0:0:0:0:0:0 and ::"
+        assert s.mask(untouched) == untouched
+
+    def test_unbounded_placeholder_digits_do_not_crash(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        huge = "[EMAIL_" + "9" * 4500 + "]"
+        assert s.mask(huge) == huge
+        assert s.unmask(huge) == huge
+
+    def test_unmask_json_handles_recursion_unicode_escape_and_dict_keys(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession(mask_terms=["Acme Corp"])
+        s.mask("Acme Corp")
+
+        # \u005b is JSON-escaped '['
+        escaped_json = r'{"\u005bTERM_1]": "ok", "msg": "\u005bTERM_1]"}'
+        parsed = json.loads(s.unmask_json(escaped_json))
+        assert parsed == {"Acme Corp": "ok", "msg": "Acme Corp"}
+
+        # Deeply nested JSON must not raise RecursionError.
+        deep = "[" * 2000 + '"[TERM_1]"' + "]" * 2000
+        restored = s.unmask_json(deep)
+        assert "Acme Corp" in restored
+
+    def test_normalize_mask_terms_rejects_bare_str_and_excess_raw(self):
+        from swarm.masking import MAX_MASK_TERMS, normalize_mask_terms
+
+        with pytest.raises(ValueError, match="bare string"):
+            normalize_mask_terms("Acme")
+        with pytest.raises(ValueError, match="bare string"):
+            normalize_mask_terms(b"Acme")  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match=str(MAX_MASK_TERMS * 4)):
+            normalize_mask_terms([""] * (MAX_MASK_TERMS * 4 + 1))
+
+    def test_mask_terms_do_not_corrupt_json_field_keys(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession(mask_terms=["Bucket"])
+        payload = json.dumps({"Bucket": "secret-bucket", "Note": "Bucket review"})
+        masked = s.mask(payload)
+        assert '"Bucket": "[BUCKET_1]"' in masked
+        assert "secret-bucket" not in masked
+        assert '"[TERM_1] review"' in masked
+        assert s.unmask(masked) == payload
+
     def test_masking_context_resets(self):
         from swarm.masking import (
             MaskingSession,
@@ -491,6 +667,57 @@ class TestGatewayMasking:
         )
         assert gateway.receipts[0].masked is False
 
+    def test_system_prompt_masked_after_user_prompt(self):
+        from swarm.masking import MaskingSession, masking_context
+
+        seen = {}
+
+        def fake_completion(*, spec, system_prompt, user_prompt, response_model):
+            seen["system"] = system_prompt
+            seen["user"] = user_prompt
+            return _QuoteReply(exact_quote="[BUCKET_1]", summary="ok")
+
+        gateway = ZeroFrameworkLLMGateway(completion_fn=fake_completion)
+        with masking_context(MaskingSession()):
+            parsed = gateway.invoke_structured(
+                phase=2,
+                role="tester",
+                spec=_test_spec(),
+                system_prompt="Do not leak acme-payroll-bucket in output.",
+                user_prompt='{"Bucket": "acme-payroll-bucket"}',
+                response_model=_QuoteReply,
+            )
+
+        assert "acme-payroll-bucket" not in seen["user"]
+        assert "acme-payroll-bucket" not in seen["system"]
+        assert "[BUCKET_1]" in seen["system"]
+        assert parsed.exact_quote == "acme-payroll-bucket"
+
+    def test_gateway_validation_error_is_masked_and_strips_input(self):
+        from swarm.llm_gateway import LLMResponseError
+        from swarm.masking import MaskingSession, masking_context
+
+        def bad_completion(*, spec, system_prompt, user_prompt, response_model):
+            return '{"wrong_field": "acme-secret-bucket", "email": "alice@acme.com"}'
+
+        gateway = ZeroFrameworkLLMGateway(completion_fn=bad_completion)
+        with masking_context(MaskingSession(mask_terms=["acme-secret-bucket"])):
+            with pytest.raises(LLMResponseError) as exc_info:
+                gateway.invoke_structured(
+                    phase=2,
+                    role="tester",
+                    spec=_test_spec(),
+                    system_prompt="sys",
+                    user_prompt='{"Bucket": "acme-secret-bucket"}',
+                    response_model=_QuoteReply,
+                )
+
+        msg = str(exc_info.value)
+        assert "acme-secret-bucket" not in msg
+        assert "alice@acme.com" not in msg
+        assert exc_info.value.__cause__ is None
+        assert exc_info.value.__suppress_context__ is True
+
 
 class TestAuditFlowMasking:
     def test_record_preparer_stores_flags_and_counts_not_raw_terms(self):
@@ -545,6 +772,29 @@ class TestAuditFlowMasking:
 
         assert len(seen_sessions) == 1
         assert flow.state.generation_runs[0].prompts_masked is True
+
+    def test_demo_mode_does_not_mark_prompts_masked(self, monkeypatch):
+        monkeypatch.setenv("DEMO_MODE", "1")
+        monkeypatch.setenv("MASK_LLM_PROMPTS", "1")
+        flow = AuditFlow()
+        flow.state.theme = "Demo IAM"
+        flow.state.business_context = "Demo scope"
+        flow.state.frameworks = ["COSO 2013"]
+        flow.record_preparer("Pat", scope_no_client_data_confirmed=True)
+        flow.generate_planning()
+        assert flow.state.generation_runs[0].demo_mode is True
+        assert flow.state.generation_runs[0].prompts_masked is False
+
+    def test_phase_masking_session_normalizes_state_terms(self):
+        flow = AuditFlow()
+        flow.state.mask_terms = ["Acme", "acme", "  Beta  "]
+        s1 = flow._phase_masking_session(EvidenceSource.NONE)
+        assert s1 is not None
+        assert s1.mask_terms == ("Acme", "Beta")
+        flow.state.mask_terms = [" Beta ", "ACME"]
+        s2 = flow._phase_masking_session(EvidenceSource.NONE)
+        assert s2 is not None
+        assert s2.mask_terms == ("Beta", "ACME")
 
 
 class TestScopeConfirmationAPI:

@@ -22,10 +22,10 @@ from typing import Any, NoReturn, TypeVar
 from urllib.parse import quote, unquote
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from swarm.client_evidence import refuse_client_evidence
-from swarm.masking import current_masking_session
+from swarm.masking import MaskingSession, current_masking_session
 from swarm.model_routing import (
     ModelSpec,
     accepts_temperature,
@@ -241,6 +241,25 @@ def _http_error_text(response: httpx.Response, api_key: str | None, url: str) ->
     )
 
 
+def _validate_json_reply(
+    response_model: type[T],
+    validation_json: str,
+    mask_session: MaskingSession | None,
+) -> T:
+    try:
+        return response_model.model_validate_json(validation_json)
+    except ValidationError as exc:
+        if mask_session is not None:
+            safe_errors = mask_session.mask(
+                json.dumps(exc.errors(include_input=False, include_url=False))
+            )
+            raise LLMResponseError(
+                f"Model reply failed schema validation for {response_model.__name__}: "
+                f"{safe_errors}"
+            ) from None
+        raise
+
+
 def _raise_cut_off(model_id: str, max_tokens: int | None) -> NoReturn:
     limit = (
         f"the max_tokens limit of {max_tokens}"
@@ -277,10 +296,11 @@ class ZeroFrameworkLLMGateway:
         """Call ``spec.model_id`` enforcing ``response_model`` JSON schema and record an LLMCallReceipt."""
         t0 = time.monotonic()
         mask_session = current_masking_session()
+        # Mask user_prompt first so JSON resource names extracted from it propagate to system_prompt.
+        sent_user = mask_session.mask(user_prompt) if mask_session else user_prompt
         sent_system = (
             mask_session.mask(system_prompt) if mask_session else system_prompt
         )
-        sent_user = mask_session.mask(user_prompt) if mask_session else user_prompt
         schema_json = json.dumps(
             response_model.model_json_schema(), sort_keys=True, separators=(",", ":")
         )
@@ -302,8 +322,10 @@ class ZeroFrameworkLLMGateway:
             if isinstance(result, response_model):
                 raw_json_str = result.model_dump_json()
                 parsed = (
-                    response_model.model_validate_json(
-                        mask_session.unmask_json(raw_json_str)
+                    _validate_json_reply(
+                        response_model,
+                        mask_session.unmask_json(raw_json_str),
+                        mask_session,
                     )
                     if mask_session
                     else result
@@ -311,8 +333,10 @@ class ZeroFrameworkLLMGateway:
             elif isinstance(result, dict):
                 raw_json_str = json.dumps(result, sort_keys=True)
                 parsed = (
-                    response_model.model_validate_json(
-                        mask_session.unmask_json(raw_json_str)
+                    _validate_json_reply(
+                        response_model,
+                        mask_session.unmask_json(raw_json_str),
+                        mask_session,
                     )
                     if mask_session
                     else response_model.model_validate(result)
@@ -324,7 +348,9 @@ class ZeroFrameworkLLMGateway:
                     if mask_session
                     else raw_json_str
                 )
-                parsed = response_model.model_validate_json(validation_json)
+                parsed = _validate_json_reply(
+                    response_model, validation_json, mask_session
+                )
         else:
             raw_json_str, in_tok, out_tok, served_model = self._invoke_httpx(
                 spec=spec,
@@ -338,7 +364,7 @@ class ZeroFrameworkLLMGateway:
             validation_json = (
                 mask_session.unmask_json(raw_json_str) if mask_session else raw_json_str
             )
-            parsed = response_model.model_validate_json(validation_json)
+            parsed = _validate_json_reply(response_model, validation_json, mask_session)
 
         tokens_estimated = not (in_tok and out_tok)
         in_tok = in_tok or max(1, len(combined_prompt) // 4)

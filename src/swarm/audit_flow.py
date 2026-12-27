@@ -1376,7 +1376,7 @@ class AuditFlow:
     def _phase_masking_session(self, source: str) -> MaskingSession | None:
         if not should_mask(source=source, mask_terms=self.state.mask_terms):
             return None
-        terms = tuple(self.state.mask_terms)
+        terms = tuple(normalize_mask_terms(self.state.mask_terms))
         if self._masking_session is None or self._masking_session.mask_terms != terms:
             self._masking_session = MaskingSession(mask_terms=terms)
         return self._masking_session
@@ -1439,7 +1439,9 @@ class AuditFlow:
                     # Before the crew runs: it can fail after it has read AWS.
                     self._keep_evidence_source(source)
                 mask_session = self._phase_masking_session(source)
-                gen_run.prompts_masked = mask_session is not None
+                gen_run.prompts_masked = (
+                    mask_session is not None and not gen_run.demo_mode
+                )
                 with prompts_hold(source), masking_context(mask_session):
                     result = build_crew().kickoff(inputs=inputs)
                 adapter = CrewResultAdapter(result)
