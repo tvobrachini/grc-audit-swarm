@@ -859,6 +859,7 @@ class EvidenceAssuranceProtocol:
         vault_id: str,
         *,
         session_id: str,
+        entry_name: str | None = None,
         skipped_unreadable: list[str] | None = None,
     ) -> dict[str, str] | None:
         """Delete one vault record relative to an open vault ``dir_fd``.
@@ -871,12 +872,18 @@ class EvidenceAssuranceProtocol:
         be determined (open/fstat/read/parse failure other than ``ELOOP``, or
         replaced inode during inspection) into ``skipped_unreadable``.
         """
-        name = f"{vault_id}.json"
+        if entry_name is not None:
+            entry = entry_name
+        else:
+            expected = f"{vault_id}.json"
+            entry = next((e for e in os.listdir(dir_fd) if e == expected), None)
+            if entry is None:
+                return None
         flags = (
             os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         )
         try:
-            fd = os.open(name, flags, dir_fd=dir_fd)
+            fd = os.open(entry, flags, dir_fd=dir_fd)
         except FileNotFoundError:
             return None
         except OSError as exc:
@@ -917,7 +924,7 @@ class EvidenceAssuranceProtocol:
                 return None
             digest = str(record.get("hmac_sha256") or record.get("sha256") or "")
             try:
-                st_cur = os.lstat(name, dir_fd=dir_fd)
+                st_cur = os.lstat(entry, dir_fd=dir_fd)
             except FileNotFoundError:
                 return None
             if (st_cur.st_dev, st_cur.st_ino) != (st_open.st_dev, st_open.st_ino):
@@ -929,7 +936,7 @@ class EvidenceAssuranceProtocol:
                     skipped_unreadable.append(vault_id)
                 return None
             try:
-                os.unlink(name, dir_fd=dir_fd)
+                os.unlink(entry, dir_fd=dir_fd)
             except FileNotFoundError:
                 return None
             return {"vault_id": vault_id, "digest": digest}
@@ -1002,6 +1009,7 @@ class EvidenceAssuranceProtocol:
                         dir_fd,
                         vault_id,
                         session_id=session_id,
+                        entry_name=name,
                         skipped_unreadable=skipped_unreadable,
                     )
                 except OSError as exc:
