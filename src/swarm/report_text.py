@@ -66,17 +66,22 @@ def _split_inline_code(text: str) -> list[tuple[bool, str]]:
     for start, length in runs:
         if start < plain_start:
             continue
-        # Per CommonMark, a backtick preceded by an odd number of backslashes
-        # outside a code span is escaped and does not open a code span.
+        # Per CommonMark section 6.1, a backslash escapes only the single
+        # backtick immediately after it outside a code span.
         bs = 0
         k = start - 1
         while k >= plain_start and text[k] == "\\":
             bs += 1
             k -= 1
         if bs % 2 == 1:
-            continue
+            if length == 1:
+                continue
+            start += 1
+            length -= 1
         tick_end = start + length
-        q = positions_by_len[length]
+        q = positions_by_len.get(length)
+        if not q:
+            continue
         while q and q[0] < tick_end:
             q.popleft()
         if not q:
@@ -119,7 +124,7 @@ _LINE_START_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _LINE_START_DRAFT_RE = re.compile(
-    r"^((?:(?:#{1,6}|[-*+])[ \t]+)?(?:Status:[ \t]+)?)DRAFT(?::[ \t]*)?(?![\w\-/.=*])"
+    r"^((?:(?:#{1,6}|[-*+])[ \t]+)?(?:Status:[ \t]+)?)DRAFT(?![\w\-/.=*])(?::[ \t]*)?"
 )
 
 # Ordered from most specific phrase to broadest token so surrounding prose is

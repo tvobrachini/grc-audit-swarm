@@ -1170,10 +1170,18 @@ class TestReviewHardeningFixes:
             out = sanitize_report(payload)
             assert "![" not in out
 
-        # Backslash-escaped backtick does not open a code span (CommonMark).
+        # Backslash-escaped backtick does not open a code span (CommonMark §6.1:
+        # escapes only the single backtick immediately after it).
         assert (
             strip_draft_wording(r"Literal \` followed by `[DRAFT]` ok")
             == r"Literal \` followed by `[DRAFT]` ok"
+        )
+        assert (
+            strip_draft_wording(r"Literal \``[DRAFT]` ok") == r"Literal \``[DRAFT]` ok"
+        )
+        assert (
+            strip_draft_wording(r"Literal \``code` and `[DRAFT]` ok")
+            == r"Literal \``code` and `[DRAFT]` ok"
         )
 
         # Changed-line normalization must not mutate inline code spans.
@@ -1182,8 +1190,10 @@ class TestReviewHardeningFixes:
         assert strip_draft_wording("See `![a]  (b)` [DRAFT]") == "See `![a]  (b)`"
         assert strip_draft_wording("Note, `x` [DRAFT]") == "Note, `x`"
 
-        # ATX heading colon after DRAFT.
+        # ATX heading colon after DRAFT (with or without space).
         assert strip_draft_wording("### DRAFT: Summary") == "### Summary"
+        assert strip_draft_wording("### DRAFT:Summary") == "### Summary"
+        assert strip_draft_wording("DRAFT:Summary") == "Summary"
 
         # Distinct unmatched backtick run lengths stay linear (no O(n^1.5)).
         import time
