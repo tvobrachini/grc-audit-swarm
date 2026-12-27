@@ -186,10 +186,19 @@ def _self_review(data: dict[str, Any], flow: AuditFlow | None) -> tuple[bool, st
 
 
 def _audit_period(data: dict[str, Any], flow: AuditFlow | None) -> str:
-    """Audit period from the live flow or the stored snapshot ("" if not recorded)."""
+    """Audit period from the live flow or the stored snapshot ("" if not recorded).
+
+    Prefers the first ``audit_created`` trail entry when it carries an
+    ``audit_period`` key so tampering with ``state_snapshot.audit_period``
+    cannot alter the sealed scope.
+    """
     if flow is not None:
-        return flow.state.audit_period
+        return flow.audit_period()
     snapshot = data.get("state_snapshot") or {}
+    trail = snapshot.get("approval_trail") or []
+    created = [e for e in trail if e.get("action") == "audit_created"]
+    if created and "audit_period" in created[0]:
+        return str(created[0].get("audit_period") or "")
     return str(snapshot.get("audit_period") or "")
 
 
@@ -330,7 +339,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             created_at=data.get("created_at", ""),
             theme=s.theme,
             business_context=s.business_context,
-            audit_period=s.audit_period,
+            audit_period=_audit_period(data, flow),
             frameworks=s.frameworks,
             current_human_dossier=s.current_human_dossier,
             racm_plan=_artifact_dict(s.racm_plan),
@@ -365,7 +374,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         created_at=data.get("created_at", ""),
         theme=snapshot.get("theme", ""),
         business_context=snapshot.get("business_context", ""),
-        audit_period=str(snapshot.get("audit_period") or ""),
+        audit_period=_audit_period(data, None),
         frameworks=snapshot.get("frameworks", []),
         current_human_dossier=snapshot.get("current_human_dossier", ""),
         racm_plan=_migrated_snapshot_artifact(
@@ -719,7 +728,7 @@ def _create_and_launch(
         phase=1,
         needs_input=False,
         created_at=created_at,
-        audit_period=flow.state.audit_period,
+        audit_period=flow.audit_period(),
         prepared_by=flow.state.prepared_by,
         self_review=flow.self_review_enabled(),
         self_review_reason=flow.self_review_reason(),

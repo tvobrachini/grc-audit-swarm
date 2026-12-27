@@ -30,13 +30,14 @@ from api.exports import (
     working_papers_xlsx,
 )
 from api.job_store import remove_flow
-from api.models import CreateSessionRequest
+from api.models import CreateSessionRequest, SessionDetail, SessionSummary
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow
 from swarm.demo import demo_final_report, demo_review_decisions
 from swarm.prompt_inputs import planning_inputs, reporting_inputs, scope_string
 from swarm.schema import (
     DeficiencyEvaluationSchema,
+    DeficiencyScale,
     ReviewDecision,
     WorkingPaperSchema,
 )
@@ -494,15 +495,26 @@ class TestApprovedReportHasNoDraftWording:
             )
         )
         _oscal_validator().validate(raw)
-        # Human reviewer rationales are immutable evidence and must stay intact.
+        # Human reviewer rationales and overridden original AI rationales
+        # (ADR-011) are immutable evidence and must stay intact.
         raw_text = json.dumps(raw)
         for dec in flow.state.review_decisions:
             if dec.rationale:
                 assert dec.rationale in raw_text
+        view = flow.effective_view()
+        overridden_rationales = [
+            e.rationale
+            for e in flow.state.final_report.deficiency_evaluations
+            if (dv := view.deficiency(e.deficiency_id)) and dv.differs_from_draft
+        ]
+        for orig in overridden_rationales:
+            assert orig in raw_text
         sanitized = json.dumps(_strip_ai_draft_props(raw))
         for dec in flow.state.review_decisions:
             if dec.rationale:
                 sanitized = sanitized.replace(dec.rationale, "")
+        for orig in overridden_rationales:
+            sanitized = sanitized.replace(orig, "")
         assert not re.search(r"\bdraft\b|\bdrafted\b", sanitized, re.IGNORECASE)
         assert not re.search(r"\bproposed\b", sanitized, re.IGNORECASE)
         assert "pending gate 3" not in sanitized.lower()
@@ -631,3 +643,437 @@ class TestWithdrawnTextMarked:
         assert "[SUPERSEDED]" in old_dec
         new_dec = next(x for x in lines if "2026-01-04" in x)
         assert "[SUPERSEDED]" not in new_dec
+
+
+class TestReviewHardeningFixes:
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "!DRAFT[alt](https://attacker.example/leak)",
+            "![alt] [DRAFT](https://attacker.example/leak)",
+            "![alt] (DRAFT)(https://attacker.example/leak)",
+            "![alt] (proposed)(https://attacker.example/leak)",
+            "![alt] (draft for Gate 3)(https://attacker.example/leak)",
+        ],
+    )
+    def test_approved_markdown_sanitizes_after_stripping_draft_tokens(self, payload):
+        report = demo_final_report("S3").model_copy(
+            update={
+                "executive_summary": f"Intro {payload} outro",
+                "detailed_report": f"Body {payload} end",
+            }
+        )
+        ctx = ExportContext("s-1", "S3", "COMPLETED", frozenset({1, 2, 3}))
+        md = report_markdown(report, [], ctx)
+        assert "attacker.example/leak" not in md
+        assert md.count("[Image removed for security]") == 2
+
+    def test_strip_draft_wording_preserves_code_quotes_indent_and_identifiers(self):
+        from swarm.report_text import strip_draft_wording
+
+        text = "\n".join(
+            [
+                "[DRAFT] Lead paragraph",
+                "### [DRAFT]",
+                "- [DRAFT]",
+                "### [DRAFT] Clean heading",
+                "  - [DRAFT] Nested bullet",
+                "    - [DRAFT] Deeper nested bullet",
+                "```markdown",
+                "[DRAFT] inside backtick fence",
+                "Proposed High. Subject to the auditor's judgement at Gate 3.",
+                "```",
+                "~~~",
+                "DRAFT inside tilde fence",
+                "~~~",
+                "    [DRAFT] inside 4-space indented code block",
+                "\tDRAFT inside tab indented code block",
+                "> [DRAFT] verbatim blockquote evidence",
+                "Identifiers: DRAFT-01, DRAFT/v1, DRAFT.txt, env=DRAFT, **DRAFT**",
+                "Normal prose: proposed Medium-term remediation, proposed High-priority fixes, proposed High availability.",
+            ]
+        )
+        cleaned = strip_draft_wording(text)
+        lines = cleaned.splitlines()
+        assert "Lead paragraph" in lines
+        assert "###" not in lines
+        assert "-" not in lines
+        assert "### Clean heading" in lines
+        assert "  - Nested bullet" in lines
+        assert "    - Deeper nested bullet" in lines
+        assert "[DRAFT] inside backtick fence" in lines
+        assert "Proposed High. Subject to the auditor's judgement at Gate 3." in lines
+        assert "DRAFT inside tilde fence" in lines
+        assert "    [DRAFT] inside 4-space indented code block" in lines
+        assert "\tDRAFT inside tab indented code block" in lines
+        assert "> [DRAFT] verbatim blockquote evidence" in lines
+        assert (
+            "Identifiers: DRAFT-01, DRAFT/v1, DRAFT.txt, env=DRAFT, **DRAFT**" in lines
+        )
+        assert (
+            "Normal prose: proposed Medium-term remediation, proposed High-priority fixes, proposed High availability."
+            in lines
+        )
+
+    def test_strip_draft_wording_icfr_demo_and_clause_cleanup(self):
+        from swarm.report_text import strip_draft_wording
+
+        report = demo_final_report("S3", scale=DeficiencyScale.ICFR)
+        ctx = ExportContext("s-1", "S3", "COMPLETED", frozenset({1, 2, 3}))
+        md = report_markdown(report, [], ctx)
+        assert "proposed Control Deficiency" not in md
+        assert "Proposed as a control deficiency" not in md
+        assert "draft" not in md.lower()
+        assert "proposed" not in md.lower()
+
+        clauses = (
+            "This classification is subject to the auditor's judgement at Gate 3. "
+            "This report is pending Gate 3 approval. "
+            "Proposed High. proposed Medium, Proposed Significant Deficiency."
+        )
+        cleaned = strip_draft_wording(clauses)
+        assert "is." not in cleaned
+        assert "pending Gate 3" not in cleaned
+        assert "Proposed High" not in cleaned
+        assert "proposed Medium" not in cleaned
+        assert "Significant Deficiency" in cleaned
+        assert "proposed" not in cleaned.lower()
+
+    @pytest.mark.parametrize(
+        "unit,count,suffix",
+        [
+            (" ", 20000, ""),
+            (", ", 10000, ""),
+            ("(", 20000, ""),
+            ("proposed on the word ", 4000, ""),
+            ("[DRAFT] ", 4000, ""),
+            ("![a", 10000, " [DRAFT]"),
+            ("![a] ", 10000, " [DRAFT]"),
+        ],
+    )
+    def test_strip_draft_wording_linear_scaling(self, unit, count, suffix):
+        import time
+
+        from swarm.report_text import strip_draft_wording
+
+        half_payload = unit * (count // 2) + suffix
+        full_payload = unit * count + suffix
+
+        t0 = time.monotonic()
+        strip_draft_wording(half_payload)
+        half_elapsed = time.monotonic() - t0
+
+        t1 = time.monotonic()
+        strip_draft_wording(full_payload)
+        full_elapsed = time.monotonic() - t1
+
+        assert full_elapsed < 1.0
+        assert full_elapsed < max(half_elapsed * 3.5, 0.25)
+
+    def test_audit_period_trail_authority_response_models_and_whitespace(
+        self, api_client
+    ):
+        from api.routers import sessions as sessions_router
+
+        flow = AuditFlow()
+        flow.state.theme = "S3"
+        flow.state.business_context = "Fintech"
+        flow.record_preparer(PREPARER, audit_period="FY2025")
+        # Tamper state after creation — sealed trail entry must win.
+        flow.state.audit_period = "TAMPERED-2099"
+        assert flow.audit_period() == "FY2025"
+        assert flow._planning_inputs()["audit_period"] == "FY2025"
+        assert "Audit period: FY2025." in flow._reporting_inputs()["scope_string"]
+
+        snapshot_data = {
+            "state_snapshot": {
+                "audit_period": "TAMPERED-2099",
+                "approval_trail": list(flow.state.approval_trail),
+            }
+        }
+        assert sessions_router._audit_period(snapshot_data, None) == "FY2025"
+        assert sessions_router._audit_period(snapshot_data, flow) == "FY2025"
+
+        # Legacy audit whose audit_created entry lacks audit_period falls back to state.
+        legacy_flow = AuditFlow()
+        legacy_flow.record_preparer(PREPARER)
+        legacy_flow.state.audit_period = "LEGACY-2024"
+        assert legacy_flow.audit_period() == "LEGACY-2024"
+
+        # Trailing/leading spaces stripped before max_length check on request.
+        req = CreateSessionRequest(
+            theme="IAM", business_context="SaaS", audit_period="  " + ("A" * 200) + "  "
+        )
+        assert req.audit_period == "A" * 200
+
+        # Response models tolerate legacy >200 char audit_period without failing.
+        long_period = "P" * 250
+        summary = SessionSummary(
+            session_id="s-long",
+            name="Long",
+            status="COMPLETED",
+            phase=3,
+            needs_input=False,
+            created_at="2026-01-01T00:00:00",
+            audit_period=long_period,
+        )
+        detail = SessionDetail(
+            session_id="s-long",
+            name="Long",
+            status="COMPLETED",
+            phase=3,
+            needs_input=False,
+            created_at="2026-01-01T00:00:00",
+            theme="S3",
+            business_context="ctx",
+            audit_period=long_period,
+            frameworks=[],
+            current_human_dossier="",
+            racm_plan=None,
+            working_papers=None,
+            final_report=None,
+            approval_trail=[],
+            qa_rejection_reason=None,
+        )
+        assert summary.audit_period == long_period
+        assert detail.audit_period == long_period
+
+        # Whitespace-only audit_period renders "Not recorded" in XLSX, MD, and OSCAL.
+        ctx_ws = ExportContext(
+            "s-1", "S3", "COMPLETED", frozenset({1, 2, 3}), audit_period="   \t  "
+        )
+        racm = make_racm()
+        papers = make_papers()
+        report = make_report()
+        assert (
+            _rows_dict(racm_xlsx(racm, ctx_ws), "Export Info")["Audit period"]
+            == "Not recorded"
+        )
+        assert (
+            _rows_dict(working_papers_xlsx(papers, ctx_ws), "Export Info")[
+                "Audit period"
+            ]
+            == "Not recorded"
+        )
+        assert "> Audit period: Not recorded." in report_markdown(report, [], ctx_ws)
+        doc_ws = json.loads(oscal_json(report, papers, racm, [], ctx_ws))
+        _oscal_validator().validate(doc_ws)
+        props_ws = {
+            p["name"]: p["value"]
+            for p in doc_ws["assessment-results"]["metadata"]["props"]
+        }
+        assert props_ws["audit-period"] == "Not recorded"
+
+        # Approval trail line includes audit_period when present on audit_created.
+        md_trail = report_markdown(report, flow.state.approval_trail, ctx_ws)
+        assert "audit period: FY2025" in md_trail
+
+    def test_approved_titles_compensating_labels_and_verbatim_override(self, demo_env):
+        flow = _walked_flow(complete=False, challenge=True)
+        assert (
+            flow.state.final_report is not None
+            and flow.state.working_papers is not None
+        )
+        original_rationale = (
+            "DRAFT rationale kept verbatim for ADR-011 override — proposed Medium."
+        )
+        original_title = "[DRAFT] Public bucket deficiency (proposed)"
+        original_comp = "Proposed compensating control (draft for Gate 3): none."
+        orig_sar = flow.state.final_report.oscal_sar
+        assert orig_sar is not None
+        updated_obs = [
+            obs.model_copy(
+                update={"description": "DRAFT withdrawn narrative pending Gate 3."}
+            )
+            if "CTRL-01" in obs.subjects
+            else obs
+            for obs in orig_sar.results[0].observations
+        ]
+        updated_sar = orig_sar.model_copy(
+            update={
+                "results": [
+                    orig_sar.results[0].model_copy(update={"observations": updated_obs})
+                ]
+            }
+        )
+        report = flow.state.final_report.model_copy(
+            update={
+                "deficiency_evaluations": [
+                    flow.state.final_report.deficiency_evaluations[0].model_copy(
+                        update={
+                            "title": original_title,
+                            "compensating_controls": original_comp,
+                            "rationale": original_rationale,
+                        }
+                    )
+                ],
+                "oscal_sar": updated_sar,
+            }
+        )
+        flow.state.final_report = report
+        view3 = flow.effective_view().model_dump(mode="json")
+        def_id = report.deficiency_evaluations[0].deficiency_id
+        for body in demo_review_decisions("gate3", view3):
+            if body["decision_type"] == "classify" and body["subject_id"] == def_id:
+                flow.record_decision(
+                    decision_type="classify",
+                    subject_id=def_id,
+                    decided_by=MANAGER,
+                    values={
+                        "classification": "High",
+                        "likelihood": "High",
+                        "magnitude": "High",
+                    },
+                    rationale="Customer data confirmed.",
+                )
+            else:
+                flow.record_decision(decided_by=MANAGER, **body)
+        flow.finalize_audit(MANAGER)
+
+        ctx = ExportContext("s-1", "S3", "COMPLETED", flow.approvals_in_force())
+        view = flow.effective_view()
+        md = report_markdown(report, flow.state.approval_trail, ctx, view)
+
+        # Approved labels aligned with OSCAL.
+        assert "Where the reviewer departed from the original AI evaluation" in md
+        assert "original AI evaluation: Medium" in md
+        assert "Original AI evaluation rationale:" in md
+        assert "AI draft: Medium" not in md
+        assert "AI draft rationale:" not in md
+        # Titles & compensating controls stripped in approved MD.
+        assert original_title not in md
+        assert original_comp not in md
+        assert f"### {def_id} — Public bucket deficiency" in md
+        # ADR-011: overridden original AI rationale preserved verbatim!
+        assert original_rationale in md
+
+        doc = json.loads(
+            oscal_json(
+                report,
+                flow.state.working_papers,
+                flow.state.racm_plan,
+                flow.state.approval_trail,
+                ctx,
+                view=view,
+                decisions=flow.state.review_decisions,
+            )
+        )
+        _oscal_validator().validate(doc)
+        risk = doc["assessment-results"]["results"][0]["risks"][0]
+        assert risk["title"] == "Public bucket deficiency"
+        assert "draft for Gate 3" not in risk["description"]
+        assert (
+            "Compensating controls considered: Proposed compensating control: none."
+            in risk["description"]
+        )
+        # ADR-011: overridden original AI rationale preserved verbatim in OSCAL too!
+        assert original_rationale in risk["statement"]
+        # ADR-011: withdrawn finding narrative preserved verbatim in OSCAL!
+        obs_ctrl01 = next(
+            o
+            for o in doc["assessment-results"]["results"][0]["observations"]
+            if any(
+                p["name"] == "control-id" and p["value"] == "CTRL-01"
+                for p in o["props"]
+            )
+        )
+        assert "DRAFT withdrawn narrative pending Gate 3." in obs_ctrl01["remarks"]
+
+    def test_oscal_toe_basis_not_recorded_and_log_markers(self):
+        papers = WorkingPaperSchema.model_validate(
+            {
+                "theme": "S3",
+                "findings": [
+                    {
+                        "control_id": "CTRL-01",
+                        "tod_conclusion": "Effective",
+                        "toe_conclusion": "Effective",
+                        "toe_basis": "",
+                        "vault_id_reference": "vault-abc123",
+                        "exact_quote_from_evidence": "BlockPublicAcls: true",
+                        "test_conclusion": "Tested.",
+                    },
+                    {
+                        "control_id": "CTRL-02",
+                        "tod_conclusion": "Not tested",
+                        "toe_conclusion": "Not tested",
+                        "toe_basis": "",
+                        "test_conclusion": "Skipped.",
+                    },
+                ],
+            }
+        )
+        trail = [
+            {
+                "gate": "Gate 2 (Fieldwork)",
+                "human": IN_CHARGE,
+                "timestamp": "2026-01-01T00:00:00+00:00",
+                "action": "gate_approval",
+                "artifact": "working_papers",
+            },
+            {
+                "gate": "Return for rework (Fieldwork)",
+                "human": MANAGER,
+                "timestamp": "2026-01-02T00:00:00+00:00",
+                "action": "return_for_rework",
+                "artifact": "working_papers",
+                "returned_from": "Gate 3 (Reporting)",
+                "notes": "Redo sample.",
+            },
+            {
+                "gate": "Review decision (Reporting)",
+                "human": MANAGER,
+                "timestamp": "2026-01-03T00:00:00+00:00",
+                "action": "review_decision",
+                "decision_id": "dec-old",
+                "decision_type": "classify",
+                "subject": "deficiency:DEF-01",
+            },
+            {
+                "gate": "Review decision (Reporting)",
+                "human": MANAGER,
+                "timestamp": "2026-01-04T00:00:00+00:00",
+                "action": "review_decision",
+                "decision_id": "dec-new",
+                "decision_type": "classify",
+                "subject": "deficiency:DEF-01",
+                "supersedes": "dec-old",
+            },
+        ]
+        doc = json.loads(
+            oscal_json(
+                make_report(),
+                papers,
+                make_racm(),
+                trail,
+                ExportContext("s-1", "S3", "COMPLETED", frozenset({1, 2, 3})),
+            )
+        )
+        _oscal_validator().validate(doc)
+        obs = doc["assessment-results"]["results"][0]["observations"]
+        obs_by_ctrl = {
+            next(p["value"] for p in o["props"] if p["name"] == "control-id"): o
+            for o in obs
+        }
+        assert "ToE basis: Not recorded" in obs_by_ctrl["CTRL-01"]["remarks"]
+        assert "ToE basis: Not recorded" not in obs_by_ctrl["CTRL-02"].get(
+            "remarks", ""
+        )
+
+        log_entries = doc["assessment-results"]["results"][0]["assessment-log"][
+            "entries"
+        ]
+        gate2_entry = log_entries[0]
+        gate2_props = {p["name"]: p["value"] for p in gate2_entry["props"]}
+        assert gate2_props["approval-cancelled"] == "true"
+        assert gate2_entry["description"].startswith("[WITHDRAWN / CANCELLED] ")
+
+        old_dec_entry = log_entries[2]
+        old_dec_props = {p["name"]: p["value"] for p in old_dec_entry["props"]}
+        assert old_dec_props["decision-superseded"] == "true"
+        assert old_dec_entry["description"].startswith("[SUPERSEDED] ")
+
+        new_dec_entry = log_entries[3]
+        new_dec_props = {p["name"]: p["value"] for p in new_dec_entry["props"]}
+        assert "decision-superseded" not in new_dec_props
+        assert "[SUPERSEDED]" not in new_dec_entry["description"]

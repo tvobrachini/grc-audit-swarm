@@ -561,6 +561,22 @@ class AuditFlow:
             return str(created[0].get("self_review_reason") or "")
         return self.state.self_review_reason
 
+    def audit_period(self) -> str:
+        """The audit period recorded at creation ("" when not recorded).
+
+        The first ``audit_created`` trail entry is authoritative when it
+        carries an ``audit_period`` key, so editing ``state.audit_period``
+        later cannot alter the sealed scope. Legacy audits whose
+        ``audit_created`` entry has no ``audit_period`` key fall back to
+        ``state.audit_period``.
+        """
+        created = [
+            e for e in self.state.approval_trail if e.get("action") == "audit_created"
+        ]
+        if created and "audit_period" in created[0]:
+            return str(created[0].get("audit_period") or "")
+        return self.state.audit_period
+
     def decision_context(self) -> DecisionContext:
         return DecisionContext(
             racm=self.state.racm_plan,
@@ -1576,7 +1592,7 @@ class AuditFlow:
             self.state.theme,
             self.state.business_context,
             self.state.frameworks,
-            self.state.audit_period,
+            self.audit_period(),
         )
 
     def _fieldwork_inputs(self) -> dict[str, Any]:
@@ -1599,7 +1615,7 @@ class AuditFlow:
             self.state.frameworks,
             self.state.racm_plan,
             self.effective_working_papers(),
-            self.state.audit_period,
+            self.audit_period(),
         )
 
     # ── Phase runners ────────────────────────────────────────────────────────

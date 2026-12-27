@@ -48,7 +48,7 @@ def _identity_field() -> Any:
 class CreateSessionRequest(BaseModel):
     theme: str
     business_context: str
-    audit_period: str = Field(default="", max_length=200)
+    audit_period: str = ""
     frameworks: list[str] = list(DEFAULT_FRAMEWORKS)
     name: str | None = None
     # Identity of the preparer (declared, or from the reviewer token); the
@@ -61,9 +61,14 @@ class CreateSessionRequest(BaseModel):
 
     # Before the length check, which fails on such a character.
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
-    _audit_period_strip = field_validator("audit_period")(_strip)
     _prepared_by_strip = field_validator("prepared_by")(_strip)
     _self_review_reason_strip = field_validator("self_review_reason")(_strip)
+
+    @field_validator("audit_period", mode="before")
+    @classmethod
+    def _normalize_audit_period(cls, value: Any) -> Any:
+        cleaned = replace_surrogates(value)
+        return cleaned.strip() if isinstance(cleaned, str) else cleaned
 
 
 class ApproveGateRequest(BaseModel):
@@ -129,7 +134,7 @@ class SessionSummary(BaseModel):
     phase: int
     needs_input: bool
     created_at: str
-    audit_period: str = Field(default="", max_length=200)
+    audit_period: str = ""
     prepared_by: str = ""
     self_review: bool = False
     self_review_reason: str = ""
@@ -260,7 +265,7 @@ class SessionDetail(BaseModel):
     created_at: str
     theme: str
     business_context: str
-    audit_period: str = Field(default="", max_length=200)
+    audit_period: str = ""
     frameworks: list[str]
     current_human_dossier: str
     racm_plan: dict[str, Any] | None

@@ -547,8 +547,12 @@ def _build_risks(
                 if ctx.approved
                 else "agrees with the AI draft."
             )
+            # ADR-011: preserve historical AI rationale verbatim when overridden.
+            differs = dv is not None and dv.differs_from_draft
             ev_rationale = (
-                strip_draft_wording(e.rationale) if ctx.approved else e.rationale
+                strip_draft_wording(e.rationale)
+                if ctx.approved and not differs
+                else e.rationale
             )
             statement = (
                 f"Likelihood {likelihood}, magnitude {magnitude}. Classification "
@@ -568,8 +572,12 @@ def _build_risks(
             class_label = (
                 "Classification" if ctx.approved else "Proposed classification"
             )
+            # ADR-011: preserve historical AI rationale verbatim when overridden.
+            differs = dv is not None and dv.differs_from_draft
             ev_rationale = (
-                strip_draft_wording(e.rationale) if ctx.approved else e.rationale
+                strip_draft_wording(e.rationale)
+                if ctx.approved and not differs
+                else e.rationale
             )
             statement = (
                 f"Likelihood {e.likelihood}, magnitude {e.magnitude}. "
@@ -582,11 +590,17 @@ def _build_risks(
         ]
         for c in e.related_findings:
             risks_by_control.setdefault(c, []).append(risk_uuid)
+        title_text = strip_draft_wording(e.title) if ctx.approved else e.title
+        compensating_text = (
+            strip_draft_wording(e.compensating_controls)
+            if ctx.approved
+            else e.compensating_controls
+        )
         description = (
             f"{state}\n\nFindings evaluated together: "
             f"{', '.join(e.related_findings)}. RACM risks affected: "
             f"{', '.join(e.related_risks) or 'none listed'}.\n\n"
-            f"Compensating controls considered: {e.compensating_controls}"
+            f"Compensating controls considered: {compensating_text}"
         )
         writeup = dv.writeup if dv else None
         if writeup is not None:
@@ -625,7 +639,7 @@ def _build_risks(
             props += ctx.decided_props(ref)
         risk: dict[str, Any] = {
             "uuid": risk_uuid,
-            "title": ctx.markup(_line(e.title) or e.deficiency_id),
+            "title": ctx.markup(_line(title_text) or e.deficiency_id),
             "description": ctx.markup(description),
             "statement": ctx.markup(statement),
             "props": props
@@ -856,8 +870,11 @@ def _build_observations_and_findings(
                 f"({fv.scope_limitation.identity_source} identity): "
                 f"{fv.scope_limitation.rationale}"
             )
-        if _line(f.toe_basis):
-            remarks.append(f"Basis for the ToE conclusion: {f.toe_basis}")
+        toe_basis = _line(f.toe_basis)
+        if toe_basis:
+            remarks.append(f"Basis for the ToE conclusion: {toe_basis}")
+        elif toe and toe != "Not tested":
+            remarks.append("ToE basis: Not recorded")
         if result_of_record == FindingResult.NOT_TESTED:
             remarks.append(
                 "Not tested: no evidence covered this control. OSCAL finding "
@@ -865,14 +882,14 @@ def _build_observations_and_findings(
                 "observation has no finding; the result prop records it."
             )
         if f.control_id in narratives:
+            differs_finding = fv is not None and fv.differs_from_draft
+            # ADR-011: preserve withdrawn AI narrative verbatim.
             narrative_text = (
                 strip_draft_wording(narratives[f.control_id])
-                if ctx.approved
+                if ctx.approved and not differs_finding
                 else narratives[f.control_id]
             )
-            prefix = (
-                "[WITHDRAWN] " if (fv is not None and fv.differs_from_draft) else ""
-            )
+            prefix = "[WITHDRAWN] " if differs_finding else ""
             label = (
                 "Reporting-crew narrative: "
                 if ctx.approved
@@ -1048,10 +1065,19 @@ def _build_assessment_log(
     gate_approvers: list[str] = []
     report_approvers: list[str] = []
     cancelled = cancelled_approvals(ctx.trail)
+    superseded_ids = {
+        e["supersedes"]
+        for e in ctx.trail
+        if e.get("action") == "review_decision" and e.get("supersedes")
+    }
     for i, e in enumerate(ctx.trail):
         human = _line(e.get("human"))
         start = ctx.trail_times[i] or ctx.last_modified
         action = _line(e.get("action"))
+        is_cancelled = i in cancelled
+        is_superseded = (
+            bool(e.get("decision_id")) and e["decision_id"] in superseded_ids
+        )
         entry: dict[str, Any] = {
             "uuid": element_uuid(ctx.sid, "log", str(i)),
             "title": ctx.markup(_line(e.get("gate")) or action or "Trail entry"),
@@ -1068,10 +1094,11 @@ def _build_assessment_log(
                 ("decision-type", e.get("decision_type")),
                 ("decision-subject", e.get("subject")),
                 ("supersedes-decision", e.get("supersedes")),
+                ("decision-superseded", "true" if is_superseded else None),
                 ("decisions-digest", e.get("decisions_digest")),
                 ("identity-source", e.get("identity_source")),
                 ("discarded-report-digest", e.get("discarded_report_digest")),
-                ("approval-cancelled", "true" if i in cancelled else None),
+                ("approval-cancelled", "true" if is_cancelled else None),
                 (
                     "self-reviewed",
                     "true" if e.get("self_reviewed") == "true" else None,
@@ -1100,14 +1127,22 @@ def _build_assessment_log(
         ]
         if e.get("self_reviewed") == "true":
             details.append("Self-reviewed: the preparer also acted as reviewer")
-        if i in cancelled:
+        if is_superseded:
+            details.append("Replaced by a later decision")
+        if is_cancelled:
             details.append("No longer counts: the audit was sent back to fieldwork")
-        entry["description"] = ctx.markup(
-            "\n\n".join([f"{action or 'action'} by {human or 'unknown'}", *details])
-        )
+        prefixes = []
+        if is_superseded:
+            prefixes.append("[SUPERSEDED]")
+        if is_cancelled:
+            prefixes.append("[WITHDRAWN / CANCELLED]")
+        header = f"{action or 'action'} by {human or 'unknown'}"
+        if prefixes:
+            header = f"{' '.join(prefixes)} {header}"
+        entry["description"] = ctx.markup("\n\n".join([header, *details]))
         if human:
             entry["logged-by"] = [{"party-uuid": ctx.parties.uuid_for(human)}]
-            if action == "gate_approval" and i not in cancelled:
+            if action == "gate_approval" and not is_cancelled:
                 gate_approvers.append(human)
                 if e.get("artifact") == "final_report" and ctx.approved:
                     report_approvers.append(human)
@@ -1175,7 +1210,7 @@ def _build_metadata(
             ("session-id", ctx.sid),
             ("session-status", ctx.session_status),
             ("report-state", ctx.report_state),
-            ("audit-period", ctx.audit_period or "Not recorded"),
+            ("audit-period", _line(ctx.audit_period) or "Not recorded"),
             (
                 "self-review",
                 "true" if ctx.self_review else None,
