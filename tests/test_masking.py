@@ -597,14 +597,22 @@ class TestMaskingSessionUnit:
     def test_many_distinct_json_names_is_fast(self):
         from swarm.masking import MaskingSession
 
-        s = MaskingSession()
-        payload = json.dumps(
-            [{"Name": f"resource-prod-{i:04d}-secret"} for i in range(400)]
+        def _run(n: int) -> tuple[float, str, str, MaskingSession]:
+            s = MaskingSession()
+            payload = json.dumps(
+                [{"Name": f"resource-prod-{i:04d}-secret"} for i in range(n)]
+            )
+            t0 = time.monotonic()
+            masked = s.mask(payload)
+            return time.monotonic() - t0, payload, masked, s
+
+        half, _, _, _ = _run(200)
+        full, payload, masked, s = _run(400)
+        # O(N^2) recompilation hits ~15s at N=400 (>5x ratio vs N=200).
+        assert full < 5.0, f"N=400 took {full:.3f}s (N=200 took {half:.3f}s)"
+        assert full < max(half * 3.5, 1.0), (
+            f"super-linear scaling: N=200 took {half:.3f}s, N=400 took {full:.3f}s"
         )
-        t0 = time.monotonic()
-        masked = s.mask(payload)
-        elapsed = time.monotonic() - t0
-        assert elapsed < 1.0
         assert "resource-prod-0399-secret" not in masked
         assert s.unmask(masked) == payload
 
