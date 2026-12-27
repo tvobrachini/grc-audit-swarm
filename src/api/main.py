@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -18,7 +19,7 @@ from api.origin_check import (
 from api.routers import config, evidence, exports, imports, phases, sessions
 from api.scope_document import MAX_UPLOAD_BYTES
 from swarm.demo import demo_mode_enabled
-from swarm.evidence import app_version
+from swarm.evidence import app_version, redact_error_text
 from swarm.tools.findings_checks import MAX_PROWLER_FILE_BYTES
 
 logger = logging.getLogger(__name__)
@@ -133,6 +134,31 @@ async def reviewer_auth_error(request: Request, exc: ReviewerAuthError):
         status_code=exc.status_code,
         content={"detail": exc.detail, "code": exc.code},
         headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error(request: Request, exc: RequestValidationError):
+    """FastAPI's 422 without ``input`` and ``ctx``, which repeat what was sent (for
+    example a raw ``expected_account_id``).
+
+    ``loc`` and ``msg`` can name a key the client chose, so they are redacted.
+    """
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": [
+                {
+                    "loc": [
+                        redact_error_text(part) if isinstance(part, str) else part
+                        for part in error["loc"]
+                    ],
+                    "msg": redact_error_text(error["msg"]),
+                    "type": error["type"],
+                }
+                for error in exc.errors()
+            ]
+        },
     )
 
 

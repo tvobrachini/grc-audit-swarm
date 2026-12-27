@@ -76,7 +76,7 @@ from swarm.schema import (
     RiskControlMatrixSchema,
     WorkingPaperSchema,
 )
-from swarm.trail import cancelled_approvals
+from swarm.trail import SYSTEM_IDENTITY_SOURCE, cancelled_approvals
 
 OSCAL_VERSION = "1.2.1"
 PROJECT_NS = "https://github.com/tvobrachini/grc-audit-swarm/ns/oscal"
@@ -305,6 +305,8 @@ class _OscalBuildContext:
     self_review: bool
     self_review_reason: str
     audit_period: str
+    expected_account_fingerprint: str
+    aws_account_fingerprint: str
     component_uuid: str
     platform_uuid: str
     keys: list[str]
@@ -1117,6 +1119,18 @@ def _build_assessment_log(
                     "vault-ids-sha256",
                     e.get("vault_ids_sha256") if action == "evidence_purged" else None,
                 ),
+                (
+                    "expected-account-fingerprint",
+                    e.get("expected_account_fingerprint"),
+                ),
+                (
+                    "aws-account-fingerprint",
+                    e.get("aws_account_fingerprint"),
+                ),
+                (
+                    "aws-account-check-result",
+                    e.get("result") if action == "aws_account_checked" else None,
+                ),
                 ("discarded-report-digest", e.get("discarded_report_digest")),
                 ("approval-cancelled", "true" if is_cancelled else None),
                 (
@@ -1156,7 +1170,9 @@ def _build_assessment_log(
             prefixes.append("[SUPERSEDED]")
         if is_cancelled:
             prefixes.append("[WITHDRAWN / CANCELLED]")
-        header = f"{action or 'action'} by {human or 'unknown'}"
+        automated = e.get("identity_source") == SYSTEM_IDENTITY_SOURCE
+        actor = human or ("system" if automated else "unknown")
+        header = f"{action or 'action'} by {actor}"
         if prefixes:
             header = f"{' '.join(prefixes)} {header}"
         entry["description"] = ctx.markup("\n\n".join([header, *details]))
@@ -1231,6 +1247,8 @@ def _build_metadata(
             ("session-status", ctx.session_status),
             ("report-state", ctx.report_state),
             ("audit-period", _line(ctx.audit_period) or "Not recorded"),
+            ("expected-account-fingerprint", ctx.expected_account_fingerprint),
+            ("aws-account-fingerprint", ctx.aws_account_fingerprint),
             (
                 "self-review",
                 "true" if ctx.self_review else None,
@@ -1283,6 +1301,8 @@ def build_assessment_results(
     self_review: bool = False,
     self_review_reason: str = "",
     audit_period: str = "",
+    expected_account_fingerprint: str = "",
+    aws_account_fingerprint: str = "",
 ) -> dict:
     """Build the OSCAL AR document (a JSON-ready dict).
 
@@ -1345,6 +1365,8 @@ def build_assessment_results(
         self_review=self_review,
         self_review_reason=self_review_reason,
         audit_period=audit_period,
+        expected_account_fingerprint=expected_account_fingerprint,
+        aws_account_fingerprint=aws_account_fingerprint,
         parties=_Parties(session_id),
         trail_times=trail_times,
         known_times=known_times,
