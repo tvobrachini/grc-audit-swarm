@@ -660,7 +660,11 @@ def _return(client, sid, **kw):
 
 class TestCreateApi:
     def _create(self, client, **kw):
-        body = {"theme": "S3", "business_context": "ctx"}
+        body = {
+            "theme": "S3",
+            "business_context": "ctx",
+            "scope_no_client_data_confirmed": True,
+        }
         body.update(kw)
         return client.post("/api/sessions", headers=AUTH, json=body)
 

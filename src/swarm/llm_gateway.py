@@ -25,6 +25,7 @@ import httpx
 from pydantic import BaseModel
 
 from swarm.client_evidence import refuse_client_evidence
+from swarm.masking import current_masking_session
 from swarm.model_routing import (
     ModelSpec,
     accepts_temperature,
@@ -66,6 +67,7 @@ class LLMCallReceipt:
     timestamp: str
     served_model: str = ""  # model name in the provider's reply, if it gave one
     tokens_estimated: bool = False  # the provider left out a token count
+    masked: bool = False  # outbound prompt passed through a MaskingSession
 
 
 _PROVIDER_CONFIG: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -274,10 +276,15 @@ class ZeroFrameworkLLMGateway:
     ) -> T:
         """Call ``spec.model_id`` enforcing ``response_model`` JSON schema and record an LLMCallReceipt."""
         t0 = time.monotonic()
+        mask_session = current_masking_session()
+        sent_system = (
+            mask_session.mask(system_prompt) if mask_session else system_prompt
+        )
+        sent_user = mask_session.mask(user_prompt) if mask_session else user_prompt
         schema_json = json.dumps(
             response_model.model_json_schema(), sort_keys=True, separators=(",", ":")
         )
-        combined_prompt = f"{system_prompt}\n---\n{user_prompt}"
+        combined_prompt = f"{sent_system}\n---\n{sent_user}"
         prompt_hash = _sha256_text(combined_prompt)
         schema_hash = _sha256_text(schema_json)
 
@@ -288,30 +295,50 @@ class ZeroFrameworkLLMGateway:
         if self._completion_fn is not None:
             result = self._completion_fn(
                 spec=spec,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
+                system_prompt=sent_system,
+                user_prompt=sent_user,
                 response_model=response_model,
             )
             if isinstance(result, response_model):
-                parsed = result
-                raw_json_str = parsed.model_dump_json()
+                raw_json_str = result.model_dump_json()
+                parsed = (
+                    response_model.model_validate_json(
+                        mask_session.unmask_json(raw_json_str)
+                    )
+                    if mask_session
+                    else result
+                )
             elif isinstance(result, dict):
-                parsed = response_model.model_validate(result)
                 raw_json_str = json.dumps(result, sort_keys=True)
+                parsed = (
+                    response_model.model_validate_json(
+                        mask_session.unmask_json(raw_json_str)
+                    )
+                    if mask_session
+                    else response_model.model_validate(result)
+                )
             else:
                 raw_json_str = str(result)
-                parsed = response_model.model_validate_json(raw_json_str)
+                validation_json = (
+                    mask_session.unmask_json(raw_json_str)
+                    if mask_session
+                    else raw_json_str
+                )
+                parsed = response_model.model_validate_json(validation_json)
         else:
             raw_json_str, in_tok, out_tok, served_model = self._invoke_httpx(
                 spec=spec,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
+                system_prompt=sent_system,
+                user_prompt=sent_user,
                 schema_json=schema_json,
                 api_key=api_key,
                 base_url=base_url,
                 timeout=timeout,
             )
-            parsed = response_model.model_validate_json(raw_json_str)
+            validation_json = (
+                mask_session.unmask_json(raw_json_str) if mask_session else raw_json_str
+            )
+            parsed = response_model.model_validate_json(validation_json)
 
         tokens_estimated = not (in_tok and out_tok)
         in_tok = in_tok or max(1, len(combined_prompt) // 4)
@@ -343,6 +370,7 @@ class ZeroFrameworkLLMGateway:
             timestamp=datetime.datetime.now(datetime.UTC).isoformat(),
             served_model=served_model,
             tokens_estimated=tokens_estimated,
+            masked=mask_session is not None,
         )
         self.receipts.append(receipt)
         return parsed

@@ -60,6 +60,11 @@ def prompts_hold(source: str) -> Iterator[None]:
         _prompt_source.reset(token)
 
 
+def current_prompt_source() -> str:
+    """Return the evidence source declared by the active :func:`prompts_hold` block."""
+    return _prompt_source.get()
+
+
 def client_evidence_allowed() -> bool:
     """True if ``ALLOW_CLIENT_EVIDENCE_TO_LLM`` is on. Any other value refuses."""
     value = os.environ.get("ALLOW_CLIENT_EVIDENCE_TO_LLM", "")

@@ -81,6 +81,7 @@ def _post_create(client, **overrides):
         "theme": "S3 exposure",
         "business_context": "Fintech storing customer data in S3",
         "prepared_by": PREPARER,
+        "scope_no_client_data_confirmed": True,
     }
     body.update(overrides)
     return client.post("/api/sessions", headers=AUTH, json=body)
@@ -251,6 +252,7 @@ class TestCreation:
                 "prepared_by": PREPARER,
                 "self_review": "true",
                 "self_review_reason": REASON,
+                "scope_no_client_data_confirmed": "true",
             },
             files={"document": ("scope.txt", b"IAM roles and policies", "text/plain")},
         )
@@ -573,6 +575,7 @@ class TestSelfReviewActions:
                     "business_context": "Fintech",
                     "self_review": True,
                     "self_review_reason": REASON,
+                    "scope_no_client_data_confirmed": True,
                 },
             )
             assert r.status_code == 201, r.text

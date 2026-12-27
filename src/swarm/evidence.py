@@ -461,18 +461,22 @@ def _redact_aws_labelled_fields(text: str) -> str:
     return "".join(parts)
 
 
+def redact_secrets(text: str) -> str:
+    """Redact credentials, API keys, bearer tokens, and URL secrets without touching account IDs."""
+    text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
+    text = _URL_QUERY_PARAM_RE.sub(r"\1[REDACTED]", text)
+    text = _redact_bearer_values(text)
+    text = _STATIC_PREFIX_RE.sub("[REDACTED]", text)
+    return _redact_aws_labelled_fields(text)
+
+
 def redact_error_text(text: str) -> str:
     """Redact AWS account IDs, credentials, API keys, and URL secrets in error/log text.
 
     Preserves labelled key names (e.g. ``aws_secret_access_key=[REDACTED]``,
     ``"SecretAccessKey": "[REDACTED]"``) and ordinary audit text.
     """
-    text = _URL_USERINFO_RE.sub(r"\1[REDACTED]@", text)
-    text = _URL_QUERY_PARAM_RE.sub(r"\1[REDACTED]", text)
-    text = _redact_bearer_values(text)
-    text = _STATIC_PREFIX_RE.sub("[REDACTED]", text)
-    text = _redact_aws_labelled_fields(text)
-    return _redact_account_ids(text)
+    return _redact_account_ids(redact_secrets(text))
 
 
 def _sanitize_metadata(value: Any) -> Any:
