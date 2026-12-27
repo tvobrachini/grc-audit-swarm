@@ -253,22 +253,33 @@ def collect_root_account_summary(iam) -> dict:
 
     Addresses CIS AWS Foundations Benchmark v3.0/v4.0 controls 1.4 (no root access
     keys) and 1.5 (MFA enabled for root account) and NIST SP 800-53 IA-2(1).
+    A value that AWS leaves out is unknown, never 0.
     """
     summary_map = iam.get_account_summary().get("SummaryMap", {})
-    mfa_enabled = int(summary_map.get("AccountMFAEnabled", 0))
-    keys_present = int(summary_map.get("AccountAccessKeysPresent", 0))
-    reasons: list[str] = []
-    if mfa_enabled != 1:
+    mfa_enabled = summary_map.get("AccountMFAEnabled")
+    keys_present = summary_map.get("AccountAccessKeysPresent")
+    reasons: list[str] = [
+        f"GetAccountSummary returned no {key}, so it is unknown"
+        for key in ("AccountMFAEnabled", "AccountAccessKeysPresent")
+        if summary_map.get(key) is None
+    ]
+    mfa_fails = mfa_enabled is not None and mfa_enabled != 1
+    keys_fail = keys_present is not None and keys_present > 0
+    if mfa_fails:
         reasons.append("Root account MFA is not enabled (AccountMFAEnabled=0)")
-    if keys_present > 0:
+    if keys_fail:
         reasons.append(
             f"Root account has active access keys (AccountAccessKeysPresent={keys_present})"
         )
-    verdict = "PASS" if (mfa_enabled == 1 and keys_present == 0) else "FAIL"
+    if mfa_fails or keys_fail:
+        verdict = "FAIL"
+    else:
+        verdict = "UNKNOWN" if reasons else "PASS"
+    mfa_status = {None: "Unknown", 1: "Enabled"}.get(mfa_enabled, "Disabled")
     return {
         "AccountMFAEnabled": mfa_enabled,
         "AccountAccessKeysPresent": keys_present,
-        "RootMFAStatus": "Enabled" if mfa_enabled == 1 else "Disabled",
+        "RootMFAStatus": mfa_status,
         "Verdict": verdict,
         "Reasons": reasons,
     }

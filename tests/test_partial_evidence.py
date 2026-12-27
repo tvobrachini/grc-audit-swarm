@@ -467,14 +467,20 @@ class TestQuoteOnACompleteRecord:
             ("get_kms_key_rotation", {"list_keys": {"Keys": []}}, None, "UNKNOWN"),
             (
                 "get_root_account_summary",
-                {"get_account_summary": {"SummaryMap": {"AccountMFAEnabled": 1}}},
+                {},
                 None,
                 "PASS",
             ),
-            ("get_root_account_summary", {"get_account_summary": {}}, None, "FAIL"),
             (
                 "get_root_account_summary",
-                {"get_account_summary": {}},
+                {"get_account_summary": {"SummaryMap": {"AccountMFAEnabled": 0}}},
+                None,
+                "FAIL",
+            ),
+            ("get_root_account_summary", {"get_account_summary": {}}, None, "UNKNOWN"),
+            (
+                "get_root_account_summary",
+                {"get_account_summary": {"SummaryMap": {"AccountMFAEnabled": 0}}},
                 'dict": "FAIL",\n  "Reasons',
                 "FAIL",
             ),
@@ -642,6 +648,39 @@ class TestRecordWhoseVerdictDoesNotPass:
             "get_root_account_summary", {"get_account_summary": {"SummaryMap": summary}}
         )
         assert '"Verdict": "FAIL"' in record["raw_payload"]
+        assert _accepted_lines(record) == accepted
+
+    @pytest.mark.parametrize(
+        ("summary", "verdict", "accepted"),
+        [
+            ({}, "UNKNOWN", set()),
+            (
+                {"AccountMFAEnabled": 1},
+                "UNKNOWN",
+                {'"AccountMFAEnabled": 1,', '"RootMFAStatus": "Enabled",'},
+            ),
+            ({"AccountMFAEnabled": 0}, "FAIL", set()),
+            (
+                {"AccountAccessKeysPresent": 0},
+                "UNKNOWN",
+                {'"AccountAccessKeysPresent": 0,'},
+            ),
+            ({"AccountAccessKeysPresent": 1}, "FAIL", set()),
+        ],
+    )
+    def test_root_value_that_aws_left_out_is_unknown(self, summary, verdict, accepted):
+        """Not 0: "no root access keys" would pass on a value nobody read."""
+        reads = {"get_account_summary": {"SummaryMap": summary}}
+        record = _read("get_root_account_summary", reads)
+        payload = json.loads(record["raw_payload"])
+        assert payload["Verdict"] == verdict
+        for key in ("AccountMFAEnabled", "AccountAccessKeysPresent"):
+            assert payload[key] == summary.get(key)
+            left_out = f"GetAccountSummary returned no {key}, so it is unknown"
+            assert (left_out in payload["Reasons"]) == (key not in summary)
+        assert (payload["RootMFAStatus"] == "Unknown") == (
+            "AccountMFAEnabled" not in summary
+        )
         assert _accepted_lines(record) == accepted
 
     def test_root_summary_quote_with_a_failing_value(self):
