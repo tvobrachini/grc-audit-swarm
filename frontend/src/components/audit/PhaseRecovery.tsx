@@ -84,7 +84,10 @@ export function PhaseRecovery({ session, problem }: Props) {
 
       <div className="mt-3 flex flex-wrap gap-2">
         <button
-          onClick={() => retry.mutate()}
+          onClick={() => {
+            override.reset(); // its error would hide a new one
+            retry.mutate();
+          }}
           disabled={!name.trim() || busy}
           className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500 disabled:opacity-50"
         >
@@ -126,7 +129,10 @@ export function PhaseRecovery({ session, problem }: Props) {
           </p>
           <div className="mt-2 flex gap-2">
             <button
-              onClick={() => override.mutate()}
+              onClick={() => {
+                retry.reset(); // its error would hide a new one
+                override.mutate();
+              }}
               disabled={!name.trim() || !reason.trim() || busy}
               className="flex items-center gap-1.5 rounded-lg bg-amber-700 px-4 py-2 text-sm font-medium text-white hover:bg-amber-800 disabled:opacity-50"
             >

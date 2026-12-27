@@ -23,7 +23,7 @@ export function approvalNote(session: SessionDetail, gate: number): string {
   const label = `Gate ${gate} (${PHASE_LABELS[gate]})`;
   const returned = `Return for rework (${PHASE_LABELS[gate]})`;
   const last = session.approval_trail.findLast(
-    (e) => e.gate === label || e.gate === returned
+    (e) => e?.gate === label || e?.gate === returned
   );
   return last?.gate === label
     ? `Approved at Gate ${gate}.`

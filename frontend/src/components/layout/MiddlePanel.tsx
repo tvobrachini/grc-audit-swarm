@@ -17,6 +17,7 @@ import { RACMTree } from "@/components/audit/RACMTree";
 import { FindingsBoard } from "@/components/audit/FindingsBoard";
 import { ReportView } from "@/components/audit/ReportView";
 import { PhaseRecovery } from "@/components/audit/PhaseRecovery";
+import { AuditSettings } from "@/components/audit/AuditSettings";
 import { ExportBar } from "@/components/audit/ExportBar";
 import {
   draftScope,
@@ -141,7 +142,7 @@ function AuditPanel({ session, events, onDeleted }: Props) {
   const hasSignOff =
     status === "COMPLETED" ||
     phase >= 2 ||
-    session.approval_trail.some((e) => e.action === "gate_approval");
+    session.approval_trail.some((e) => e?.action === "gate_approval");
   const deleteDisabled = del.isPending || status.startsWith("RUNNING_PHASE") || hasSignOff;
   const deleteTitle = hasSignOff
     ? "Cannot delete: a gate has been approved (or the audit is complete), so this audit and its approval trail are kept."
@@ -202,6 +203,7 @@ function AuditPanel({ session, events, onDeleted }: Props) {
         </p>
       )}
 
+      <AuditSettings session={session} />
       <ExportBar session={session} />
 
       <div className="flex-1 overflow-y-auto p-6">

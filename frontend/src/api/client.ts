@@ -18,11 +18,16 @@ export interface SessionSummary {
   /** Explicit self-review mode chosen at creation (ADR-015). */
   self_review?: boolean;
   self_review_reason?: string;
+  audit_period?: string;
+  /** Fingerprints, never account IDs: the account the audit is bound to, and
+   * the one seen in fieldwork. Empty when there is none. */
+  expected_account_fingerprint?: string;
+  aws_account_fingerprint?: string;
 }
 
 /** One approval-trail entry. `action` is audit_created | gate_approval | retry |
- * qa_override | return_for_rework | review_decision; extra keys depend on the
- * action (reason, notes, qa_rejection_reason, artifact_digest,
+ * qa_override | return_for_rework | review_decision | aws_account_checked (made
+ * by the system, with an empty `human`); extra keys depend on the action (reason, notes, qa_rejection_reason, artifact_digest,
  * unverified_controls, decision_id, …). */
 export interface TrailEntry {
   gate: string;
@@ -42,7 +47,7 @@ export interface TrailEntry {
   artifact_digest?: string;
   /** Control IDs, comma-joined, or a JSON list when an ID is blank or holds a comma. */
   unverified_controls?: string;
-  /** "No exception" findings accepted though the evidence does not support
+  /** "No exception" findings accepted though the evidence check does not accept
    * them; same format. */
   unsupported_passes?: string;
   /** RACM controls accepted without a working paper; same format. */
@@ -56,6 +61,10 @@ export interface TrailEntry {
   /** "true" on an audit_created entry for an audit in self-review mode. */
   self_review?: string;
   self_review_reason?: string;
+  /** Of an aws_account_checked entry: see ACCOUNT_CHECKS in AuditTrailPane */
+  result?: string;
+  expected_account_fingerprint?: string;
+  aws_account_fingerprint?: string;
   hash_alg?: string;
   prev_hash?: string;
   entry_hash?: string;
@@ -245,6 +254,20 @@ export interface SessionDetail extends SessionSummary {
   review_decisions: ReviewDecisionRecord[];
   effective: EffectiveView | null;
   review_decisions_required: boolean;
+  mask_terms?: string[];
+  /** Empty: all tools. */
+  selected_tools?: string[];
+  /** Empty: the server's default region. */
+  aws_regions?: string[];
+}
+
+/** An evidence tool that an audit can be limited to. */
+export interface FieldworkTool {
+  id: string;
+  label: string;
+  source_type: string;
+  /** Reads the audit's regions; they do not affect the other tools. */
+  regional: boolean;
 }
 
 export interface AppConfig {
@@ -253,7 +276,10 @@ export interface AppConfig {
   reviewer_tokens?: boolean;
   allow_client_evidence?: boolean;
   scope_confirmation_required?: boolean;
+  /** on | off | auto */
   mask_llm_prompts?: string;
+  /** Absent on a server without account, region and tool limits. */
+  available_tools?: FieldworkTool[];
 }
 
 export interface EvidenceCheck {
@@ -369,16 +395,21 @@ async function raiseForStatus(res: Response): Promise<Response> {
   if (res.ok) return res;
   const text = await res.text();
   let message = text || res.statusText;
+  let detail: string | null = null;
   let missingDecisions: MissingDecision[] | undefined;
   try {
     const body = JSON.parse(text) as {
       detail?: unknown;
       missing_decisions?: MissingDecision[];
     };
-    message = detailText(body.detail) ?? message;
+    detail = detailText(body.detail);
     if (Array.isArray(body.missing_decisions)) missingDecisions = body.missing_decisions;
   } catch {
     // not JSON — keep the raw text
+  }
+  if (detail) message = detail;
+  else if (res.status === 409) {
+    message = `Not possible in the current state — the audit may have moved on. ${message}`;
   }
   throw new ApiError(res.status, message, missingDecisions);
 }
@@ -400,12 +431,10 @@ async function request<T>(
   return res.json() as Promise<T>;
 }
 
-/** User-facing text for a failed action (409 = state changed, 422 = invalid input). */
+/** User-facing text for a failed action. A 409 says itself why it was refused. */
 export function describeError(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 409) {
-      return `Not possible in the current state — the audit may have moved on. ${err.message}`;
-    }
+    if (err.status === 409) return err.message;
     if (err.status === 422) return `Invalid input: ${err.message}`;
     if (err.status === 413) return `Too large: ${err.message}`;
     return `Error ${err.status}: ${err.message}`;
@@ -450,6 +479,12 @@ export interface CreateSessionBody {
   self_review?: boolean;
   self_review_reason?: string;
   scope_no_client_data_confirmed?: boolean;
+  audit_period?: string;
+  mask_terms?: string[];
+  /** The server keeps only a fingerprint of it. */
+  expected_account_id?: string;
+  aws_regions?: string[];
+  selected_tools?: string[];
 }
 
 export const api = {
@@ -481,6 +516,14 @@ export const api = {
           "scope_no_client_data_confirmed",
           body.scope_no_client_data_confirmed ? "true" : "false"
         );
+      }
+      if (body.audit_period) form.append("audit_period", body.audit_period);
+      if (body.expected_account_id) {
+        form.append("expected_account_id", body.expected_account_id);
+      }
+      // Lists are repeated fields, like frameworks; the server splits nothing.
+      for (const field of ["mask_terms", "aws_regions", "selected_tools"] as const) {
+        body[field]?.forEach((value) => form.append(field, value));
       }
       form.append("document", document);
       // No Content-Type header: the browser sets the multipart boundary.
