@@ -201,9 +201,11 @@ _EVIDENCE_REJECTION = (
 
 _UNSUPPORTED_PASS_REJECTION = (
     "Deterministic evidence check failed: {reasons}. If part of the collection "
-    "failed, no other quote from that record helps: conclude 'Not tested', or "
-    "'Exception' if a value that was read shows one. From a complete record, "
-    "quote the value that was tested."
+    "failed, or the record or scanner finding does not pass, no other quote from "
+    "it helps: conclude 'Not tested', or 'Exception' if what was read fails the "
+    "control. Otherwise quote a tested value or a scanner finding that passed. "
+    "From a root account summary that does not pass, only the value that does can "
+    "be quoted."
 )
 
 
@@ -1340,7 +1342,7 @@ class AuditFlow:
         )
         if unsupported:
             note += (
-                " Accepted 'No exception' without evidence that supports it for: "
+                " Accepted 'No exception' against the evidence check for: "
                 f"{', '.join(unsupported)}."
             )
         if missing:

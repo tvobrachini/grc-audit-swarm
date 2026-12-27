@@ -851,7 +851,7 @@ def _unsupported_passes_section(
     """One line per control whose "No exception" the evidence cannot support."""
     if not unsupported:
         return []
-    lines = ["## Passes Without Supporting Evidence", ""]
+    lines = ["## Passes the Evidence Check Does Not Accept", ""]
     for cid, reason in unsupported.items():
         if cid in accepted:
             reason += "; it was accepted by QA override (see Approval Trail)"
