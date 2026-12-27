@@ -460,6 +460,7 @@ class AuditFlow:
         identity_source: str = IdentitySource.DECLARED.value,
         self_review: bool = False,
         self_review_reason: str = "",
+        audit_period: str = "",
     ) -> None:
         """Set the audit's preparer and record it as the trail's first entry.
 
@@ -493,12 +494,17 @@ class AuditFlow:
         if problem:
             raise ValueError(problem)
         reason_clean = self_review_reason.strip() if self_review else ""
+        period_clean = audit_period.strip()
         self.state.prepared_by = prepared_by
+        if period_clean:
+            self.state.audit_period = period_clean
         self.state.self_review = self_review
         self.state.self_review_reason = reason_clean
         extra: dict[str, str] = (
             {"review_decisions_required": "true"} if require_review_decisions else {}
         )
+        if period_clean:
+            extra["audit_period"] = period_clean
         if self_review:
             extra["self_review"] = "true"
             extra["self_review_reason"] = reason_clean
@@ -1567,7 +1573,10 @@ class AuditFlow:
 
     def _planning_inputs(self) -> dict[str, Any]:
         return planning_inputs(
-            self.state.theme, self.state.business_context, self.state.frameworks
+            self.state.theme,
+            self.state.business_context,
+            self.state.frameworks,
+            self.state.audit_period,
         )
 
     def _fieldwork_inputs(self) -> dict[str, Any]:
@@ -1590,6 +1599,7 @@ class AuditFlow:
             self.state.frameworks,
             self.state.racm_plan,
             self.effective_working_papers(),
+            self.state.audit_period,
         )
 
     # ── Phase runners ────────────────────────────────────────────────────────

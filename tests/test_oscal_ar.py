@@ -599,7 +599,7 @@ class TestMapping:
         assert "INVENTED-99" not in text
         assert "invented-vault-id" not in text
         # its narrative is kept as a labelled remark, sanitised
-        assert "Reporting-crew narrative (model-drafted): Narrative for CTRL-02" in text
+        assert "Reporting-crew narrative: Narrative for CTRL-02" in text
         assert "evil" not in text
 
 
@@ -860,7 +860,7 @@ def test_reviewer_decisions_render_as_conclusion_of_record(demo_client, validato
         assert props["ai-draft-magnitude"] == "Medium"
         assert props["decided-by"] == "carol"
         assert props["identity-source"] == "declared"
-        assert "AI draft: Medium" in risk["description"]
+        assert "Original AI evaluation: Medium" in risk["description"]
         assert "Criteria:" in risk["description"]
         lifecycles = [x["lifecycle"] for x in risk["remediations"]]
         assert lifecycles == ["recommendation", "planned"]

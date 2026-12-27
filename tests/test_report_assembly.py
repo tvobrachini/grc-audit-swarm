@@ -105,7 +105,7 @@ class _Model:
                 deficiency_scale="Risk rating",
                 deficiency_evaluations=[_evaluation("Low")],
             )
-        summary = user_prompt.startswith("Consume the Draft Audit Report")
+        summary = user_prompt.startswith("Consume the Audit Report")
         return {"content": SUMMARY if summary else self.draft}
 
 

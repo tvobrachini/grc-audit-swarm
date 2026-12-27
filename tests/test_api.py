@@ -148,6 +148,7 @@ def _make_mock_flow(status="WAITING_FOR_SCOPE"):
     flow.state.status = status
     flow.state.theme = "Test Theme"
     flow.state.business_context = "Some context"
+    flow.state.audit_period = ""
     flow.state.frameworks = ["SOC2"]
     flow.state.current_human_dossier = ""
     flow.state.racm_plan = None

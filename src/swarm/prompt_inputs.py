@@ -218,20 +218,33 @@ def effective_working_papers(
     return papers.model_copy(update={"findings": overlaid_findings})
 
 
-def scope_string(theme: str, business_context: str, frameworks: list[str]) -> str:
+def scope_string(
+    theme: str,
+    business_context: str,
+    frameworks: list[str],
+    audit_period: str = "",
+) -> str:
+    period = audit_period.strip()
+    period_part = f"Audit period: {period}. " if period else ""
     return (
         f"Theme: {theme}. "
         f"Business context: {business_context}. "
+        f"{period_part}"
         f"Frameworks: {', '.join(frameworks) or 'n/a'}."
     )
 
 
 def planning_inputs(
-    theme: str, business_context: str, frameworks: list[str]
+    theme: str,
+    business_context: str,
+    frameworks: list[str],
+    audit_period: str = "",
 ) -> dict[str, Any]:
     return {
         "theme": theme,
         "business_context": business_context,
+        "audit_period": audit_period.strip()
+        or "not specified — state an assumed period",
         "frameworks": ", ".join(frameworks),
         "qa_feedback": "",
     }
@@ -254,10 +267,11 @@ def reporting_inputs(
     frameworks: list[str],
     racm_plan: Any,
     papers: WorkingPaperSchema | None,
+    audit_period: str = "",
 ) -> dict[str, Any]:
     return {
         "theme": theme,
-        "scope_string": scope_string(theme, business_context, frameworks),
+        "scope_string": scope_string(theme, business_context, frameworks, audit_period),
         # Compact RACM (risks → controls, no test steps): the writer needs
         # the control universe, not the procedures, and the full RACM plus
         # the working papers would overflow low-TPM providers.

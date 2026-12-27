@@ -34,6 +34,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font
 
 from swarm import review_policy
+from swarm.report_text import strip_draft_wording as strip_draft_wording
 from swarm.review_decisions import (
     DecisionContext,
     DecisionRef,
@@ -89,6 +90,8 @@ class ExportContext:
     # Explicit self-review mode and the reason recorded at creation (ADR-015).
     self_review: bool = False
     self_review_reason: str = ""
+    # Audit period covered by the engagement (empty if not recorded).
+    audit_period: str = ""
 
     @property
     def report_approved(self) -> bool:
@@ -132,6 +135,7 @@ def _info_rows(ctx: ExportContext, phase: int, notes: list[str]) -> list[list[st
         ["Session", ctx.session_name],
         ["Session ID", ctx.session_id],
         ["Session status", ctx.status],
+        ["Audit period", ctx.audit_period or "Not recorded"],
         [f"{_PHASE_LABELS[phase]} artifact", ctx.artifact_state(phase)],
         ["Exported at (UTC)", datetime.now(UTC).isoformat(timespec="seconds")],
     ]
@@ -316,7 +320,17 @@ def _draft_text(view: FindingView) -> str:
     if not (view.differs_from_draft and review_policy.SHOW_AI_DRAFT_WHEN_DIFFERENT):
         return ""
     d = view.draft
-    return f"ToD {d.tod_conclusion}; ToE {d.toe_conclusion}; result {d.result}"
+    e = view.effective
+    withdrawn = []
+    if d.tod_conclusion != e.tod_conclusion:
+        withdrawn.append("ToD")
+    if d.toe_conclusion != e.toe_conclusion:
+        withdrawn.append("ToE")
+    label = " and ".join(withdrawn) or "conclusion"
+    return (
+        f"[WITHDRAWN — reviewer withdrew {label}] "
+        f"ToD {d.tod_conclusion}; ToE {d.toe_conclusion}; result {d.result}"
+    )
 
 
 RACM_CROSSWALK_HEADERS = [
@@ -371,12 +385,16 @@ def working_papers_xlsx(
         record = fv.effective if fv else None
         review = fv.review if fv else None
         scope = fv.scope_limitation if fv else None
+        effective_toe = record.toe_conclusion if record else _text(f.toe_conclusion)
+        toe_basis = _text(f.toe_basis)
+        if not toe_basis and effective_toe and effective_toe != "Not tested":
+            toe_basis = "Not recorded"
         rows.append(
             [
                 f.control_id,
                 record.tod_conclusion if record else _text(f.tod_conclusion),
-                record.toe_conclusion if record else _text(f.toe_conclusion),
-                _text(f.toe_basis),
+                effective_toe,
+                toe_basis,
                 _text(f.items_tested),
                 _text(f.exceptions_noted),
                 _result_text(record or f),
@@ -514,10 +532,16 @@ def _deficiency_section(
         "evaluation, the draft is shown alongside."
     )
     if not complete:
-        note += (
-            " Rows marked 'proposed' have no reviewer decision yet: they show the "
-            "AI draft, for the auditor's judgement at Gate 3."
-        )
+        if ctx.report_approved:
+            note += (
+                " Rows without an individual reviewer decision show the "
+                "evaluation approved with the report at Gate 3."
+            )
+        else:
+            note += (
+                " Rows marked 'proposed' have no reviewer decision yet: they show the "
+                "AI draft, for the auditor's judgement at Gate 3."
+            )
     lines = [heading, "", f"> {note} Scale: {scale}.", ""]
     lines += [
         "| ID | Title | Findings | Risks | Likelihood | Magnitude "
@@ -538,10 +562,21 @@ def _deficiency_section(
                 classification += f"; AI draft: {d.draft.classification}"
             rationale = f"Reviewer: {ref.rationale or 'agrees with the draft.'}"
             if d.differs_from_draft:
-                rationale += f" AI draft rationale: {e.rationale}"
+                orig_rat = (
+                    strip_draft_wording(e.rationale)
+                    if ctx.report_approved
+                    else e.rationale
+                )
+                rationale += f" AI draft rationale: {orig_rat}"
         else:
-            classification = f"{d.draft.classification} (proposed)"
-            rationale = e.rationale
+            classification = (
+                f"{d.draft.classification} (approved with report)"
+                if ctx.report_approved
+                else f"{d.draft.classification} (proposed)"
+            )
+            rationale = (
+                strip_draft_wording(e.rationale) if ctx.report_approved else e.rationale
+            )
         cells = [
             e.deficiency_id,
             e.title,
@@ -563,23 +598,27 @@ def _proposed_deficiency_section(
 ) -> list[str]:
     scale = _one_line(report.deficiency_scale) or "not stated"
     if ctx.report_approved:
+        heading = "## Deficiency Evaluation"
         note = (
-            "Engagement-level evaluation proposed by the reporting crew; the "
-            "report containing it was approved at Gate 3 (see Approval Trail)."
+            "Engagement-level evaluation; the report containing it "
+            "was approved at Gate 3 (see Approval Trail)."
         )
+        empty = "No deficiencies were recorded."
     else:
+        heading = "## Deficiency Evaluation (proposed)"
         note = (
             "Draft engagement-level evaluation proposed by the reporting crew, "
             "for the auditor's judgement at Gate 3."
         )
+        empty = "No deficiencies were proposed."
     lines = [
-        "## Deficiency Evaluation (proposed)",
+        heading,
         "",
         f"> {note} Scale: {scale}.",
         "",
     ]
     if not report.deficiency_evaluations:
-        lines += ["No deficiencies were proposed.", ""]
+        lines += [empty, ""]
         return lines
     lines += [
         "| ID | Title | Findings | Risks | Likelihood | Magnitude "
@@ -587,25 +626,37 @@ def _proposed_deficiency_section(
         "|---|---|---|---|---|---|---|---|---|",
     ]
     for e in report.deficiency_evaluations:
+        title = strip_draft_wording(e.title) if ctx.report_approved else e.title
+        rationale = (
+            strip_draft_wording(e.rationale) if ctx.report_approved else e.rationale
+        )
         cells = [
             e.deficiency_id,
-            e.title,
+            title,
             ", ".join(e.related_findings),
             ", ".join(e.related_risks),
             e.likelihood,
             e.magnitude,
             e.classification,
             e.compensating_controls,
-            e.rationale,
+            rationale,
         ]
         lines.append("| " + " | ".join(_md_cell(c) for c in cells) + " |")
     lines.append("")
     return lines
 
 
-def _narrative_note(view: EffectiveView | None) -> list[str]:
+def _narrative_note(
+    view: EffectiveView | None, ctx: ExportContext | None = None
+) -> list[str]:
     if view is None or not any(d.classification_decision for d in view.deficiencies):
         return []
+    if ctx is not None and ctx.report_approved:
+        return [
+            "> Approved report narrative. The conclusion of record for each "
+            "deficiency is shown in the Deficiency Evaluation section.",
+            "",
+        ]
     return [
         "> AI-drafted narrative. Where it calls a classification proposed, the "
         "conclusion of record is the reviewer's decision in the Deficiency "
@@ -648,8 +699,10 @@ def _finding_review_section(view: EffectiveView) -> list[str]:
         ref = f.review
         result = _result_text(f.effective)
         if f.differs_from_draft and review_policy.SHOW_AI_DRAFT_WHEN_DIFFERENT:
-            result += f" (AI draft: {f.draft.result}; ToD {f.draft.tod_conclusion}, "
-            result += f"ToE {f.draft.toe_conclusion})"
+            result += (
+                f" (Withdrawn AI draft: {f.draft.result}; ToD {f.draft.tod_conclusion}, "
+                f"ToE {f.draft.toe_conclusion})"
+            )
         if not f.has_working_paper:
             result += " (no working paper)"
         cells = [
@@ -783,12 +836,8 @@ def _findings_detail_section(view: EffectiveView) -> list[str]:
         ]
         if d.writeup:
             for part in _WRITEUP_PARTS:
-                lines.append(
-                    sanitize_report(
-                        f"- **{part.capitalize()}:** "
-                        f"{_one_line(d.writeup.values.get(part))}"
-                    )
-                )
+                value = _one_line(d.writeup.values.get(part)) or "Not recorded"
+                lines.append(sanitize_report(f"- **{part.capitalize()}:** {value}"))
             lines += [
                 "",
                 sanitize_report(f"_Written by {decided_by_text(d.writeup)}._"),
@@ -798,21 +847,26 @@ def _findings_detail_section(view: EffectiveView) -> list[str]:
         if ref:
             v = ref.values
             agreement = _AGREEMENT_TEXT.get(v.get("agreement", ""), "Response")
+            received_from = _one_line(v.get("received_from")) or "Not recorded"
+            received_on = _one_line(v.get("received_on")) or "Not recorded"
             lines.append(
                 sanitize_report(
                     f"**Management response** ({agreement.lower()}; received from "
-                    f"{_one_line(v.get('received_from'))} on "
-                    f"{_one_line(v.get('received_on'))}, transcribed by "
+                    f"{received_from} on "
+                    f"{received_on}, transcribed by "
                     f"{decided_by_text(ref)}):"
                 )
             )
             lines += ["", "> " + sanitize_report(_one_line(v.get("text"))), ""]
-            if v.get("action_owner_role") or v.get("target_date"):
+            if (
+                v.get("agreement") in ("agree", "partial")
+                or v.get("action_owner_role")
+                or v.get("target_date")
+            ):
+                owner = _one_line(v.get("action_owner_role")) or "Not recorded"
+                target = _one_line(v.get("target_date")) or "Not recorded"
                 lines += [
-                    sanitize_report(
-                        f"- Action owner: {_one_line(v.get('action_owner_role'))}; "
-                        f"target date: {_one_line(v.get('target_date'))}"
-                    ),
+                    sanitize_report(f"- Action owner: {owner}; target date: {target}"),
                     "",
                 ]
             if ref.rationale:
@@ -841,7 +895,9 @@ def _findings_detail_section(view: EffectiveView) -> list[str]:
     return lines
 
 
-def _trail_line(e: dict[str, str], cancelled: bool = False) -> str:
+def _trail_line(
+    e: dict[str, str], cancelled: bool = False, superseded: bool = False
+) -> str:
     entry = (
         f"- **{_one_line(e.get('gate'))}** — {_one_line(e.get('human'))} "
         f"at {_one_line(e.get('timestamp'))}"
@@ -872,8 +928,10 @@ def _trail_line(e: dict[str, str], cancelled: bool = False) -> str:
         )
     if e.get("notes"):
         entry += f" — review notes: {_one_line(e['notes'])}"
+    if superseded:
+        entry += " [SUPERSEDED] — replaced by a later decision"
     if cancelled:
-        entry += " — no longer counts: the audit was sent back to fieldwork"
+        entry += " [WITHDRAWN / CANCELLED] — no longer counts: the audit was sent back to fieldwork"
     return sanitize_report(entry)
 
 
@@ -902,7 +960,9 @@ def _self_review_disclosure_section(ctx: ExportContext) -> list[str]:
     ]
 
 
-def _conclusions_of_record_section(view: EffectiveView | None) -> list[str]:
+def _conclusions_of_record_section(
+    view: EffectiveView | None, ctx: ExportContext | None = None
+) -> list[str]:
     """A short, reviewer-facing summary of the decisions of record.
 
     Shown only once at least one reviewer decision has been recorded; it
@@ -911,13 +971,18 @@ def _conclusions_of_record_section(view: EffectiveView | None) -> list[str]:
     if not _has_reviewer_decisions(view):
         return []
     assert view is not None
+    approved = ctx is not None and ctx.report_approved
+    intro = (
+        "Reviewer decisions recorded for this engagement. "
+        if approved
+        else "Reviewer decisions recorded for this engagement. Where a "
+        "conclusion has not been decided, it is still an AI-drafted proposal "
+        "pending the auditor's judgement at Gate 3. "
+    )
     lines = [
         "## Conclusions of Record",
         "",
-        "> Reviewer decisions recorded for this engagement. Where a "
-        "conclusion has not been decided, it is still an AI-drafted proposal "
-        "pending the auditor's judgement at Gate 3. "
-        + identity_note(identity_sources(view)),
+        f"> {intro}{identity_note(identity_sources(view))}",
         "",
     ]
     ref = view.engagement_conclusion
@@ -930,7 +995,9 @@ def _conclusions_of_record_section(view: EffectiveView | None) -> list[str]:
         )
     else:
         lines.append(
-            "- **Engagement conclusion:** not yet decided (AI draft proposal only)."
+            "- **Engagement conclusion:** not recorded."
+            if approved
+            else "- **Engagement conclusion:** not yet decided (AI draft proposal only)."
         )
     if view.deficiencies:
         lines.append("- **Deficiency classifications of record:**")
@@ -942,7 +1009,11 @@ def _conclusions_of_record_section(view: EffectiveView | None) -> list[str]:
                     text += f" (AI draft: {d.draft.classification})"
                 text += f" — decided by {decided_by_text(dref)}"
             else:
-                text = f"{d.draft.classification} (AI draft, proposed)"
+                text = (
+                    f"{d.draft.classification} (approved with report)"
+                    if approved
+                    else f"{d.draft.classification} (AI draft, proposed)"
+                )
             lines.append(sanitize_report(f"  - {d.deficiency_id}: {text}"))
     limited = [f for f in view.findings if f.scope_limitation]
     if limited:
@@ -984,24 +1055,32 @@ def report_markdown(
     vault records, which the evidence export holds."""
     exec_summary_heading = (
         "## Executive Summary (AI-drafted summary)"
-        if _has_reviewer_decisions(view)
+        if _has_reviewer_decisions(view) and not ctx.report_approved
         else "## Executive Summary"
     )
+    exec_body = sanitize_report(report.executive_summary)
+    detailed_body = sanitize_report(report.detailed_report)
+    if ctx.report_approved:
+        exec_body = strip_draft_wording(exec_body)
+        detailed_body = strip_draft_wording(detailed_body)
     lines = [
         sanitize_report(f"# GRC Audit Report — {_one_line(ctx.session_name)}"),
         "",
         f"> Report status: {ctx.artifact_state(3)} (session status {ctx.status}).",
+        sanitize_report(
+            f"> Audit period: {_one_line(ctx.audit_period) or 'Not recorded'}."
+        ),
         "",
         *_self_review_disclosure_section(ctx),
-        *_conclusions_of_record_section(view),
+        *_conclusions_of_record_section(view, ctx),
         exec_summary_heading,
         "",
-        sanitize_report(report.executive_summary),
+        exec_body,
         "",
         "## Detailed Report",
         "",
-        *_narrative_note(view),
-        sanitize_report(report.detailed_report),
+        *_narrative_note(view, ctx),
+        detailed_body,
         "",
         *(_engagement_section(view) if view else []),
         *_deficiency_section(report, ctx, view),
@@ -1027,7 +1106,20 @@ def report_markdown(
     if not trail:
         lines.append("No approvals recorded.")
     cancelled = cancelled_approvals(trail)
-    lines += [_trail_line(e, i in cancelled) for i, e in enumerate(trail)]
+    superseded_ids = {
+        e["supersedes"]
+        for e in trail
+        if e.get("action") == "review_decision" and e.get("supersedes")
+    }
+    lines += [
+        _trail_line(
+            e,
+            cancelled=i in cancelled,
+            superseded=bool(e.get("decision_id"))
+            and e["decision_id"] in superseded_ids,
+        )
+        for i, e in enumerate(trail)
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -1064,6 +1156,7 @@ def oscal_json(
         report_state=ctx.artifact_state(3),
         report_approved=ctx.report_approved,
         theme=theme,
+        audit_period=ctx.audit_period,
         self_review=ctx.self_review,
         self_review_reason=ctx.self_review_reason,
         report=report,
