@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
-from swarm import linters
+from swarm import aws_identity, linters
 from swarm import trail as audit_trail
 from swarm.client_evidence import (
     EvidenceSource,
@@ -27,6 +27,7 @@ from swarm.demo import (
     demo_reject_phase,
 )
 from swarm.evidence import (
+    derive_labelled_key,
     incomplete_collections,
     redact_error_text,
     unsupported_passes,
@@ -90,6 +91,7 @@ from swarm.schema import (
     ReviewDecision,
     WorkingPaperSchema,
 )
+from swarm.session_manager import get_trail_anchor
 from swarm.state.machine import (
     AuditStateMachine,
     AuditStatus,
@@ -99,6 +101,7 @@ from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat
     AuditState,
     GenerationRun,
 )
+from swarm.tools.findings_checks import read_prowler_file
 from swarm.tools.scope import (
     aws_regions_context,
     normalize_aws_regions,
@@ -467,6 +470,40 @@ class AuditFlow:
             status=self.state.status,
         )
 
+    def trail_problem(self) -> str | None:
+        """Why nothing may be added to the trail, or None if it may be extended.
+
+        Checks the chain against the session's anchor. Without the key a keyed
+        trail cannot be checked, which is not a problem here.
+        """
+        trail = self.state.approval_trail
+        anchor = get_trail_anchor(self.session_id) if self.session_id else None
+        chain = audit_trail.verify_trail(trail, anchor=anchor)
+        status, detail = chain["status"], chain["detail"]
+        if status not in audit_trail.CHANGED_CHAIN_STATUSES:
+            return None
+        if status != audit_trail.STATUS_BROKEN:
+            return (
+                f"The stored audit does not match its anchor ({status}), recorded "
+                f"entries are missing or differ: {detail} If another API process was "
+                "running, restart the API. If the sessions file was restored from a "
+                "backup, restore the anchor file (TRAIL_ANCHORS_PATH) from the same "
+                "backup too. Otherwise the audit was edited."
+            )
+        # Only a keyed entry can fail because of the key.
+        entry = trail[chain["first_broken_index"]]
+        key_advice = (
+            "If VAULT_ENCRYPTION_KEY was changed, set the previous key again and "
+            "restart the API. Otherwise the "
+            if entry.get("hash_alg") == audit_trail.ALG_KEYED
+            else "The "
+        )
+        return (
+            f"The approval trail does not verify ({status}): {detail} {key_advice}"
+            "stored audit was edited or damaged: restore the sessions file and the "
+            "anchor file (TRAIL_ANCHORS_PATH) from the same backup."
+        )
+
     def record_preparer(
         self,
         prepared_by: str,
@@ -478,6 +515,7 @@ class AuditFlow:
         audit_period: str = "",
         scope_no_client_data_confirmed: bool = False,
         mask_terms: Sequence[str] = (),
+        expected_account_fingerprint: str = "",
         selected_tools: Sequence[str] = (),
         aws_regions: Sequence[str] = (),
     ) -> None:
@@ -521,6 +559,9 @@ class AuditFlow:
         if problem:
             raise ValueError(problem)
         normalized_terms = normalize_mask_terms(mask_terms)
+        expected_fp_clean = aws_identity.validate_account_fingerprint(
+            expected_account_fingerprint
+        )
         normalized_tools = normalize_selected_tools(selected_tools)
         normalized_regions = normalize_aws_regions(aws_regions)
         reason_clean = self_review_reason.strip() if self_review else ""
@@ -532,14 +573,18 @@ class AuditFlow:
         self.state.self_review_reason = reason_clean
         self.state.scope_no_client_data_confirmed = scope_no_client_data_confirmed
         self.state.mask_terms = normalized_terms
+        self.state.expected_account_fingerprint = expected_fp_clean
         self.state.selected_tools = normalized_tools
         self.state.aws_regions = normalized_regions
         extra: dict[str, str] = (
             {"review_decisions_required": "true"} if require_review_decisions else {}
         )
-        # Always seal audit_period, selected_tools, and aws_regions (even "")
-        # so editing state later cannot alter or invent scope constraints.
+        # Always seal audit_period (even "") so editing state later cannot invent one.
         extra["audit_period"] = period_clean
+        # Always seal expected_account_fingerprint (even "") so editing state later cannot alter it.
+        extra["expected_account_fingerprint"] = expected_fp_clean
+        # Always seal selected_tools and aws_regions (even "") so editing state
+        # later cannot alter or invent scope constraints.
         extra["selected_tools"] = ",".join(normalized_tools)
         extra["aws_regions"] = ",".join(normalized_regions)
         if self_review:
@@ -617,6 +662,22 @@ class AuditFlow:
         if created and "audit_period" in created[0]:
             return str(created[0].get("audit_period") or "")
         return self.state.audit_period
+
+    def expected_account_fingerprint(self) -> str:
+        """The expected AWS account fingerprint recorded at creation ("" if unset).
+
+        The first ``audit_created`` trail entry is authoritative when it carries
+        an ``expected_account_fingerprint`` key, so editing stored state later
+        cannot remove or alter the account binding. Legacy audits whose
+        ``audit_created`` entry lacks that key fall back to
+        ``state.expected_account_fingerprint``.
+        """
+        created = [
+            e for e in self.state.approval_trail if e.get("action") == "audit_created"
+        ]
+        if created and "expected_account_fingerprint" in created[0]:
+            return str(created[0].get("expected_account_fingerprint") or "")
+        return self.state.expected_account_fingerprint
 
     def selected_tools(self) -> list[str]:
         """Fieldwork tool allowlist sealed at creation (empty = all tools).
@@ -1311,6 +1372,8 @@ class AuditFlow:
         notes = reason = ""
         for e in reversed(self.state.approval_trail):
             step = (e.get("action"), e.get("gate"))
+            if step[0] == "aws_account_checked":
+                continue
             if step == ("return_for_rework", f"Return for rework ({label})"):
                 notes = (e.get("notes") or "").strip()
                 break
@@ -1446,6 +1509,130 @@ class AuditFlow:
             self._masking_session = MaskingSession(mask_terms=terms)
         return self._masking_session
 
+    def _stamp_account_check(
+        self, result: str, observed: str = "", *, attempt: int
+    ) -> None:
+        """Record an account check, unless the automatic retry only repeats it."""
+        trail = self.state.approval_trail
+        last = aws_identity.latest_account_check(trail)
+        if attempt == 1 or (result, observed) != (
+            last.get("result"),
+            last.get("aws_account_fingerprint", ""),
+        ):
+            entry = {
+                "gate": "AWS account check (Fieldwork)",
+                "human": "",
+                "timestamp": _now(),
+                "action": "aws_account_checked",
+                "identity_source": audit_trail.SYSTEM_IDENTITY_SOURCE,
+                "result": result,
+            }
+            expected = self.expected_account_fingerprint()
+            if expected:
+                entry["expected_account_fingerprint"] = expected
+            if observed:
+                entry["aws_account_fingerprint"] = observed
+            audit_trail.append_entry(trail, entry)
+        self.state.aws_account_fingerprint = aws_identity.observed_account_fingerprint(
+            trail
+        )
+
+    def _check_aws_account_identity(self, source: str, *, attempt: int) -> None:
+        """Verify the caller AWS account fingerprint before Phase 2 fieldwork.
+
+        When an expected fingerprint is sealed on the audit, anything but a match
+        raises, so the phase fails closed into ``ERROR_PHASE_2`` before evidence
+        collection or any LLM call: an STS error, a missing
+        ``VAULT_ENCRYPTION_KEY`` for ``hmac-sha256:``, another account, or a
+        Prowler file that cannot be read or holds another account's findings. So
+        does a trail that was changed, because it holds the expected fingerprint;
+        nothing is added to it.
+        Without an expected fingerprint, an STS failure logs a warning and the
+        run goes on.
+
+        Every other outcome is stamped, so that an earlier run's account is never read
+        as this run's. ``DEMO_MODE`` calls nothing, and is stamped (``skipped``)
+        only if there is such an earlier check.
+        """
+        previous = (
+            aws_identity.observed_account_fingerprint(self.state.approval_trail)
+            if attempt > 1
+            else ""
+        )
+        self.state.aws_account_fingerprint = ""
+        problem = self.trail_problem()
+        if problem:
+            raise aws_identity.AccountFingerprintError(problem)
+        if source == EvidenceSource.DEMO or demo_mode_enabled():
+            if aws_identity.latest_account_check(self.state.approval_trail):
+                self._stamp_account_check("skipped", attempt=attempt)
+            return
+        expected = self.expected_account_fingerprint()
+        prowler_path = os.environ.get("PROWLER_FINDINGS_PATH")
+        if not expected and (
+            prowler_path
+            or (source == EvidenceSource.CLIENT and not may_go_to_a_model(source))
+        ):
+            self._stamp_account_check("skipped", attempt=attempt)
+            return
+        try:
+            if (
+                expected.startswith("hmac-sha256:")
+                and derive_labelled_key(aws_identity.ACCOUNT_FINGERPRINT_KEY_LABEL)
+                is None
+            ):
+                raise aws_identity.AccountFingerprintError(
+                    "Expected AWS account fingerprint uses hmac-sha256, but "
+                    "VAULT_ENCRYPTION_KEY is not set so the caller account cannot "
+                    "be verified."
+                )
+            observed = aws_identity.fetch_caller_account_fingerprint()
+        except Exception as exc:
+            redacted = redact_error_text(str(exc))
+            if expected:
+                self._stamp_account_check("error", attempt=attempt)
+                raise aws_identity.AccountFingerprintError(
+                    f"AWS account verification failed: {redacted}"
+                ) from exc
+            self._stamp_account_check("unavailable", attempt=attempt)
+            logger.warning("AWS account fingerprint check skipped: %s", redacted)
+            return
+
+        if not expected:
+            if previous and observed != previous:
+                self._stamp_account_check("mismatch", observed, attempt=attempt)
+                raise aws_identity.AccountFingerprintError(
+                    f"AWS account fingerprint changed during Phase 2 retry: "
+                    f"expected {previous}, observed {observed}."
+                )
+            self._stamp_account_check("observed", observed, attempt=attempt)
+            return
+
+        try:
+            aws_identity.verify_account_fingerprint(expected, observed)
+        except Exception:
+            self._stamp_account_check("mismatch", observed, attempt=attempt)
+            raise
+        result = "matched"
+        if prowler_path:
+            try:
+                scan = read_prowler_file(prowler_path)
+            except Exception as exc:
+                self._stamp_account_check("error", observed, attempt=attempt)
+                reason = getattr(exc, "strerror", None) or exc
+                raise aws_identity.AccountFingerprintError(
+                    "The account of the Prowler file (PROWLER_FINDINGS_PATH) cannot "
+                    f"be verified: {reason}"
+                ) from exc
+            try:
+                result = aws_identity.check_scanner_accounts(expected, scan)
+            except Exception:
+                self._stamp_account_check(
+                    "scanner_file_mismatch", observed, attempt=attempt
+                )
+                raise
+        self._stamp_account_check(result, observed, attempt=attempt)
+
     def _run_crew_with_qa(
         self,
         phase: int,
@@ -1500,6 +1687,10 @@ class AuditFlow:
                     )
                 gen_run.evidence_source = source
                 enforce_cross_family()
+                if phase == 2:
+                    # Before recording evidence source or building/running the
+                    # fieldwork crew (zero evidence/LLM calls on mismatch).
+                    self._check_aws_account_identity(source, attempt=attempt)
                 if phase == 2 and attempt == 1:
                     # Before the crew runs: it can fail after it has read AWS.
                     self._keep_evidence_source(source)

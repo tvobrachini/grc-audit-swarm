@@ -18,6 +18,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from flow_builders import (  # type: ignore[import-not-found]
+    APPROVED,
+    crew_result,
     make_papers,
     make_racm,
     make_report,
@@ -32,10 +34,13 @@ from api.exports import (
     report_markdown,
     working_papers_xlsx,
 )
+from api.job_store import get_flow
+from api.routers.exports import _load
 from api.routers.sessions import _sealed_list
 from evals.aws_sim import simulated_account
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow
+from swarm.aws_identity import account_fingerprint
 from swarm.crews import fieldwork_crew
 from swarm.evidence import (
     EvidenceAssuranceProtocol,
@@ -48,8 +53,11 @@ from swarm.prompt_inputs import fieldwork_inputs
 from swarm.schema import AuditFindingSchema, QA_PushbackSchema
 from swarm.state.schema import AuditState
 from swarm.tools import aws_checks, aws_tools, findings_tools
+from swarm.tools.scope import current_aws_regions
 
 AUTH = {"Authorization": "Bearer test-token"}
+TEST_ACCOUNT = "111122223333"
+OTHER_ACCOUNT = "444455556666"
 
 
 def _rows_dict(xlsx_bytes: bytes, sheet: str) -> dict[str, str]:
@@ -745,6 +753,139 @@ class TestFlowTrailAndPromptInputs:
         assert "Allowed fieldwork tools: get_kms_key_rotation." in scoped["test_plan"]
         assert "Scoped AWS regions: us-east-1." in scoped["test_plan"]
         assert set(scoped) == {"theme", "test_plan", "qa_feedback"}
+
+
+class TestAccountAndScopeTogether:
+    """Account binding (#315) and the per-audit scope on one audit."""
+
+    TOOLS = ["get_kms_key_rotation", "get_guardduty_detectors"]
+    REGIONS = ["us-east-1", "eu-west-1"]
+
+    def _create(self, client, path) -> str:
+        fields = {
+            "theme": "KMS",
+            "business_context": "ctx",
+            "prepared_by": "Pat",
+            "audit_period": "FY2026",
+            "expected_account_id": TEST_ACCOUNT,
+            "selected_tools": self.TOOLS,
+            "aws_regions": self.REGIONS,
+        }
+        body = {"json": fields}
+        if path:
+            document = ("scope.txt", b"KMS scope", "text/plain")
+            body = {"data": fields, "files": {"document": document}}
+        with patch("api.routers.sessions.get_executor", return_value=MagicMock()):
+            created = client.post(f"/api/sessions{path}", headers=AUTH, **body)
+        assert created.status_code == 201, created.text
+        return created.json()["session_id"]
+
+    def _run_fieldwork(self, flow, account):
+        """Run Phase 2 with STS answering ``account``: what each step saw, in order."""
+        seen: list[tuple] = []
+
+        def sts_client(service, **kwargs):
+            seen.append((service, kwargs.get("region_name")))
+            seen.append(("regions at the account check", current_aws_regions()))
+            sts = MagicMock()
+            sts.get_caller_identity.return_value = {"Account": account}
+            return sts
+
+        def crew_cls(session_id, *, selected_tools, **_):
+            def kickoff(inputs):
+                seen.append(("regions at fieldwork", current_aws_regions()))
+                seen.append(("plan", inputs["test_plan"]))
+                return crew_result(2, APPROVED, make_papers())
+
+            seen.append(("tools", selected_tools))
+            crew = MagicMock(kickoff=kickoff)
+            return MagicMock(crew=MagicMock(return_value=crew))
+
+        with (
+            patch("swarm.audit_flow.collected_evidence_source", return_value="client"),
+            patch("swarm.aws_identity.boto3.client", side_effect=sts_client),
+            patch("swarm.audit_flow.FieldworkCrew", side_effect=crew_cls),
+            patch.object(flow, "_evidence_rejection", return_value=None),
+            patch.object(flow, "_completeness_violations", return_value=[]),
+        ):
+            flow.generate_fieldwork()
+        return seen
+
+    @pytest.mark.parametrize("path", ["", "/with-document"])
+    @pytest.mark.parametrize("account", [TEST_ACCOUNT, OTHER_ACCOUNT])
+    def test_sealed_entry_run_and_report(
+        self, demo_api_client, monkeypatch, path, account
+    ):
+        monkeypatch.setenv("DEMO_MODE", "0")
+        monkeypatch.setenv("ALLOW_CLIENT_EVIDENCE_TO_LLM", "1")
+        monkeypatch.delenv("VAULT_ENCRYPTION_KEY", raising=False)
+        monkeypatch.delenv("PROWLER_FINDINGS_PATH", raising=False)
+        sid = self._create(demo_api_client, path)
+        expected = account_fingerprint(TEST_ACCOUNT)
+
+        flow = get_flow(sid)
+        assert flow is not None
+        entry = flow.state.approval_trail[0]
+        assert entry["action"] == "audit_created"
+        assert entry["expected_account_fingerprint"] == expected
+        assert entry["selected_tools"] == ",".join(self.TOOLS)
+        assert entry["aws_regions"] == ",".join(self.REGIONS)
+        assert entry["audit_period"] == "FY2026"
+        # Edited state changes none of them.
+        flow.state.expected_account_fingerprint = ""
+        flow.state.selected_tools = flow.state.aws_regions = []
+        detail = demo_api_client.get(f"/api/sessions/{sid}", headers=AUTH).json()
+        assert detail["expected_account_fingerprint"] == expected
+        assert detail["selected_tools"] == self.TOOLS
+        assert detail["aws_regions"] == self.REGIONS
+
+        flow.state.racm_plan = make_racm()
+        flow.machine.complete_phase_1()
+        flow._commit_status()
+        flow.begin_phase_2("Alice")
+        seen = self._run_fieldwork(flow, account)
+        # The account check comes first, with a client the scope does not change.
+        assert seen[:2] == [("sts", None), ("regions at the account check", ())]
+        if account == OTHER_ACCOUNT:
+            assert len(seen) == 2
+            assert flow.state.status == "ERROR_PHASE_2"
+            return
+        assert flow.state.status == "WAITING_HUMAN_GATE_2"
+        assert seen[2:4] == [
+            ("tools", self.TOOLS),
+            ("regions at fieldwork", tuple(self.REGIONS)),
+        ]
+        assert "Scoped AWS regions: us-east-1, eu-west-1." in seen[4][1]
+
+        ctx = _load(sid)[1]
+        lines = report_markdown(make_report(), flow.state.approval_trail, ctx)
+        start = lines.split("\n").index("> Audit period: FY2026.")
+        assert lines.split("\n")[start + 1 : start + 5] == [
+            f"> Expected AWS account fingerprint: {expected}.",
+            f"> Observed AWS account fingerprint: {expected}.",
+            "> Selected tools: get_kms_key_rotation, get_guardduty_detectors.",
+            "> AWS regions: us-east-1, eu-west-1.",
+        ]
+        assert TEST_ACCOUNT not in lines
+
+    @pytest.mark.parametrize("path", ["", "/with-document"])
+    @pytest.mark.parametrize("field", ["selected_tools", "aws_regions"])
+    def test_refused_scope_does_not_repeat_what_was_sent(
+        self, demo_api_client, path, field
+    ):
+        """An account ID typed in the wrong field, as for the account fields."""
+        hyphened = f"{TEST_ACCOUNT[:4]}-{TEST_ACCOUNT[4:8]}-{TEST_ACCOUNT[8:]}"
+        for value in (TEST_ACCOUNT, hyphened):
+            fields = {"theme": "T", "business_context": "C", field: [value]}
+            fields["prepared_by"] = "Pat"
+            body = {"json": fields}
+            if path:
+                document = ("scope.txt", b"scope", "text/plain")
+                body = {"data": fields, "files": {"document": document}}
+            r = demo_api_client.post(f"/api/sessions{path}", headers=AUTH, **body)
+            assert r.status_code == 422
+            assert value not in r.text
+            assert "Unknown fieldwork tool" in r.text or "Invalid AWS region" in r.text
 
 
 class TestAPIAndExports:
