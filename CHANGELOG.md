@@ -14,6 +14,13 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Removed unused code**
 - Deleted the optional System-1 decision engine (`src/swarm/decision_engine.py`) and its `typesafe` extra, the unused sampling tables and seeded selection, the PoLL jury and cross-family selector helpers, the unused probe, line-indexed quote, surgical-retry, research-hint and state-machine alias helpers, and the unused frontend CSS and API wrappers. The AICPA minimum sample-size floor, model-family detection and disjoint-family check stay.
 
+**AWS account binding**
+- An audit can be bound to an AWS account at creation, with `expected_account_id` or `expected_account_fingerprint`. Only a fingerprint is kept, sealed in the `audit_created` trail entry; the account ID is never stored, logged, returned or exported. Before Fieldwork reads evidence or calls a model, the account of the AWS credentials is compared with it, and another account or a failed check stops the phase in `ERROR_PHASE_2`. Demo mode does not check.
+- Each check adds an `aws_account_checked` entry to the trail with its result and `identity_source: "system"`. The observed fingerprint in the API, `report.md`, `oscal.json` and the spreadsheets comes from the newest entry. An audit without an expected account records the one it saw.
+- For a bound audit, the account of every finding in the Prowler file (`PROWLER_FINDINGS_PATH`) is compared too. A finding from another account stops the phase. A file that does not name the account of every record is recorded as `credentials_only`, not as `matched`. Security Hub findings are not compared; their evidence record states how many accounts they name.
+- Every action that adds a trail entry first verifies the trail against its anchor, and Fieldwork does so before its crew runs. A trail that is `broken`, `truncated` or `anchor_mismatch` gets a 409 that says what to do, and nothing is changed. Before, an approval made with a wrong `VAULT_ENCRYPTION_KEY` left the audit broken after the key was put back. This applies to every audit, bound or not.
+- Validation errors (422) return `loc`, `msg` and `type` only, without the submitted values.
+
 **Client evidence and models**
 - Evidence from a real AWS account or a scanner file goes to a model only with `ALLOW_CLIENT_EVIDENCE_TO_LLM=1`. Without it, Fieldwork stops in `ERROR_PHASE_2` before AWS or the file is read, and Reporting on such evidence stops too. The gateway checks again before every request. This applies to local models as well.
 - Demo mode, the AWS emulator and the evaluation harness need no setting. AWS counts as simulated only if every service uses one local endpoint that reports the account ID of moto or LocalStack.

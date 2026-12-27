@@ -469,15 +469,32 @@ class AuditFlow:
         Checks the chain against the session's anchor. Without the key a keyed
         trail cannot be checked, which is not a problem here.
         """
+        trail = self.state.approval_trail
         anchor = get_trail_anchor(self.session_id) if self.session_id else None
-        chain = audit_trail.verify_trail(self.state.approval_trail, anchor=anchor)
-        if chain["status"] not in audit_trail.CHANGED_CHAIN_STATUSES:
+        chain = audit_trail.verify_trail(trail, anchor=anchor)
+        status, detail = chain["status"], chain["detail"]
+        if status not in audit_trail.CHANGED_CHAIN_STATUSES:
             return None
+        if status != audit_trail.STATUS_BROKEN:
+            return (
+                f"The stored audit does not match its anchor ({status}), recorded "
+                f"entries are missing or differ: {detail} If another API process was "
+                "running, restart the API. If the sessions file was restored from a "
+                "backup, restore the anchor file (TRAIL_ANCHORS_PATH) from the same "
+                "backup too. Otherwise the audit was edited."
+            )
+        # Only a keyed entry can fail because of the key.
+        entry = trail[chain["first_broken_index"]]
+        key_advice = (
+            "If VAULT_ENCRYPTION_KEY was changed, set the previous key again and "
+            "restart the API. Otherwise the "
+            if entry.get("hash_alg") == audit_trail.ALG_KEYED
+            else "The "
+        )
         return (
-            f"The approval trail does not verify ({chain['status']}): "
-            f"{chain['detail']} If VAULT_ENCRYPTION_KEY was changed, set the previous "
-            "key again, restart the API and repeat the action. If not, the stored "
-            "audit was edited or damaged: restore it from a backup."
+            f"The approval trail does not verify ({status}): {detail} {key_advice}"
+            "stored audit was edited or damaged: restore the sessions file and the "
+            "anchor file (TRAIL_ANCHORS_PATH) from the same backup."
         )
 
     def record_preparer(

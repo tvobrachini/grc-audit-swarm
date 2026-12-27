@@ -763,7 +763,10 @@ def test_edited_trail_cannot_unbind_an_audit(
     crew, _ = run_phase(flow, 2, [_result(2)])
     crew.kickoff.assert_not_called()
     assert flow.state.status == "ERROR_PHASE_2"
-    assert "does not verify" in flow.state.qa_rejection_reason
+    # Without all its hashes a trail is "broken"; the key is not the cause.
+    reason = flow.state.qa_rejection_reason
+    assert ("does not verify" if edit == "stripped" else "match its anchor") in reason
+    assert "VAULT_ENCRYPTION_KEY" not in reason
     assert flow.state.approval_trail == _stored(sid)["approval_trail"]
 
 
@@ -794,3 +797,46 @@ def test_healthy_trail_is_not_refused(client, executor, monkeypatch, aws, case):
     assert _stored(sid)["status"] == "WAITING_HUMAN_GATE_2"
     step("approve", 3, gate_number=2)
     assert _stored(sid)["status"] == "WAITING_HUMAN_GATE_3"
+
+
+def test_restored_sessions_file_needs_its_own_anchor_file(client, executor):
+    sid = _audit(1)
+    files = [Path(session_manager.SESSIONS_PATH), Path(session_manager._anchors_path())]
+    backup = [f.read_text() for f in files]
+    assert _act(client, sid, "approve", gate_number=1).status_code == 200
+    executor.submit.reset_mock()
+
+    files[0].write_text(backup[0])
+    remove_flow(sid)  # the API restarts
+    refused = _act(client, sid, "approve", gate_number=1)
+    assert refused.status_code == 409
+    detail = refused.json()["detail"]
+    assert "does not match its anchor (truncated)" in detail
+    assert "restore the anchor file (TRAIL_ANCHORS_PATH) from the same backup" in detail
+    assert "VAULT_ENCRYPTION_KEY" not in detail
+    assert files[0].read_text() == backup[0]
+    executor.submit.assert_not_called()
+
+    files[1].write_text(backup[1])
+    assert _act(client, sid, "approve", gate_number=1).status_code == 200
+    assert _detail(client, sid)["trail_verification"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("purge", [False, True], ids=["record", "purge"])
+def test_evidence_is_not_deleted_under_another_key(client, monkeypatch, purge):
+    _set_key(monkeypatch, KEY_1)
+    sid = _audit(1)
+    before = _stored(sid)
+    vault_id = EvidenceAssuranceProtocol.register_evidence(
+        "BlockPublicAcls: true", "test", session_id=sid
+    )["vault_id"]
+    _set_key(monkeypatch, KEY_2)
+    url = f"/api/sessions/{sid}/evidence" + ("" if purge else f"/{vault_id}")
+    body = {"deleted_by": "Mona", "reason": "Retention"}
+    refused = client.request("DELETE", url, headers=AUTH, json=body)
+    assert refused.status_code == 409
+    assert "set the previous key again" in refused.json()["detail"]
+    _set_key(monkeypatch, KEY_1)
+    assert EvidenceAssuranceProtocol._verified_record(vault_id, sid) is not None
+    assert _stored(sid) == before
+    assert get_flow(sid).state.approval_trail == before["approval_trail"]
