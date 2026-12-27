@@ -204,7 +204,7 @@ class TestPassOnAPartialRecord:
         assert "unverified_controls" not in entry
         assert "partial" in entry["qa_rejection_reason"]
         dossier = flow.state.current_human_dossier
-        assert "without evidence that supports it for: CTRL-01" in dossier
+        assert "against the evidence check for: CTRL-01" in dossier
         assert "unverified evidence" not in dossier
         assert verify_trail(flow.state.approval_trail)["status"] != "broken"
         flow.begin_phase_3("Reviewer")
@@ -602,6 +602,16 @@ class TestRecordWhoseVerdictDoesNotPass:
         assert "CTRL-01: the 'No exception' cites a record with the Verdict" in refusal
         assert _refusal(record, '"KeyRotationEnabled": false', tod="Ineffective") == ""
 
+    def test_crew_is_told_that_no_other_quote_helps(self):
+        record = _read("get_kms_key_rotation", {"list_keys": {"Keys": []}})
+        papers = _papers(record, '"rotation_disabled": 0,')
+        flow = make_flow(2)
+        run_phase(flow, 2, [crew_result(2, APPROVED, papers)] * 2)
+        reason = flow.state.qa_rejection_reason
+        assert "the record or scanner finding does not pass, no other quote" in reason
+        assert "conclude 'Not tested', or 'Exception' if what was read fails" in reason
+        assert "root account summary" in reason
+
     def test_one_scoped_region_is_judged_the_same(self):
         account = _Account()
         account.READS = account.READS | {"get_detector": {"Status": "DISABLED"}}
@@ -732,6 +742,59 @@ class TestScannerLines:
         assert "no scanner finding that passed" in _refusal(record, lines[3])
         assert _refusal(record, both, tod="Ineffective") == ""
 
+    @pytest.mark.parametrize("form", ["ocsf", "legacy"])
+    @pytest.mark.parametrize("status", sorted(_PROWLER_STATUSES - {"PASS"}))
+    def test_pass_beside_the_total_of_another_check(
+        self, tmp_path, monkeypatch, status, form
+    ):
+        """The quote stops at the next check's header, before its findings."""
+        findings = [("c1", "PASS"), ("c2", status)]
+        if status == "FAIL":  # listed first, so two such checks and a pass between
+            findings = [("c1", "FAIL"), ("c1", "PASS"), ("c2", "FAIL")]
+        record = _prowler_record(tmp_path, monkeypatch, findings, form)
+        lines = record["raw_payload"].split("\n")
+        first = next(i for i, line in enumerate(lines) if "[PASS] severity" in line)
+        last = lines.index(f"- [1 {status}] check c2 (c2)")
+        assert _refusal(record, lines[first]) == ""
+        refusal = _refusal(record, "\n".join(lines[first : last + 1]))
+        assert f"a scanner finding with the status {status}" in refusal
+
+    def test_pass_beside_a_total_that_passes(self, tmp_path, monkeypatch):
+        findings = [("c1", "PASS"), ("c2", "PASS")]
+        record = _prowler_record(tmp_path, monkeypatch, findings)
+        lines = record["raw_payload"].split("\n")
+        first = next(i for i, line in enumerate(lines) if "[PASS] severity" in line)
+        last = lines.index("- [1 PASS] check c2 (c2)")
+        assert _refusal(record, "\n".join(lines[first : last + 1])) == ""
+
+    @pytest.mark.parametrize(
+        ("line", "status"),
+        [
+            ("    [FAIL (MUTED)] severity=low region=x", "FAIL (MUTED)"),
+            ("- [NOT-RUN] cis-1.2 (Root keys) severity=LOW", "NOT-RUN"),
+            ("- c2 (Block: 3 settings): 1 FAIL, 2 PASS", "FAIL"),
+            ("- c2 (Block Public Access): 2 PASS, 1 FAIL (MUTED)", "FAIL (MUTED)"),
+            ("  - cis-1.2: 2 WARNING", "WARNING"),
+            # A check ID that imitates a finding.
+            ("- [PASS] severity=low (c2): 1 FAIL", "FAIL"),
+        ],
+    )
+    def test_older_line_beside_a_pass(self, line, status):
+        passed = "    [PASS] severity=low region=x resource=website"
+        record = EvidenceAssuranceProtocol.register_evidence(
+            f"{passed}\n{line}\n- c3 (Encryption): 2 PASS",
+            "scanner",
+            metadata={"tool": "import_prowler_findings"},
+        )
+        assert _refusal(record, passed) == ""
+        refusal = _refusal(record, f"{passed}\n{line}")
+        assert f"a scanner finding with the status {status};" in refusal.replace(
+            ". Return", ";"
+        )
+        assert "no scanner finding that passed" in _refusal(
+            record, "(Encryption): 2 PASS"
+        )
+
     @pytest.mark.parametrize(
         "tool", ["import_prowler_findings", "get_securityhub_findings"]
     )
@@ -754,8 +817,9 @@ class TestScannerLines:
             assert "a scanner finding with the status FAIL" in _refusal(record, quote)
         # The quote is on the line that failed too.
         assert "status FAIL" in _refusal(record, "severity=high region=sa-east-1")
-        for quote in ("Summary: 2 findings parsed", "s3_check (Block Public Access)"):
-            assert "no scanner finding that passed" in _refusal(record, quote)
+        assert "status FAIL" in _refusal(record, "s3_check (Block Public Access)")
+        quote = "Summary: 2 findings parsed"
+        assert "no scanner finding that passed" in _refusal(record, quote)
 
 
 @pytest.mark.parametrize("metadata", [None, {"tool": "list_public_s3_buckets"}])
@@ -874,7 +938,9 @@ class TestReviewerSeesIt:
 
         text = client.get(f"{url}/report.md").text
         assert "## Evidence Quotes Not Verified" not in text
-        passes = text.split("## Passes Without Supporting Evidence")[1].split("## ")[0]
+        passes = text.split("## Passes the Evidence Check Does Not Accept")[1].split(
+            "## "
+        )[0]
         assert (
             "- **CTRL-01** — the 'No exception' cites a record whose collection was "
             "partial; it was accepted by QA override (see Approval Trail)." in passes
@@ -889,7 +955,7 @@ class TestReviewerSeesIt:
         props = {p["name"]: p["value"] for p in evidence["props"]}
         assert props["evidence-collection-status"] == "partial"
         log = json.dumps(oscal["results"][0]["assessment-log"])
-        assert "Passes accepted without supporting evidence: CTRL-01" in log
+        assert "Passes accepted against the evidence check: CTRL-01" in log
         assert "Unverified controls accepted" not in log
 
     def test_design_only_pass_shows_both_gaps(self, client):
@@ -913,7 +979,7 @@ class TestReviewerSeesIt:
 
         text = client.get(f"{url}/report.md").text
         assert f"| CTRL-01 | {shown} | Signed off" in text
-        assert "## Passes Without Supporting Evidence\n\n- **CTRL-01**" in text
+        assert "## Passes the Evidence Check Does Not Accept\n\n- **CTRL-01**" in text
         assert "- **CTRL-01** — partial" in text
 
         oscal = client.get(f"{url}/oscal.json").json()["assessment-results"]
@@ -928,7 +994,7 @@ class TestReviewerSeesIt:
         text = client.get(f"/api/sessions/{self._session(papers)}/export/report.md")
         assert "## Partial or Failed Evidence Collection" in text.text
         assert "## Evidence Quotes Not Verified" not in text.text
-        assert "## Passes Without Supporting Evidence" not in text.text
+        assert "## Passes the Evidence Check Does Not Accept" not in text.text
 
     def test_pass_that_a_reviewer_withdrew_is_not_listed_as_one(self, client):
         papers = _papers(_denied_account(), NAME_ONLY)
@@ -941,7 +1007,7 @@ class TestReviewerSeesIt:
         }
         sid = self._session(papers, overridden=True, decision=decision)
         text = client.get(f"/api/sessions/{sid}/export/report.md").text
-        assert "## Passes Without Supporting Evidence" not in text
+        assert "## Passes the Evidence Check Does Not Accept" not in text
         assert "- **CTRL-01** — partial" in text
 
     def test_nothing_is_shown_for_complete_evidence(self, client):

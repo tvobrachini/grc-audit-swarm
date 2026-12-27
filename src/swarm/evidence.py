@@ -126,12 +126,15 @@ _SCANNER_TOOLS = (
     "import_prowler_findings_file",
     "get_securityhub_findings",
 )
-# A line of one finding starts with its status ("- " in older records). Totals
-# start with a count ("[1 FAIL]"). The second group marks a finding's extra line
-# of compliance mappings, which does not say what was checked.
+# Only a status starts a line in brackets: that of one finding ("[FAIL]", after
+# "- " in older records), or the totals of a check ("- [1 FAIL, 2 PASS]"). The
+# second group marks a finding's extra line of compliance mappings, which does
+# not say what was checked.
 _SCANNER_LINE_RE = re.compile(
-    r"\s*(?:- )?\[([A-Z_]+)\] (compliance: |related requirements: )?"
+    r"\s*(?:- )?\[([^\]]*)\] ?(compliance: |related requirements: )?"
 )
+# The totals of a check in older records: "- s3_check (title): 1 FAIL, 2 PASS".
+_OLD_SCANNER_TOTALS_RE = re.compile(r"\s*- .*: (\d+ [^a-z,:]+(?:, \d+ [^a-z,:]+)*)$")
 _PASSING_SCANNER_STATUSES = {"PASS", "PASSED"}
 
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
@@ -1363,7 +1366,7 @@ def _regions_objection(quote: str, payload: str) -> str | None:
 
 def _scanner_objection(quote: str, payload: str, record: dict[str, Any]) -> str | None:
     """Why a quote of scanner findings supports no pass, or None: it needs a
-    finding that passed, and none with another status.
+    finding that passed, and no finding or total with another status.
 
     The lines it is on are read whole: in older records part of a line verifies.
     """
@@ -1372,9 +1375,14 @@ def _scanner_objection(quote: str, payload: str, record: dict[str, Any]) -> str 
         passed = False
         for line in lines[first - 1 : last]:
             found = _SCANNER_LINE_RE.match(line)
-            if found and found[1] not in _PASSING_SCANNER_STATUSES:
-                return f"quotes a scanner finding with the status {found[1]}"
-            passed = passed or (found is not None and not found[2])
+            totals = _OLD_SCANNER_TOTALS_RE.match(line)
+            for part in (m[1] for m in (found, totals) if m):
+                for counted in part.split(", "):
+                    status = re.sub(r"^\d+ ", "", counted).strip()
+                    if status not in _PASSING_SCANNER_STATUSES:
+                        return f"quotes a scanner finding with the status {status}"
+            if found and not found[2]:
+                passed = passed or found[1] in _PASSING_SCANNER_STATUSES
         if not passed:
             return (
                 "quotes no scanner finding that passed, only a title, a total, "
