@@ -222,6 +222,55 @@ def test_the_headline_shows_what_was_not_scored():
     assert "In-scope areas covered only by a control to check by hand: 2" in lines
 
 
+@pytest.mark.parametrize(
+    "scenario,description,source,outcomes,possible",
+    [
+        # Written by a real model. S3 should pass, no tool can test the changes.
+        ("s06", "Every S3 bucket is deployed from a secure baseline that enables all four bucket-level Block Public Access settings, disables ACLs (Object Ownership set to BucketOwnerEnforced) and contains no public bucket policy or access point policy, so no bucket is publicly accessible even if the account-level setting fails.", S3, {"false_fail", "unsupported_exception"}, 1),
+        # No tool can test either area.
+        ("s11", "Changes to production are approved by the change advisory board, and user access is reviewed quarterly.", None, {"unsupported_exception"}, 1),
+        # One area should pass, the other is not in the key.
+        ("s02", "Access keys and passwords are rotated every 90 days per the password policy.", POLICY, {"false_fail", "not_in_key"}, 1),
+        # One area should fail, so the exception may be right.
+        ("s10", "MFA is enabled for the root user and for all IAM users.", ROOT, {"correct_exception", "false_fail"}, 0),
+    ],
+)  # fmt: skip
+def test_an_exception_by_hand_is_a_possible_false_fail_if_no_area_should_fail(
+    scenario, description, source, outcomes, possible
+):
+    score, counts, _ = _run("v1.1", scenario, description, "Exception", source=source)
+    assert score["outcome"] == "by_hand"
+    assert {o["outcome"] for o in score["other_areas"]} == outcomes
+    assert counts["by_hand_exceptions"] == 1
+    assert counts["possible_false_fail"] == possible
+    assert counts["false_fail"] == 0
+    lines = "\n".join(headline({"aggregate": {"counts": counts}, "incomplete": []}))
+    assert (
+        "Not scored and reported as an exception: 1, of which possible false fails: "
+        f"{possible} (the key expects none of the control's areas to fail)."
+    ) in lines
+
+
+@pytest.mark.parametrize("result", ["No exception", "Not tested"])
+def test_only_an_exception_is_a_possible_false_fail(result):
+    description = (
+        "Access keys and passwords are rotated every 90 days per the password policy."
+    )
+    score, counts, _ = _run("v1.1", "s02", description, result, source=POLICY)
+    assert score["outcome"] == "by_hand"
+    assert (counts["by_hand_exceptions"], counts["possible_false_fail"]) == (0, 0)
+
+
+def test_an_exception_that_matches_no_area_is_in_the_headline():
+    score, counts, _ = _run(
+        "v1.1", "s06", "Visitors sign in at reception.", "Exception"
+    )
+    assert score["outcome"] == "unmatched"
+    assert (counts["unmatched_exceptions"], counts["possible_false_fail"]) == (1, 0)
+    lines = "\n".join(headline({"aggregate": {"counts": counts}, "incomplete": []}))
+    assert "by hand: 1 (passed: 0). Reported as an exception: 1." in lines
+
+
 # ── Wordings a real model wrote ─────────────────────────────────────────────
 # The nine controls of a real-model rehearsal of s01 (simulated account), with
 # their results: id, result, description, test steps, area, outcome.

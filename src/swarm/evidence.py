@@ -40,6 +40,13 @@ _DEFAULT_EVIDENCE_DIR = os.path.join(
 # in either bare form (123456789012) or the hyphenated 4-4-4 form some AWS
 # consoles/CLIs display (1234-5678-9012).
 _ACCOUNT_ID_RE = re.compile(r"(?<!\d)\d{12}(?!\d)|(?<!\d)\d{4}-\d{4}-\d{4}(?!\d)")
+# The same in error text, where a 12-digit run inside an account fingerprint
+# (swarm.aws_identity) is kept: group 1 is exactly 16 hex characters after "sha256:",
+# at least one of them a letter.
+_ACCOUNT_ID_OR_FINGERPRINT_RE = re.compile(
+    r"((?<![\w-])(?:hmac-)?sha256:(?=[0-9a-f]*[a-f])[0-9a-f]{16}(?!\w))|"
+    + _ACCOUNT_ID_RE.pattern
+)
 # Negative lookbehind prevents O(n^2) retries inside scheme-like runs while
 # allowing punctuation/text prefixes such as "...https://", "--https://", "1.https://".
 _URL_USERINFO_RE = re.compile(
@@ -484,9 +491,12 @@ def redact_error_text(text: str) -> str:
     """Redact AWS account IDs, credentials, API keys, and URL secrets in error/log text.
 
     Preserves labelled key names (e.g. ``aws_secret_access_key=[REDACTED]``,
-    ``"SecretAccessKey": "[REDACTED]"``) and ordinary audit text.
+    ``"SecretAccessKey": "[REDACTED]"``), account fingerprints and ordinary audit
+    text.
     """
-    return _redact_account_ids(redact_secrets(text))
+    return _ACCOUNT_ID_OR_FINGERPRINT_RE.sub(
+        lambda m: m.group(1) or "[REDACTED]", redact_secrets(text)
+    )
 
 
 def _sanitize_metadata(value: Any) -> Any:

@@ -122,7 +122,7 @@ def normalize_selected_tools(tools: Sequence[str] | None) -> list[str]:
         if not cleaned:
             raise ValueError("selected_tools entries must not be blank")
         if cleaned not in FIELDWORK_TOOL_IDS:
-            raise ValueError(f"Unknown fieldwork tool: {cleaned!r}")
+            raise ValueError("Unknown fieldwork tool in selected_tools")
         if cleaned not in seen:
             seen.add(cleaned)
             result.append(cleaned)
@@ -151,7 +151,7 @@ def normalize_aws_regions(regions: Sequence[str] | None) -> list[str]:
         if not cleaned:
             raise ValueError("aws_regions entries must not be blank")
         if not _AWS_REGION_RE.fullmatch(cleaned):
-            raise ValueError(f"Invalid AWS region: {cleaned!r}")
+            raise ValueError("Invalid AWS region in aws_regions")
         if cleaned not in seen:
             seen.add(cleaned)
             result.append(cleaned)

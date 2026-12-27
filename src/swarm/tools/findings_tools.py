@@ -41,16 +41,13 @@ from swarm.tools.findings_checks import (
     build_prowler_summary,
     build_securityhub_filters,
     build_securityhub_summary,
-    check_prowler_file_size,
     collect_securityhub_findings,
     parse_asff_records,
-    parse_prowler_findings,
+    read_prowler_file,
 )
 from swarm.tools.scope import current_aws_regions
 
 _APP_VERSION = _app_version()
-
-MAX_PROWLER_PATH_LENGTH = 4096
 
 
 def _boto_client(service: str, region_name: str | None = None):
@@ -157,28 +154,14 @@ def make_findings_tools(session_id: str):
                 "Prowler findings import skipped: PROWLER_FINDINGS_PATH is not "
                 "set, so there is no findings file to import."
             )
-        if len(path) > MAX_PROWLER_PATH_LENGTH:
-            return (
-                "Error importing Prowler findings: configured path is implausibly long."
-            )
-        elif not path.lower().endswith(".json"):
-            return (
-                "Error importing Prowler findings: PROWLER_FINDINGS_PATH must "
-                "point to a .json file (Prowler's JSON or OCSF-JSON output)."
-            )
-        else:
-            try:
-                size = os.path.getsize(path)
-                check_prowler_file_size(size)
-                with open(path, "r", encoding="utf-8") as f:
-                    raw_text = f.read()
-                result = parse_prowler_findings(raw_text)
-            except OSError as exc:
-                return f"Error reading Prowler findings file: {exc.strerror or exc}"
-            except FindingsImportError as exc:
-                return f"Error importing Prowler findings: {exc}"
+        try:
+            result = read_prowler_file(path)
+        except OSError as exc:
+            return f"Error reading Prowler findings file: {exc.strerror or exc}"
+        except FindingsImportError as exc:
+            return f"Error importing Prowler findings: {exc}"
 
-            raw_output = build_prowler_summary(result)
+        raw_output = build_prowler_summary(result)
 
         source = "prowler.findings_import"
         metadata = _collection_metadata(

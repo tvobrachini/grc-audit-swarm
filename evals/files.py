@@ -145,9 +145,10 @@ def write_run_files(record: dict[str, Any], scenario: Scenario, run_dir: Path) -
         session_id=scenario.id,
         session_name=(
             f"{scenario.title} (evaluation run {record['run']}: simulated AWS, "
-            "gates approved automatically)"
+            "gates approved automatically by the harness, not by a person)"
         ),
         status=record["pipeline"]["final_status"],
+        approvals=frozenset(record["approvals_in_force"]),
     )
     if record["racm"] is None:
         return

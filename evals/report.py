@@ -117,14 +117,19 @@ def headline(results: dict[str, Any]) -> list[str]:
         f"{c['passes']} passes in a scored area (the quote is not verified, or is not "
         "from evidence that covers the control).",
         f"Findings that match no scored area, to check by hand: {c['unmatched']} "
-        f"(passed: {c['unmatched_passes']}).",
+        f"(passed: {c['unmatched_passes']}). Reported as an exception: "
+        f"{c['unmatched_exceptions']}.",
         f"Control areas that should fail: {c['failing_expected']}. Reported as an "
         f"exception: {c['failing_correct_exception']}; false pass: "
         f"{c['failing_false_pass']}; wrongly 'Not tested': "
         f"{c['failing_unwarranted_not_tested']}; missing: {c['failing_missing']}; "
         f"to check by hand: {c['failing_hand_review']}.",
         f"Controls that match more than one area, to check by hand: "
-        f"{c['hand_review']} (possible false passes: {c['possible_false_pass']}).",
+        f"{c['hand_review']} (possible false passes: {c['possible_false_pass']}). "
+        f"Not scored and reported as an exception: {c['by_hand_exceptions']}, of which "
+        f"possible false fails: {c['possible_false_fail']} (the key expects none of "
+        "the control's areas to fail). For the others, check that the exception is "
+        "about an area that should fail.",
         "In-scope areas covered only by a control to check by hand: "
         f"{c['areas_by_hand']} (counted as covered).",
         "Controls matched to an area only by the evidence they cite, to check by "

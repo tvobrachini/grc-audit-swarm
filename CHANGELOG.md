@@ -20,6 +20,17 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Removed unused code**
 - Deleted the optional System-1 decision engine (`src/swarm/decision_engine.py`) and its `typesafe` extra, the unused sampling tables and seeded selection, the PoLL jury and cross-family selector helpers, the unused probe, line-indexed quote, surgical-retry, research-hint and state-machine alias helpers, and the unused frontend CSS and API wrappers. The AICPA minimum sample-size floor, model-family detection and disjoint-family check stay.
 
+**AWS account binding**
+- An audit can be bound to an AWS account at creation, with `expected_account_id` or `expected_account_fingerprint`. Only a fingerprint is kept, sealed in the `audit_created` trail entry; the account ID is never stored, logged, returned or exported. Before Fieldwork reads evidence or calls a model, the account of the AWS credentials is compared with it, and another account or a failed check stops the phase in `ERROR_PHASE_2`. Demo mode does not check.
+- Each check adds an `aws_account_checked` entry to the trail with its result and `identity_source: "system"`. The observed fingerprint in the API, `report.md`, `oscal.json` and the spreadsheets comes from the newest entry. An audit without an expected account records the one it saw.
+- For a bound audit, the account of every finding in the Prowler file (`PROWLER_FINDINGS_PATH`) is compared too. A finding from another account stops the phase. A file that does not name the account of every record is recorded as `credentials_only`, not as `matched`. Security Hub findings are not compared; their evidence record states how many accounts they name.
+- Every action that adds a trail entry first verifies the trail against its anchor, and Fieldwork does so before its crew runs. A trail that is `broken`, `truncated` or `anchor_mismatch` gets a 409 that says what to do, and nothing is changed. Before, an approval made with a wrong `VAULT_ENCRYPTION_KEY` left the audit broken after the key was put back. This applies to every audit, bound or not.
+- Validation errors (422) return `loc`, `msg` and `type` only, without the submitted values.
+
+**Statements in evidence and reports**
+- The first line of a Security Hub evidence record states how each filter compares, such as `WorkflowStatus NOT_EQUALS 'SUPPRESSED'`. It showed only the value, so a report could say that the import held suppressed findings only. Records stored before this version keep the old line.
+- When the audit period field is empty, Planning and Reporting are told to treat an audit period typed in the theme or business context as the auditor's own, to describe one found only in an uploaded document as stated in that document, and to describe any other as assumed. `report.md` says after "Not recorded" to confirm any audit period stated in the report text, because it may come from the scope text or be assumed by Planning. Before, a report could state the period that Planning had assumed as if the auditor had recorded it.
+
 **Client evidence and models**
 - Evidence from a real AWS account or a scanner file goes to a model only with `ALLOW_CLIENT_EVIDENCE_TO_LLM=1`. Without it, Fieldwork stops in `ERROR_PHASE_2` before AWS or the file is read, and Reporting on such evidence stops too. The gateway checks again before every request. This applies to local models as well.
 - Demo mode, the AWS emulator and the evaluation harness need no setting. AWS counts as simulated only if every service uses one local endpoint that reports the account ID of moto or LocalStack.
@@ -130,6 +141,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Output tokens include thinking that a provider counts only in its total.
 - The fieldwork prompt and the evidence rejection now say that a quote needs at least 15 characters.
 - The `report.md` of an evaluation run lists the evidence quotes that do not verify or were accepted by override, as the app's export does.
+- The headline counts possible false fails: an exception on a control to check by hand when the key expects none of its areas to fail. It also counts exceptions on findings that match no scored area. Before, only the passes were counted.
+- The `report.md` of a completed evaluation run no longer says "No approval in force at Gate 3". It shows the approvals in force, and its title says that the harness approved the gates, not a person.
+- The evidence tools read the simulated account as a read-only auditor role instead of moto's default `user/moto`, which made the model question the source of the evidence.
 - The evaluation report says "Scores are against a draft answer key" only when the key's status is not `REVIEWED`.
 
 **QA reviewer model**
