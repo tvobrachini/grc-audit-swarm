@@ -29,8 +29,8 @@ const ACCOUNT_CHECKS = new Map([
     "credentials_only",
     {
       text:
-        "No match confirmed: the credentials match, but the scanner file does not name " +
-        "the account of every record",
+        "No match confirmed: the credentials match, but the account of every scanner file " +
+        "record could not be confirmed",
       dot: "bg-amber-500",
     },
   ],
@@ -39,15 +39,17 @@ const ACCOUNT_CHECKS = new Map([
     "mismatch",
     {
       text:
-        "Not a match: another account, or a changed or removed VAULT_ENCRYPTION_KEY. " +
-        "Fieldwork stopped",
+        "Not a match: another account than expected or than in the first attempt, or " +
+        "VAULT_ENCRYPTION_KEY was set after the audit was created. Fieldwork stopped",
       dot: "bg-red-500",
     },
   ],
   [
     "scanner_file_mismatch",
     {
-      text: "Not a match: the scanner file has records of another account. Fieldwork stopped",
+      text:
+        "Not a match: the scanner file has records that are not from the expected account. " +
+        "Fieldwork stopped",
       dot: "bg-red-500",
     },
   ],

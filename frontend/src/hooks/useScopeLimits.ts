@@ -27,8 +27,13 @@ export function useScopeLimits(
   const [maskText, setMaskText] = useDraft(`${draftKey}maskTerms`, "");
   const [regionText, setRegionText] = useDraft(`${draftKey}regions`, "");
   const [checkedTools, setCheckedTools] = useDraft<string[]>(`${draftKey}tools`, []);
-  const [accountId, setAccountId] = useState("");
+  const [typedAccountId, setAccountId] = useState("");
   const [accountIdEntered, setAccountIdEntered] = useDraft(accountIdEnteredKey, false);
+  // A launch that succeeds clears the drafts, and the account ID with them.
+  const accountId = accountIdEntered ? typedAccountId : "";
+  // It left the form once, so emptying the field is not enough to waive it.
+  const [accountIdLeft, setAccountIdLeft] = useState(accountIdEntered);
+  const mustWaive = accountIdEntered && accountIdLeft;
 
   const canMask = config?.mask_llm_prompts !== undefined;
   const tools = availableTools(config);
@@ -78,7 +83,13 @@ export function useScopeLimits(
     accountId,
     setAccountId: (value: string) => {
       setAccountId(value);
-      setAccountIdEntered(value.trim() !== "");
+      setAccountIdLeft(mustWaive);
+      setAccountIdEntered(value.trim() !== "" || mustWaive);
+    },
+    mustWaive,
+    waiveAccountId: () => {
+      setAccountId("");
+      setAccountIdEntered(false);
     },
     /** The account ID has to be entered again, or cannot be sent at all. */
     canWaiveAccountId: accountIdMissing || (accountId.trim() !== "" && !tools),
@@ -98,6 +109,7 @@ export function useScopeLimits(
       const id = accountId.trim();
       if (id) {
         setAccountId("");
+        setAccountIdLeft(true);
         setAccountIdEntered(true);
       }
       return id;

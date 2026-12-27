@@ -57,9 +57,9 @@ describe("AuditTrailPane", () => {
   });
 
   it.each([
-    ["mismatch", /^Not a match: another account, or a changed or removed VAULT_ENCRYPTION_KEY/],
-    ["scanner_file_mismatch", /^Not a match: the scanner file has records of another account/],
-    ["credentials_only", /^No match confirmed: the credentials match, but the scanner file/],
+    ["mismatch", /^Not a match: another account than expected or than in the first attempt, or VAULT_ENCRYPTION_KEY was set after the audit was created. Fieldwork stopped$/],
+    ["scanner_file_mismatch", /^Not a match: the scanner file has records that are not from the expected account. Fieldwork stopped$/],
+    ["credentials_only", /^No match confirmed: the credentials match, but the account of every scanner file record could not be confirmed$/],
     ["error", /^No match confirmed: the check could not be done. Fieldwork stopped/],
     ["unavailable", /^No match confirmed: the account could not be read.*the run continued/],
     ["skipped", /^No match confirmed: not checked/],

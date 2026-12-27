@@ -131,7 +131,7 @@ export function ScopeLimitsFields({
                 value={limits.accountId}
                 onChange={(e) => {
                   limits.setAccountId(e.target.value);
-                  keepFocus(tools !== null || e.target.value !== "");
+                  keepFocus(tools !== null || limits.mustWaive || e.target.value !== "");
                 }}
                 aria-invalid={problems.accountId ? true : undefined}
                 aria-describedby={`${id}-account-help`}
@@ -147,7 +147,7 @@ export function ScopeLimitsFields({
                       <button
                         type="button"
                         onClick={() => {
-                          limits.setAccountId("");
+                          limits.waiveAccountId();
                           if (tools) accountRef.current?.focus();
                           else keepFocus(false);
                         }}

@@ -339,6 +339,19 @@ describe("NewAuditModal", () => {
     expect(screen.queryByText(/Still attached/)).not.toBeInTheDocument();
   });
 
+  it("opens empty after a launch that succeeded while the form was open again and edited", async () => {
+    const { user, succeed } = await launch();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "New" }));
+    await user.type(screen.getByPlaceholderText(/S3 Exposure/), " edited");
+    await user.keyboard("{Escape}");
+    await succeed();
+    await user.click(screen.getByRole("button", { name: "New" }));
+    expect(screen.getByPlaceholderText(/S3 Exposure/)).toHaveValue("");
+    expect(screen.getByPlaceholderText(/J\. Rivera/)).toHaveValue("");
+    expect(screen.queryByText(/Still attached/)).not.toBeInTheDocument();
+  });
+
   it("opens the new audit when the launch succeeds with the dialog open", async () => {
     const { succeed, onCreated } = await launch();
     await succeed();

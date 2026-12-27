@@ -229,6 +229,51 @@ describe("New Audit: the AWS account ID", () => {
     expect(launchButton()).toBeDisabled();
   });
 
+  it("is not waived by typing and deleting after a failed launch", async () => {
+    mockedApi.sessions.create.mockRejectedValueOnce(new ApiError(500, "x"));
+    const { user } = await openForm();
+    await user.type(account(), ACCOUNT);
+    await user.click(launchButton());
+    await screen.findByText(/The account ID is not kept after a launch/);
+    await user.type(account(), "1{Backspace}");
+    expect(screen.getByText(/The account ID is not kept after a launch/)).toBeVisible();
+    expect(launchButton()).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Go on without an account check" }));
+    expect(launchButton()).toBeEnabled();
+  });
+
+  it("is not waived by typing and deleting in a form opened again", async () => {
+    let fail!: (error: Error) => void;
+    mockedApi.sessions.create.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const { user } = await openForm();
+    await user.type(account(), ACCOUNT);
+    await user.click(launchButton());
+    await user.keyboard("{Escape}");
+    await act(async () => fail(new Error("no answer")));
+    await user.click(screen.getByRole("button", { name: "New" }));
+    await screen.findByLabelText("AWS regions");
+    await user.type(account(), "1{Backspace}");
+    expect(launchButton()).toBeDisabled();
+  });
+
+  it("does not stay in a form that was open again when the launch succeeded", async () => {
+    let succeed!: () => void;
+    mockedApi.sessions.create.mockReturnValueOnce(
+      new Promise((resolve) => (succeed = () => resolve({ session_id: "s1" } as never)))
+    );
+    const { user } = await openForm();
+    await user.click(launchButton());
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "New" }));
+    await user.click(section());
+    await user.type(await screen.findByLabelText("AWS account ID"), ACCOUNT);
+    await act(async () => succeed());
+    expect(account()).toHaveValue("");
+    // A new audit: nothing was sent, so emptying the field is enough again.
+    await user.type(account(), "1{Backspace}");
+    expect(screen.queryByText(/is not kept after a launch/)).not.toBeInTheDocument();
+  });
+
   it("is not asked for again once its field was emptied", async () => {
     const { user } = await openForm();
     await user.type(account(), "12");

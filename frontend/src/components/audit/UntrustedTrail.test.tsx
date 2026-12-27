@@ -19,8 +19,9 @@ import { FindingDecisions } from "./decisions/FindingDecisions";
 
 // The server refuses every action on an audit whose trail does not verify.
 const DETAIL =
-  "The approval trail of this audit does not verify. An entry was changed after it was " +
-  "recorded. Nothing was saved; ask the administrator to restore the audit from a backup.";
+  "Nothing was changed. The approval trail does not verify (broken): Entry 2 was edited. The " +
+  "stored audit was edited or damaged: restore the sessions file and the anchor file " +
+  "(TRAIL_ANCHORS_PATH) from the same backup.";
 const TYPED = "Typed by the reviewer.";
 
 const show = (ui: ReactElement) =>
@@ -90,7 +91,7 @@ describe("an action refused because the trail does not verify", () => {
     if (field) await user.type(screen.getByPlaceholderText(field), TYPED);
     await user.click(screen.getAllByRole("button", { name: submit }).at(-1)!);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(DETAIL);
+    expect((await screen.findByRole("alert")).textContent).toBe(DETAIL);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(screen.getByPlaceholderText("Your name / ID")).toHaveValue("M. Alvarez");
     if (field) expect(screen.getByPlaceholderText(field)).toHaveValue(TYPED);
@@ -104,7 +105,7 @@ describe("an action refused because the trail does not verify", () => {
     await user.selectOptions(screen.getByLabelText("Conclusion"), "Unsatisfactory");
     await user.type(screen.getByPlaceholderText("Rationale (required)"), TYPED);
     await user.click(screen.getByRole("button", { name: "Record conclusion" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(DETAIL);
+    expect((await screen.findByRole("alert")).textContent).toBe(DETAIL);
     expect(screen.getByLabelText("Conclusion")).toHaveValue("Unsatisfactory");
     expect(screen.getByPlaceholderText("Rationale (required)")).toHaveValue(TYPED);
   });
@@ -116,7 +117,7 @@ describe("an action refused because the trail does not verify", () => {
     await user.click(screen.getByRole("button", { name: /classif/i }));
     await user.type(screen.getByPlaceholderText(/rationale/i), TYPED);
     await user.click(screen.getAllByRole("button", { name: /classif/i }).at(-1)!);
-    expect(await screen.findByRole("alert")).toHaveTextContent(DETAIL);
+    expect((await screen.findByRole("alert")).textContent).toBe(DETAIL);
     expect(screen.getByPlaceholderText(/rationale/i)).toHaveValue(TYPED);
   });
 
@@ -133,7 +134,7 @@ describe("an action refused because the trail does not verify", () => {
     await user.click(screen.getByRole("button", { name: open }));
     await user.type(screen.getByPlaceholderText(field), TYPED);
     await user.click(screen.getAllByRole("button", { name: second }).at(-1)!);
-    expect(await screen.findByText(new RegExp(DETAIL.slice(0, 40)))).toBeVisible();
+    expect(await screen.findByText(DETAIL)).toBeVisible();
     expect(screen.queryByText(/An older error/)).not.toBeInTheDocument();
   });
 });

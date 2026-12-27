@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, setReviewerToken } from "./client";
+import { api, describeError, setReviewerToken } from "./client";
 
 function okResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -208,4 +208,31 @@ describe("reviewer token header", () => {
     expect(form.getAll("aws_regions")).toEqual(["us-east-1", "eu-west-1"]);
     expect(form.getAll("selected_tools")).toEqual(["list_public_s3_buckets"]);
   });
+});
+
+describe("a 409 answer", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function shown(body: string, statusText = "Conflict") {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 409, statusText }))
+    );
+    return describeError(await api.sessions.approve("s1", 1, "M. Alvarez").catch((e) => e));
+  }
+
+  it.each([
+    "Nothing was changed. The approval trail does not verify (broken): Entry 2 was edited.",
+    "Cannot change the audit while a phase runs (status=RUNNING_PHASE_1)",
+    "This audit can only be viewed: its stored racm_plan cannot be read.",
+  ])("shows the reason of the server and nothing before it: %s", async (detail) => {
+    expect(await shown(JSON.stringify({ detail }))).toBe(detail);
+  });
+
+  it.each(["", "{}", JSON.stringify({ detail: "" })])(
+    "says what a refusal without a reason means: %s",
+    async (body) => {
+      expect(await shown(body)).toMatch(/^Not possible in the current state — the audit may/);
+    }
+  );
 });

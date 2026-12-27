@@ -395,16 +395,21 @@ async function raiseForStatus(res: Response): Promise<Response> {
   if (res.ok) return res;
   const text = await res.text();
   let message = text || res.statusText;
+  let detail: string | null = null;
   let missingDecisions: MissingDecision[] | undefined;
   try {
     const body = JSON.parse(text) as {
       detail?: unknown;
       missing_decisions?: MissingDecision[];
     };
-    message = detailText(body.detail) ?? message;
+    detail = detailText(body.detail);
     if (Array.isArray(body.missing_decisions)) missingDecisions = body.missing_decisions;
   } catch {
     // not JSON — keep the raw text
+  }
+  if (detail) message = detail;
+  else if (res.status === 409) {
+    message = `Not possible in the current state — the audit may have moved on. ${message}`;
   }
   throw new ApiError(res.status, message, missingDecisions);
 }
@@ -426,12 +431,10 @@ async function request<T>(
   return res.json() as Promise<T>;
 }
 
-/** User-facing text for a failed action (409 = state changed, 422 = invalid input). */
+/** User-facing text for a failed action. A 409 says itself why it was refused. */
 export function describeError(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 409) {
-      return `Not possible in the current state — the audit may have moved on. ${err.message}`;
-    }
+    if (err.status === 409) return err.message;
     if (err.status === 422) return `Invalid input: ${err.message}`;
     if (err.status === 413) return `Too large: ${err.message}`;
     return `Error ${err.status}: ${err.message}`;

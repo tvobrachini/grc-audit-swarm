@@ -127,7 +127,9 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
         });
       }
       qc.invalidateQueries({ queryKey: ["sessions"] });
-      clearDrafts(DRAFT_KEY, submitted);
+      // With any edits made during the launch: left in the form, they would
+      // invite a second audit like this one.
+      clearDrafts(DRAFT_KEY);
       setScopeConfirmed(false);
     },
     onError: (error) => reportFailure("Launching the audit", error),
@@ -427,8 +429,6 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               // left it away from what they are reading.
               mutation.mutate(undefined, {
                 onSuccess: (session) => {
-                  // Edits made during the launch must not reach the next audit.
-                  clearDrafts(DRAFT_KEY);
                   onCreated(session.session_id);
                   onClose();
                 },
