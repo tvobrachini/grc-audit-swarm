@@ -124,6 +124,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Output tokens include thinking that a provider counts only in its total.
 - The fieldwork prompt and the evidence rejection now say that a quote needs at least 15 characters.
 - The `report.md` of an evaluation run lists the evidence quotes that do not verify or were accepted by override, as the app's export does.
+- The headline counts possible false fails: an exception on a control to check by hand when the key expects none of its areas to fail. It also counts exceptions on findings that match no scored area. Before, only the passes were counted.
+- The `report.md` of a completed evaluation run no longer says "No approval in force at Gate 3". It shows the approvals in force, and its title says that the harness approved the gates, not a person.
+- The evidence tools read the simulated account as a read-only auditor role instead of moto's default `user/moto`, which made the model question the source of the evidence.
 - The evaluation report says "Scores are against a draft answer key" only when the key's status is not `REVIEWED`.
 
 **QA reviewer model**
