@@ -476,6 +476,115 @@ class TestMaskingSessionUnit:
         assert r"\u005b" not in restored
         assert r"\u005B" not in restored
 
+    def test_email_odd_backslash_parity_and_uppercase_unicode_ws(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        cases = [
+            (r'{"msg": "hi\\\nalice@acme.com"}', r"hi\\\n[EMAIL_"),
+            (r'{"msg": "hi\\\talice@acme.com"}', r"hi\\\t[EMAIL_"),
+            (r'{"msg": "hi\u000Aalice@acme.com"}', r"hi\u000A[EMAIL_"),
+            (r'{"msg": "hi\u000Dalice@acme.com"}', r"hi\u000D[EMAIL_"),
+            (r'{"msg": "hi\\\u000Aalice@acme.com"}', r"hi\\\u000A[EMAIL_"),
+        ]
+        for raw, expected_fragment in cases:
+            masked = s.mask(raw)
+            assert "alice@acme.com" not in masked
+            assert expected_fragment in masked, f"got {masked!r}"
+            assert r"\\\[EMAIL_" not in masked
+            assert s.unmask(masked) == raw
+            json.loads(masked)
+
+    def test_reverse_decoded_cross_depth_no_collision(self):
+        from swarm.masking import MaskingSession
+
+        raw_doc = json.dumps({"Name": "acme\nwest"})
+        escaped_doc = json.dumps({"msg": json.dumps({"Name": r"acme\nwest"})})
+
+        # Order 1: raw first, escaped second
+        s1 = MaskingSession()
+        m_raw_1 = s1.mask(raw_doc)
+        m_esc_1 = s1.mask(escaped_doc)
+        assert s1.unmask(m_raw_1) == raw_doc
+        assert s1.unmask_json(m_raw_1) == raw_doc
+        assert s1.unmask(m_esc_1) == escaped_doc
+        assert s1.unmask_json(m_esc_1) == escaped_doc
+
+        # Order 2: escaped first, raw second
+        s2 = MaskingSession()
+        m_esc_2 = s2.mask(escaped_doc)
+        m_raw_2 = s2.mask(raw_doc)
+        assert s2.unmask(m_esc_2) == escaped_doc
+        assert s2.unmask_json(m_esc_2) == escaped_doc
+        assert s2.unmask(m_raw_2) == raw_doc
+        assert s2.unmask_json(m_raw_2) == raw_doc
+
+    def test_ipv6_unicode_escaped_ws_and_parity(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        for esc in (r"\u000a", r"\u000A", r"\u000d", r"\u000D", r"\u0009"):
+            raw = f'{{"ip6": "x{esc}2001:db8::1"}}'
+            masked = s.mask(raw)
+            assert "2001:" not in masked, f"leaked prefix for {esc!r}: {masked!r}"
+            assert "2001:db8::1" not in masked
+            assert s.unmask(masked) == raw
+
+    def test_resource_kv_trailing_punct_and_quotes(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        text = (
+            "resource=bucket-a, resource=bucket-b; resource=bucket-c. "
+            "resource=bucket-d) resource=unknown, resource=[REDACTED]; "
+            'resource="bucket-e" resource=\'bucket-f\' resource=\\"bucket-g\\"'
+        )
+        masked = s.mask(text)
+        for name in (
+            "bucket-a",
+            "bucket-b",
+            "bucket-c",
+            "bucket-d",
+            "bucket-e",
+            "bucket-f",
+            "bucket-g",
+        ):
+            assert name not in masked, f"{name!r} leaked in {masked!r}"
+        assert "resource=unknown," in masked
+        assert "resource=[REDACTED];" in masked
+        assert s.unmask(masked) == text
+
+    def test_unmask_fallback_parity_and_allocated_only(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession(mask_terms=["Acme Corp"])
+        s.mask("Acme Corp")
+        deep = (
+            "[" * 2000 + r'"\u005bTERM_1] \\u005bTERM_1] \u005bTERM_999]"' + "]" * 2000
+        )
+        restored = s.unmask_json(deep)
+        assert '"Acme Corp ' in restored
+        assert r"\\u005bTERM_1]" in restored
+        assert r"\u005bTERM_999]" in restored
+
+    def test_term_pattern_unicode_ws_and_lowercase_ntr(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession(mask_terms=["Acme Corp"])
+        for variant in (
+            r"Acme\u000aCorp",
+            r"Acme\u000ACorp",
+            r"Acme\u000dCorp",
+            r"Acme\u000DCorp",
+            r"Acme\u0009Corp",
+        ):
+            masked = s.mask(f"Audit {variant} done")
+            assert "Acme" not in masked and "Corp" not in masked
+            assert s.unmask(masked) == f"Audit {variant} done"
+        # Uppercase \N must NOT be treated as whitespace.
+        untouched = r"Audit Acme\NCorp done"
+        assert s.mask(untouched) == untouched
+
     def test_should_mask_fails_closed_for_unknown_source(self, monkeypatch):
         from swarm.masking import should_mask
 
