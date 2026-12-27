@@ -775,6 +775,8 @@ def remove_session(
     # Serialise with approve/retry/override so an action racing a delete
     # cannot re-cache the flow after it was removed.
     deleted_evidence_count = 0
+    failed_evidence: list[dict[str, str]] = []
+    evidence_cleanup_error = False
     with session_lock(session_id):
         data = get_session(session_id)
         if data and _has_sign_off(session_id, data):
@@ -790,25 +792,47 @@ def remove_session(
         except Exception as exc:
             logger.exception("Session %s could not be deleted", session_id)
             raise _not_saved() from exc
-        if delete_evidence:
-            try:
-                deleted_evidence_count = len(
-                    EvidenceAssuranceProtocol.delete_session_records(session_id)
-                )
-            except Exception:
-                logger.exception(
-                    "Could not delete bound vault records for draft audit %s",
-                    session_id,
-                )
-        remove_flow(session_id)
+        try:
+            if data is not None and delete_evidence:
+                try:
+                    deleted_evidence_count = len(
+                        EvidenceAssuranceProtocol.delete_session_records(
+                            session_id, failed=failed_evidence
+                        )
+                    )
+                except Exception:
+                    evidence_cleanup_error = True
+                    logger.exception(
+                        "Could not delete bound vault records for draft audit %s",
+                        session_id,
+                    )
+        finally:
+            remove_flow(session_id)
     logger.info(
-        "Draft audit %s deleted by %r (%s); deleted %d bound vault record(s)%s",
+        "Draft audit %s deleted by %r (%s); deleted %d bound vault record(s)%s%s",
         session_id,
         deleted_by,
         identity_source,
         deleted_evidence_count,
         "" if delete_evidence else " (delete_evidence=false)",
+        f"; failed {len(failed_evidence)}" if failed_evidence else "",
     )
+    if evidence_cleanup_error:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "Session deleted, but failed to delete bound vault records; "
+                "check logs and run offline cleanup."
+            ),
+        )
+    if failed_evidence:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Session deleted, but failed to delete {len(failed_evidence)} "
+                "bound vault record(s); check logs and run offline cleanup."
+            ),
+        )
 
 
 _PHASE_RUNNERS = {1: _run_phase_1, 2: _run_phase_2, 3: _run_phase_3}

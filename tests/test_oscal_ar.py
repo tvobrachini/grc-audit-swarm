@@ -594,6 +594,43 @@ class TestMapping:
         props = {p["name"]: p["value"] for p in entries[0]["props"]}
         assert props["trail-entry-hash"] == "a" * 64
 
+    def test_assessment_log_includes_vault_deletion_props(self):
+        vid = str(uuid.uuid4())
+        digest = "c" * 64
+        ids_sha = "d" * 64
+        trail = [
+            {
+                "gate": "Evidence Vault",
+                "human": "bob",
+                "timestamp": "2026-03-04T09:00:00+00:00",
+                "action": "evidence_deleted",
+                "vault_id": vid,
+                "digest": digest,
+                "reason": "Re-collection",
+                "identity_source": "authenticated",
+            },
+            {
+                "gate": "Evidence Vault",
+                "human": "carol",
+                "timestamp": "2026-03-05T09:00:00+00:00",
+                "action": "evidence_purged",
+                "deleted_count": "2",
+                "vault_ids_sha256": ids_sha,
+                "reason": "Retention expired",
+                "identity_source": "declared",
+            },
+        ]
+        entries = _ar(_build(trail=trail))["results"][0]["assessment-log"]["entries"]
+        del_props = {p["name"]: p["value"] for p in entries[0]["props"]}
+        assert del_props["trail-action"] == "evidence_deleted"
+        assert del_props["vault-id"] == vid
+        assert del_props["digest"] == digest
+
+        purge_props = {p["name"]: p["value"] for p in entries[1]["props"]}
+        assert purge_props["trail-action"] == "evidence_purged"
+        assert purge_props["deleted-count"] == "2"
+        assert purge_props["vault-ids-sha256"] == ids_sha
+
     def test_llm_output_cannot_add_controls_or_evidence(self):
         text = json.dumps(_build())
         assert "INVENTED-99" not in text

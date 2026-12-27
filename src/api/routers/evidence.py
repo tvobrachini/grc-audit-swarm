@@ -2,11 +2,12 @@ import hashlib
 import logging
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
 
 from api.auth import ReviewerIdentity, reviewer_identity
 from api.job_store import get_flow
 from api.models import (
+    DeleteEvidenceRequest,
     EvidenceCitation,
     EvidenceRecord,
     VerifyEvidenceRequest,
@@ -137,19 +138,21 @@ def get_evidence_record(
 def delete_evidence_record(
     session_id: str,
     vault_id: str,
-    deleted_by: str = Query("", max_length=200),
-    reason: str = Query("", max_length=1000),
+    req: DeleteEvidenceRequest | None = Body(default=None),
     who: ReviewerIdentity = Depends(reviewer_identity),
 ) -> None:
     """Delete one evidence record bound to this audit before Gate 2 approval.
 
-    Returns 409 while a phase runs or once Gate 2/3 is approved or the audit is
-    COMPLETED. Returns the same empty 404 for a missing, malformed, unreadable,
-    unbound, or cross-session record. Stamps an ``evidence_deleted`` entry into
-    the hash-chained approval trail.
+    Accepts ``deleted_by`` and ``reason`` in a JSON request body (not URL query
+    parameters, so reason text does not land in HTTP access logs). Returns 409
+    while a phase runs or once Gate 2/3 is approved or the audit is COMPLETED.
+    Returns the same empty 404 for a missing, malformed, unreadable, unbound,
+    or cross-session record. Stamps an ``evidence_deleted`` entry into the
+    hash-chained approval trail.
     """
-    actor, source = _resolve_deleted_by(deleted_by, who)
-    clean_reason = _sanitize_reason(reason)
+    body = req or DeleteEvidenceRequest()
+    actor, source = _resolve_deleted_by(body.deleted_by, who)
+    clean_reason = _sanitize_reason(body.reason)
 
     with _action(session_id) as flow:
         status = flow.state.status
@@ -210,19 +213,22 @@ def delete_evidence_record(
 @session_router.delete("/{session_id}/evidence")
 def purge_session_evidence(
     session_id: str,
-    deleted_by: str = Query("", max_length=200),
-    reason: str = Query("", max_length=1000),
+    req: DeleteEvidenceRequest | None = Body(default=None),
     who: ReviewerIdentity = Depends(reviewer_identity),
 ) -> dict[str, object]:
     """Purge all vault records bound to this audit (draft cleanup or retention).
 
-    Allowed only before Gate 1 approval or after the audit is ``COMPLETED``;
-    refused with 409 while a phase runs or mid-review (past Gate 1 and not
-    COMPLETED). Requires both ``deleted_by`` and ``reason`` (422 otherwise) and
-    stamps an ``evidence_purged`` entry into the hash-chained approval trail.
+    Accepts ``deleted_by`` and ``reason`` in a JSON request body (not URL query
+    parameters, so reason text does not land in HTTP access logs). Allowed only
+    before Gate 1 approval or after the audit is ``COMPLETED``; refused with
+    409 while a phase runs or mid-review (past Gate 1 and not COMPLETED).
+    Requires both ``deleted_by`` and ``reason`` (422 otherwise) and stamps an
+    ``evidence_purged`` entry into the hash-chained approval trail when at
+    least one record is deleted.
     """
-    actor, source = _resolve_deleted_by(deleted_by, who)
-    clean_reason = _sanitize_reason(reason)
+    body = req or DeleteEvidenceRequest()
+    actor, source = _resolve_deleted_by(body.deleted_by, who)
+    clean_reason = _sanitize_reason(body.reason)
     if not clean_reason:
         raise HTTPException(
             status_code=422,
@@ -248,43 +254,61 @@ def purge_session_evidence(
                     "or after the audit is COMPLETED."
                 ),
             )
-        deleted = EvidenceAssuranceProtocol.delete_session_records(session_id)
+        failed: list[dict[str, str]] = []
+        deleted = EvidenceAssuranceProtocol.delete_session_records(
+            session_id, failed=failed
+        )
+        if not deleted and not failed:
+            return {"deleted_count": 0, "vault_ids": []}
+        if not deleted and failed:
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    f"Failed to delete {len(failed)} bound vault record(s); check logs."
+                ),
+            )
         vault_ids = [d["vault_id"] for d in deleted]
         vault_ids_sha256 = hashlib.sha256(
             "\n".join(vault_ids).encode("utf-8")
         ).hexdigest()
-        audit_trail.append_entry(
-            flow.state.approval_trail,
-            {
-                "gate": "Evidence Vault",
-                "human": actor,
-                "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
-                "action": "evidence_purged",
-                "deleted_count": str(len(deleted)),
-                "vault_ids_sha256": vault_ids_sha256,
-                "reason": clean_reason,
-                "identity_source": source,
-            },
-        )
+        entry = {
+            "gate": "Evidence Vault",
+            "human": actor,
+            "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
+            "action": "evidence_purged",
+            "deleted_count": str(len(deleted)),
+            "vault_ids_sha256": vault_ids_sha256,
+            "reason": clean_reason,
+            "identity_source": source,
+        }
+        if failed:
+            entry["failed_count"] = str(len(failed))
+        audit_trail.append_entry(flow.state.approval_trail, entry)
         try:
             _save_action(session_id, flow)
         except Exception:
             logger.error(
-                "Purged %d vault record(s) (ids_sha256=%s) for session %s by %r (%s), "
-                "but saving the approval trail failed",
+                "Purged %d vault record(s) (ids_sha256=%s, failed=%d) for session %s "
+                "by %r (%s), but saving the approval trail failed; unlinked records: %s",
                 len(deleted),
                 vault_ids_sha256,
+                len(failed),
                 session_id,
                 actor,
                 source,
+                ", ".join(f"{d['vault_id']} (digest={d['digest']})" for d in deleted),
             )
             raise
     logger.info(
-        "Purged %d vault record(s) (ids_sha256=%s) for session %s by %r (%s)",
+        "Purged %d vault record(s) (ids_sha256=%s, failed=%d) for session %s by %r (%s)",
         len(deleted),
         vault_ids_sha256,
+        len(failed),
         session_id,
         actor,
         source,
     )
-    return {"deleted_count": len(deleted), "vault_ids": vault_ids}
+    result: dict[str, object] = {"deleted_count": len(deleted), "vault_ids": vault_ids}
+    if failed:
+        result["failed_count"] = len(failed)
+    return result

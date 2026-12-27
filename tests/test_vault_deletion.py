@@ -23,7 +23,7 @@ from flow_builders import (  # type: ignore[import-not-found]
 
 from api import reviewer_tokens
 from api.exports import ExportContext, _trail_line, report_markdown
-from api.job_store import set_flow
+from api.job_store import get_flow, set_flow
 from swarm import session_manager
 from swarm import trail as audit_trail
 from swarm.audit_flow import AuditFlow
@@ -46,6 +46,10 @@ def client(monkeypatch):
 
 def _vault_path(vault_id: str) -> Path:
     return Path(os.environ["EVIDENCE_VAULT_PATH"]) / f"{vault_id}.json"
+
+
+def _delete(client, url: str, *, json_body=None, params=None, headers=AUTH):
+    return client.request("DELETE", url, json=json_body, params=params, headers=headers)
 
 
 def _register(
@@ -101,7 +105,9 @@ def _make_session(
             },
         )
     if status != "WAITING_HUMAN_GATE_1" and not (
-        status.startswith("ERROR_PHASE_1") or status.startswith("QA_REJECTED_PHASE_1")
+        status.startswith("ERROR_PHASE_1")
+        or status.startswith("QA_REJECTED_PHASE_1")
+        or status.startswith("RUNNING_PHASE_1")
     ):
         papers = make_papers()
         if vid:
@@ -159,6 +165,8 @@ class TestSingleRecordDeletion:
         [
             ("WAITING_HUMAN_GATE_1", ()),
             ("WAITING_HUMAN_GATE_2", (1,)),
+            ("ERROR_PHASE_2", (1,)),
+            ("QA_REJECTED_PHASE_2", (1,)),
         ],
     )
     def test_pre_gate_2_deletes_record_and_stamps_valid_trail(
@@ -169,10 +177,10 @@ class TestSingleRecordDeletion:
         expected_digest = _digest(vid)
         _make_session(sid=sid, status=status, approve_gates=gates, vid=vid)
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence/{vid}",
-            params={"deleted_by": "bob", "reason": "Re-collecting after role fix"},
-            headers=AUTH,
+            json_body={"deleted_by": "bob", "reason": "Re-collecting after role fix"},
         )
         assert resp.status_code == 204
         assert not _vault_path(vid).exists()
@@ -191,6 +199,25 @@ class TestSingleRecordDeletion:
         assert verify["ok"] is True
         assert verify["status"] == "ok"
 
+    def test_query_params_are_not_accepted_for_evidence_delete_or_purge(self, client):
+        sid = str(uuid.uuid4())
+        vid = _register(sid)
+        _make_session(sid=sid, status="WAITING_HUMAN_GATE_1")
+
+        r1 = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence/{vid}",
+            params={"deleted_by": "bob", "reason": "Sensitive reason text"},
+        )
+        r2 = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence",
+            params={"deleted_by": "bob", "reason": "Sensitive reason text"},
+        )
+        assert r1.status_code == 422
+        assert r2.status_code == 422
+        assert _vault_path(vid).exists()
+
     def test_encrypted_record_deletes_without_key_and_records_hmac(
         self, client, monkeypatch
     ):
@@ -202,10 +229,10 @@ class TestSingleRecordDeletion:
 
         # Key removed later — retention/deletion still works on envelope metadata
         monkeypatch.delenv("VAULT_ENCRYPTION_KEY")
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence/{vid}",
-            params={"deleted_by": "bob"},
-            headers=AUTH,
+            json_body={"deleted_by": "bob"},
         )
         assert resp.status_code == 204
         assert not _vault_path(vid).exists()
@@ -219,13 +246,13 @@ class TestSingleRecordDeletion:
         vid = _register(sid)
         _make_session(sid=sid, status="WAITING_HUMAN_GATE_2", approve_gates=(1,))
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence/{vid}",
-            params={
+            json_body={
                 "deleted_by": "bob",
                 "reason": f"leaked key {fake_key} in dump",
             },
-            headers=AUTH,
         )
         assert resp.status_code == 204
         detail = client.get(f"/api/sessions/{sid}", headers=AUTH).json()
@@ -243,10 +270,10 @@ class TestSingleRecordDeletion:
         _make_session(sid=sid, status="WAITING_HUMAN_GATE_2", approve_gates=(1,))
 
         for vid in (other_vid, unbound_vid, broken_vid, missing_vid, "not-a-uuid"):
-            resp = client.delete(
+            resp = _delete(
+                client,
                 f"/api/sessions/{sid}/evidence/{vid}",
-                params={"deleted_by": "bob"},
-                headers=AUTH,
+                json_body={"deleted_by": "bob"},
             )
             assert (resp.status_code, resp.json()) == (404, {"detail": "Not Found"}), (
                 vid
@@ -261,7 +288,11 @@ class TestSingleRecordDeletion:
         [
             ("WAITING_HUMAN_GATE_3", (1, 2)),
             ("COMPLETED", (1, 2, 3)),
+            ("RUNNING_PHASE_1", ()),
             ("RUNNING_PHASE_2", (1,)),
+            ("RUNNING_PHASE_3", (1, 2)),
+            ("ERROR_PHASE_3", (1, 2)),
+            ("QA_REJECTED_PHASE_3", (1, 2)),
         ],
     )
     def test_409_post_gate_2_completed_or_running(self, client, status, gates):
@@ -269,10 +300,10 @@ class TestSingleRecordDeletion:
         vid = _register(sid)
         _make_session(sid=sid, status=status, approve_gates=gates, vid=vid)
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence/{vid}",
-            params={"deleted_by": "bob"},
-            headers=AUTH,
+            json_body={"deleted_by": "bob"},
         )
         assert resp.status_code == 409
         assert _vault_path(vid).exists()
@@ -283,10 +314,10 @@ class TestSingleRecordDeletion:
         vid = _register(sid)
         _make_session(sid=sid, status="WAITING_HUMAN_GATE_1")
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence/{vid}",
-            params={"deleted_by": deleted_by},
-            headers=AUTH,
+            json_body={"deleted_by": deleted_by},
         )
         assert resp.status_code == 422
         assert _vault_path(vid).exists()
@@ -296,8 +327,11 @@ class TestSingleRecordDeletion:
         vid = _register(sid)
         _make_session(sid=sid, status="WAITING_HUMAN_GATE_1")
 
-        resp = client.delete(
-            f"/api/sessions/{sid}/evidence/{vid}", params={"deleted_by": "bob"}
+        resp = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence/{vid}",
+            json_body={"deleted_by": "bob"},
+            headers={},
         )
         assert resp.status_code == 401
         assert _vault_path(vid).exists()
@@ -305,6 +339,7 @@ class TestSingleRecordDeletion:
     def test_save_failure_after_unlink_returns_503_and_logs(self, client, caplog):
         sid = str(uuid.uuid4())
         vid = _register(sid)
+        digest = _digest(vid)
         _make_session(sid=sid, status="WAITING_HUMAN_GATE_2", approve_gates=(1,))
 
         with (
@@ -314,14 +349,14 @@ class TestSingleRecordDeletion:
             ),
             caplog.at_level("ERROR"),
         ):
-            resp = client.delete(
+            resp = _delete(
+                client,
                 f"/api/sessions/{sid}/evidence/{vid}",
-                params={"deleted_by": "bob"},
-                headers=AUTH,
+                json_body={"deleted_by": "bob"},
             )
         assert resp.status_code == 503
         assert not _vault_path(vid).exists()
-        assert vid in caplog.text and sid in caplog.text
+        assert vid in caplog.text and digest in caplog.text and sid in caplog.text
 
     def test_symlink_target_is_not_deleted(self, client):
         sid = str(uuid.uuid4())
@@ -331,13 +366,78 @@ class TestSingleRecordDeletion:
         os.symlink(_vault_path(target_vid), _vault_path(link_vid))
         _make_session(sid=sid, status="WAITING_HUMAN_GATE_1")
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence/{link_vid}",
-            params={"deleted_by": "bob"},
-            headers=AUTH,
+            json_body={"deleted_by": "bob"},
         )
         assert resp.status_code == 404
         assert _vault_path(target_vid).exists()
+
+    def test_replaced_inode_during_inspection_refuses_unlink(self, monkeypatch):
+        sid = str(uuid.uuid4())
+        other = str(uuid.uuid4())
+        vid = _register(sid)
+        target = _vault_path(vid)
+        real_load = json.load
+
+        def swap_after_read(fp):
+            data = real_load(fp)
+            replacement = target.with_suffix(".swap")
+            replacement.write_text(
+                json.dumps(
+                    {
+                        "vault_id": vid,
+                        "sha256": "f" * 64,
+                        "raw_payload": "other",
+                        "metadata": {"session_id": other},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.replace(replacement, target)
+            return data
+
+        monkeypatch.setattr("swarm.evidence.json.load", swap_after_read)
+        assert EvidenceAssuranceProtocol.delete_record(vid, session_id=sid) is None
+        assert target.exists()
+        assert (
+            json.loads(target.read_text(encoding="utf-8"))["metadata"]["session_id"]
+            == other
+        )
+
+    @pytest.mark.parametrize(
+        ("owner_sid", "attacker_sid"),
+        [
+            (
+                "00000000-0000-4000-8000-123456789012",
+                "00000000-1111-4222-9333-999999999999",
+            ),
+            ("999999999999", "123456789012"),
+        ],
+    )
+    def test_redacted_account_id_collision_cannot_delete_record(
+        self, owner_sid, attacker_sid
+    ):
+        vid = _register(None, metadata={"parameters": {"session_id": owner_sid}})
+        # Exact match must refuse redacted/ambiguous metadata.parameters.session_id
+        assert (
+            EvidenceAssuranceProtocol.delete_record(vid, session_id=attacker_sid)
+            is None
+        )
+        assert (
+            EvidenceAssuranceProtocol.delete_record(vid, session_id=owner_sid) is None
+        )
+        assert _vault_path(vid).exists()
+
+    def test_blank_and_redacted_placeholder_session_id_refused(self):
+        vid = _register("[REDACTED]")
+        assert (
+            EvidenceAssuranceProtocol.delete_record(vid, session_id="[REDACTED]")
+            is None
+        )
+        assert EvidenceAssuranceProtocol.delete_record(vid, session_id="   ") is None
+        assert _vault_path(vid).exists()
 
 
 class TestBulkRetentionPurge:
@@ -352,13 +452,13 @@ class TestBulkRetentionPurge:
         unbound_vid = _register(None)
         _make_session(sid=sid, status="COMPLETED", approve_gates=(1, 2, 3), vid=v1)
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence",
-            params={
+            json_body={
                 "deleted_by": "carol",
                 "reason": "Retention expired per policy RET-2026",
             },
-            headers=AUTH,
         )
         assert resp.status_code == 200
         expected_ids = sorted([v1, v2])
@@ -389,36 +489,125 @@ class TestBulkRetentionPurge:
         vid = _register(sid)
         _make_session(sid=sid, status="WAITING_HUMAN_GATE_1")
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence",
-            params={"deleted_by": "alice", "reason": "Wrong account collected"},
-            headers=AUTH,
+            json_body={"deleted_by": "alice", "reason": "Wrong account collected"},
         )
         assert resp.status_code == 200
         assert resp.json() == {"deleted_count": 1, "vault_ids": [vid]}
         assert not _vault_path(vid).exists()
 
-    def test_purge_with_no_records_still_stamps_trail(self, client):
+    def test_purge_with_no_records_does_not_stamp_trail(self, client):
         sid = str(uuid.uuid4())
         _make_session(sid=sid, status="COMPLETED", approve_gates=(1, 2, 3))
+        before = client.get(f"/api/sessions/{sid}", headers=AUTH).json()[
+            "approval_trail"
+        ]
 
-        resp = client.delete(
-            f"/api/sessions/{sid}/evidence",
-            params={"deleted_by": "carol", "reason": "Client offboarding complete"},
-            headers=AUTH,
-        )
+        with patch("api.routers.evidence._save_action") as mock_save:
+            resp = _delete(
+                client,
+                f"/api/sessions/{sid}/evidence",
+                json_body={
+                    "deleted_by": "carol",
+                    "reason": "Client offboarding complete",
+                },
+            )
         assert resp.status_code == 200
         assert resp.json() == {"deleted_count": 0, "vault_ids": []}
-        verify = client.get(f"/api/sessions/{sid}/trail/verify", headers=AUTH).json()
-        assert verify["ok"] is True
+        mock_save.assert_not_called()
+        after = client.get(f"/api/sessions/{sid}", headers=AUTH).json()[
+            "approval_trail"
+        ]
+        assert after == before
+
+    def test_purge_save_failure_logs_every_unlinked_id_and_digest(self, client, caplog):
+        sid = str(uuid.uuid4())
+        v1 = _register(sid)
+        v2 = _register(sid)
+        d1 = _digest(v1)
+        d2 = _digest(v2)
+        _make_session(sid=sid, status="COMPLETED", approve_gates=(1, 2, 3), vid=v1)
+
+        with (
+            patch(
+                "api.routers.sessions._repo.save",
+                side_effect=RuntimeError("disk full"),
+            ),
+            caplog.at_level("ERROR"),
+        ):
+            resp = _delete(
+                client,
+                f"/api/sessions/{sid}/evidence",
+                json_body={"deleted_by": "carol", "reason": "Retention expired"},
+            )
+        assert resp.status_code == 503
+        assert not _vault_path(v1).exists()
+        assert not _vault_path(v2).exists()
+        for token in (v1, d1, v2, d2):
+            assert token in caplog.text
+
+    def test_delete_session_records_continues_past_oserror(self, monkeypatch):
+        sid = str(uuid.uuid4())
+        v1 = _register(sid)
+        v2 = _register(sid)
+        first_vid, second_vid = sorted([v1, v2])
+        real_unlink = os.unlink
+
+        def flaky_unlink(path, *, dir_fd=None):
+            if path == f"{first_vid}.json":
+                raise PermissionError(13, "Permission denied", path)
+            return real_unlink(path, dir_fd=dir_fd)
+
+        monkeypatch.setattr("swarm.evidence.os.unlink", flaky_unlink)
+        failed: list[dict[str, str]] = []
+        deleted = EvidenceAssuranceProtocol.delete_session_records(sid, failed=failed)
+        assert [d["vault_id"] for d in deleted] == [second_vid]
+        assert [f["vault_id"] for f in failed] == [first_vid]
+        assert _vault_path(first_vid).exists()
+        assert not _vault_path(second_vid).exists()
+
+    def test_purge_partial_oserror_reports_failed_count(self, client, monkeypatch):
+        sid = str(uuid.uuid4())
+        v1 = _register(sid)
+        v2 = _register(sid)
+        first_vid, second_vid = sorted([v1, v2])
+        _make_session(sid=sid, status="COMPLETED", approve_gates=(1, 2, 3), vid=v1)
+        real_unlink = os.unlink
+
+        def flaky_unlink(path, *, dir_fd=None):
+            if path == f"{first_vid}.json":
+                raise PermissionError(13, "Permission denied", path)
+            return real_unlink(path, dir_fd=dir_fd)
+
+        monkeypatch.setattr("swarm.evidence.os.unlink", flaky_unlink)
+        resp = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence",
+            json_body={"deleted_by": "carol", "reason": "Retention expired"},
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "deleted_count": 1,
+            "vault_ids": [second_vid],
+            "failed_count": 1,
+        }
+        assert _vault_path(first_vid).exists()
+        assert not _vault_path(second_vid).exists()
 
     @pytest.mark.parametrize(
         ("status", "gates"),
         [
             ("WAITING_HUMAN_GATE_2", (1,)),
             ("WAITING_HUMAN_GATE_3", (1, 2)),
+            ("RUNNING_PHASE_1", ()),
             ("RUNNING_PHASE_2", (1,)),
             ("RUNNING_PHASE_3", (1, 2)),
+            ("ERROR_PHASE_2", (1,)),
+            ("ERROR_PHASE_3", (1, 2)),
+            ("QA_REJECTED_PHASE_2", (1,)),
+            ("QA_REJECTED_PHASE_3", (1, 2)),
         ],
     )
     def test_mid_review_and_running_refused_409(self, client, status, gates):
@@ -426,10 +615,10 @@ class TestBulkRetentionPurge:
         vid = _register(sid)
         _make_session(sid=sid, status=status, approve_gates=gates, vid=vid)
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence",
-            params={"deleted_by": "bob", "reason": "Retention purge"},
-            headers=AUTH,
+            json_body={"deleted_by": "bob", "reason": "Retention purge"},
         )
         assert resp.status_code == 409
         assert _vault_path(vid).exists()
@@ -440,23 +629,23 @@ class TestBulkRetentionPurge:
         vid = _register(sid)
         _make_session(sid=sid, status="COMPLETED", approve_gates=(1, 2, 3), vid=vid)
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence",
-            params={"deleted_by": "carol", "reason": reason},
-            headers=AUTH,
+            json_body={"deleted_by": "carol", "reason": reason},
         )
         assert resp.status_code == 422
         assert _vault_path(vid).exists()
 
     def test_legacy_import_bound_in_parameters_is_deleted(self, client):
-        sid = "00000000-0000-4000-8000-123456789012"
+        sid = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
         vid = _register(None, metadata={"parameters": {"session_id": sid}})
         _make_session(sid=sid, status="COMPLETED", approve_gates=(1, 2, 3))
 
-        resp = client.delete(
+        resp = _delete(
+            client,
             f"/api/sessions/{sid}/evidence",
-            params={"deleted_by": "carol", "reason": "Client offboarding"},
-            headers=AUTH,
+            json_body={"deleted_by": "carol", "reason": "Client offboarding"},
         )
         assert resp.status_code == 200
         assert resp.json() == {"deleted_count": 1, "vault_ids": [vid]}
@@ -472,43 +661,70 @@ class TestAuthAndOriginChecks:
         monkeypatch.setenv(reviewer_tokens.ENV_VAR, str(tokens_file))
 
         sid = str(uuid.uuid4())
-        vid = _register(sid)
+        v1 = _register(sid)
+        v2 = _register(sid)
         _make_session(sid=sid, status="WAITING_HUMAN_GATE_1")
 
         # Single delete: missing token -> 401
-        r = client.delete(
-            f"/api/sessions/{sid}/evidence/{vid}",
-            params={"deleted_by": "Bob Reviewer"},
-            headers=AUTH,
+        r = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence/{v1}",
+            json_body={"deleted_by": "Bob Reviewer"},
         )
         assert r.status_code == 401
         assert r.json()["code"] == "reviewer_token_missing"
 
         # Single delete: mismatched name -> 403
-        r = client.delete(
-            f"/api/sessions/{sid}/evidence/{vid}",
-            params={"deleted_by": "Someone Else"},
+        r = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence/{v1}",
+            json_body={"deleted_by": "Someone Else"},
             headers={**AUTH, "X-Reviewer-Token": token},
         )
         assert r.status_code == 403
         assert r.json()["code"] == "reviewer_name_mismatch"
 
         # Bulk purge: missing token -> 401
-        r = client.delete(
+        r = _delete(
+            client,
             f"/api/sessions/{sid}/evidence",
-            params={"deleted_by": "Bob Reviewer", "reason": "Cleanup"},
-            headers=AUTH,
+            json_body={"deleted_by": "Bob Reviewer", "reason": "Cleanup"},
         )
         assert r.status_code == 401
         assert r.json()["code"] == "reviewer_token_missing"
 
+        # Bulk purge: mismatched name -> 403
+        r = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence",
+            json_body={"deleted_by": "Someone Else", "reason": "Cleanup"},
+            headers={**AUTH, "X-Reviewer-Token": token},
+        )
+        assert r.status_code == 403
+        assert r.json()["code"] == "reviewer_name_mismatch"
+
         # Single delete with valid token succeeds & stamps authenticated
-        r = client.delete(
-            f"/api/sessions/{sid}/evidence/{vid}",
-            params={"deleted_by": "Bob Reviewer"},
+        r = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence/{v1}",
+            json_body={"deleted_by": "Bob Reviewer"},
             headers={**AUTH, "X-Reviewer-Token": token},
         )
         assert r.status_code == 204
+        detail = client.get(f"/api/sessions/{sid}", headers=AUTH).json()
+        last = detail["approval_trail"][-1]
+        assert last["human"] == "Bob Reviewer"
+        assert last["identity_source"] == "authenticated"
+
+        # Bulk purge with valid token succeeds & stamps authenticated
+        r = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence",
+            json_body={"reason": "Final cleanup"},
+            headers={**AUTH, "X-Reviewer-Token": token},
+        )
+        assert r.status_code == 200
+        assert r.json() == {"deleted_count": 1, "vault_ids": [v2]}
         detail = client.get(f"/api/sessions/{sid}", headers=AUTH).json()
         last = detail["approval_trail"][-1]
         assert last["human"] == "Bob Reviewer"
@@ -520,14 +736,16 @@ class TestAuthAndOriginChecks:
         _make_session(sid=sid, status="WAITING_HUMAN_GATE_1")
         headers = {**AUTH, "Origin": "https://evil.example"}
 
-        r1 = client.delete(
+        r1 = _delete(
+            client,
             f"/api/sessions/{sid}/evidence/{vid}",
-            params={"deleted_by": "alice"},
+            json_body={"deleted_by": "alice"},
             headers=headers,
         )
-        r2 = client.delete(
+        r2 = _delete(
+            client,
             f"/api/sessions/{sid}/evidence",
-            params={"deleted_by": "alice", "reason": "Cleanup"},
+            json_body={"deleted_by": "alice", "reason": "Cleanup"},
             headers=headers,
         )
         assert r1.status_code == 403 and r1.json()["code"] == "origin_not_allowed"
@@ -567,6 +785,37 @@ class TestDraftSessionDeleteCleanup:
         assert resp.status_code == 204
         assert _vault_path(vid).exists()
 
+    def test_missing_session_does_not_delete_vault_records(self, client):
+        ghost_sid = str(uuid.uuid4())
+        orphan_vid = _register(ghost_sid)
+
+        resp = client.delete(
+            f"/api/sessions/{ghost_sid}",
+            params={"deleted_by": "alice"},
+            headers=AUTH,
+        )
+        assert resp.status_code == 204
+        assert _vault_path(orphan_vid).exists()
+
+    def test_vault_cleanup_failure_returns_500_and_removes_flow(self, client):
+        sid = str(uuid.uuid4())
+        _register(sid)
+        _make_session(sid=sid, status="WAITING_HUMAN_GATE_1")
+        assert get_flow(sid) is not None
+
+        with patch(
+            "api.routers.sessions.EvidenceAssuranceProtocol.delete_session_records",
+            side_effect=OSError("disk error"),
+        ):
+            resp = client.delete(
+                f"/api/sessions/{sid}",
+                params={"deleted_by": "alice"},
+                headers=AUTH,
+            )
+        assert resp.status_code == 500
+        assert "failed to delete" in resp.json()["detail"].lower()
+        assert get_flow(sid) is None
+
 
 class TestEvidenceCliAndHelpers:
     def test_delete_session_records_rejects_blank(self):
@@ -581,7 +830,11 @@ class TestEvidenceCliAndHelpers:
         other_vid = _register(other)
         unbound_vid = _register(None)
 
-        env = {**os.environ, "PYTHONPATH": "src"}
+        env = {
+            **os.environ,
+            "PYTHONPATH": "src",
+            "SESSIONS_PATH": session_manager.SESSIONS_PATH,
+        }
         proc = subprocess.run(
             [sys.executable, "-m", "swarm.evidence", "delete-session", sid],
             cwd=str(Path(__file__).resolve().parents[1]),
@@ -591,11 +844,79 @@ class TestEvidenceCliAndHelpers:
             check=True,
         )
         data = json.loads(proc.stdout)
-        assert data == {"deleted_count": 2, "vault_ids": sorted([v1, v2])}
+        assert data == {
+            "deleted_count": 2,
+            "vault_ids": sorted([v1, v2]),
+            "failed_count": 0,
+        }
+        assert "not recorded in the approval trail" in proc.stderr.lower()
         assert not _vault_path(v1).exists()
         assert not _vault_path(v2).exists()
         assert _vault_path(other_vid).exists()
         assert _vault_path(unbound_vid).exists()
+
+    @pytest.mark.parametrize("flag", ["--help", "-h"])
+    def test_cli_delete_session_help(self, flag):
+        env = {**os.environ, "PYTHONPATH": "src"}
+        proc = subprocess.run(
+            [sys.executable, "-m", "swarm.evidence", "delete-session", flag],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0
+        assert "usage:" in (proc.stdout + proc.stderr).lower()
+
+    def test_cli_delete_session_rejects_unknown_flag(self):
+        env = {**os.environ, "PYTHONPATH": "src"}
+        proc = subprocess.run(
+            [sys.executable, "-m", "swarm.evidence", "delete-session", "--bogus"],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode != 0
+
+    def test_cli_delete_session_refuses_active_session_without_force(self):
+        sid = str(uuid.uuid4())
+        vid = _register(sid)
+        _make_session(
+            sid=sid, status="WAITING_HUMAN_GATE_2", approve_gates=(1,), vid=vid
+        )
+
+        env = {
+            **os.environ,
+            "PYTHONPATH": "src",
+            "SESSIONS_PATH": session_manager.SESSIONS_PATH,
+        }
+        refused = subprocess.run(
+            [sys.executable, "-m", "swarm.evidence", "delete-session", sid],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert refused.returncode != 0
+        assert _vault_path(vid).exists()
+        assert "--force" in (refused.stdout + refused.stderr)
+
+        forced = subprocess.run(
+            [sys.executable, "-m", "swarm.evidence", "delete-session", "--force", sid],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(forced.stdout) == {
+            "deleted_count": 1,
+            "vault_ids": [vid],
+            "failed_count": 0,
+        }
+        assert "not recorded in the approval trail" in forced.stderr.lower()
+        assert not _vault_path(vid).exists()
 
     def test_cli_delete_session_missing_arg_fails(self):
         env = {**os.environ, "PYTHONPATH": "src"}

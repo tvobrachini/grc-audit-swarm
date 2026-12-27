@@ -1,11 +1,13 @@
 import base64
 import datetime
+import errno
 import hashlib
 import hmac
 import json
 import logging
 import os
 import re
+import stat
 import tempfile
 import uuid
 from collections.abc import Iterable
@@ -852,59 +854,148 @@ class EvidenceAssuranceProtocol:
             return None
 
     @staticmethod
+    def _delete_record_in_dir(
+        dir_fd: int, vault_id: str, *, session_id: str
+    ) -> dict[str, str] | None:
+        """Delete one vault record relative to an open vault ``dir_fd``.
+
+        Uses ``O_NOFOLLOW``, verifies the open fd is a regular file, reads its
+        binding from that exact fd without decrypting, and confirms ``lstat``
+        matches ``(st_dev, st_ino)`` before unlinking. Propagates ``OSError``
+        only when ``unlink`` itself fails (other than ``FileNotFoundError``).
+        """
+        name = f"{vault_id}.json"
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(name, flags, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                logger.warning("Refusing to delete symlinked vault entry %s", vault_id)
+                return None
+            logger.warning("Vault record %s could not be opened: %s", vault_id, exc)
+            return None
+        try:
+            st_open = os.fstat(fd)
+            if not stat.S_ISREG(st_open.st_mode):
+                logger.warning(
+                    "Refusing to delete non-regular vault entry %s", vault_id
+                )
+                return None
+            try:
+                with os.fdopen(os.dup(fd), "r", encoding="utf-8") as f:
+                    record = json.load(f)
+            except (OSError, ValueError, RecursionError) as exc:
+                logger.warning("Vault record %s could not be read: %s", vault_id, exc)
+                return None
+            if not isinstance(record, dict):
+                return None
+            bound = record_session_id(record)
+            if bound is None or bound != session_id or "[REDACTED]" in bound:
+                return None
+            digest = str(record.get("hmac_sha256") or record.get("sha256") or "")
+            try:
+                st_cur = os.lstat(name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                return None
+            if (st_cur.st_dev, st_cur.st_ino) != (st_open.st_dev, st_open.st_ino):
+                logger.warning(
+                    "Refusing to delete vault entry %s: replaced during inspection",
+                    vault_id,
+                )
+                return None
+            try:
+                os.unlink(name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                return None
+            return {"vault_id": vault_id, "digest": digest}
+        finally:
+            os.close(fd)
+
+    @staticmethod
     def delete_record(vault_id: str, *, session_id: str) -> dict[str, str] | None:
         """Delete a single vault record explicitly bound to ``session_id``.
 
         Returns ``{"vault_id": vault_id, "digest": digest}`` on deletion, or
-        ``None`` if the ID is malformed, the file is missing/symlinked/unreadable,
-        unbound (legacy), or bound to a different session. Never decrypts the
-        payload so retention/deletion still works without ``VAULT_ENCRYPTION_KEY``.
+        ``None`` if the session ID is blank, the vault ID is malformed, the
+        file is missing/symlinked/non-regular/unreadable, unbound (legacy),
+        bound to a redacted/ambiguous session ID, or bound to a different
+        session. Never decrypts the payload so retention/deletion still works
+        without ``VAULT_ENCRYPTION_KEY``.
         """
-        if not session_id or not _UUID_RE.fullmatch(vault_id or ""):
+        if (
+            not isinstance(session_id, str)
+            or not session_id.strip()
+            or not _UUID_RE.fullmatch(vault_id or "")
+        ):
             return None
-        base = os.path.realpath(EvidenceAssuranceProtocol._evidence_dir())
-        raw_path = os.path.join(base, f"{vault_id}.json")
-        if os.path.islink(raw_path):
-            logger.warning("Refusing to delete symlinked vault entry %s", vault_id)
-            return None
-        path = os.path.normpath(os.path.realpath(raw_path))
-        if not path.startswith(base + os.sep):
-            return None
-        record = _stored_record(vault_id)
-        if not record:
-            return None
-        bound = record_session_id(record)
-        if bound is None or bound not in (session_id, _redact_account_ids(session_id)):
-            return None
-        digest = str(record.get("hmac_sha256") or record.get("sha256") or "")
+        evidence_dir = EvidenceAssuranceProtocol._evidence_dir()
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
         try:
-            os.unlink(path)
-        except FileNotFoundError:
+            dir_fd = os.open(evidence_dir, dir_flags)
+        except (FileNotFoundError, NotADirectoryError):
             return None
-        return {"vault_id": vault_id, "digest": digest}
+        try:
+            return EvidenceAssuranceProtocol._delete_record_in_dir(
+                dir_fd, vault_id, session_id=session_id
+            )
+        finally:
+            os.close(dir_fd)
 
     @staticmethod
-    def delete_session_records(session_id: str) -> list[dict[str, str]]:
+    def delete_session_records(
+        session_id: str,
+        *,
+        failed: list[dict[str, str]] | None = None,
+    ) -> list[dict[str, str]]:
         """Delete every UUID vault record explicitly bound to ``session_id``.
 
-        Unbound legacy records and records bound to other sessions are never
-        deleted. Returns a list of ``{"vault_id": ..., "digest": ...}`` sorted
-        by ``vault_id``.
+        Unbound legacy records, redacted session bindings, and records bound to
+        other sessions are never deleted. Continues past per-file ``OSError``s,
+        logging each unlink and failure; when ``failed`` is provided, each
+        failed record is appended as ``{"vault_id": ..., "error": ...}``.
+        Returns a list of ``{"vault_id": ..., "digest": ...}`` sorted by
+        ``vault_id``.
         """
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("session_id must be a non-empty string")
         evidence_dir = EvidenceAssuranceProtocol._evidence_dir()
-        if not os.path.isdir(evidence_dir):
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        try:
+            dir_fd = os.open(evidence_dir, dir_flags)
+        except (FileNotFoundError, NotADirectoryError):
             return []
         deleted: list[dict[str, str]] = []
-        for name in sorted(os.listdir(evidence_dir)):
-            if not name.endswith(".json") or not _UUID_RE.fullmatch(name[:-5]):
-                continue
-            removed = EvidenceAssuranceProtocol.delete_record(
-                name[:-5], session_id=session_id
-            )
-            if removed is not None:
-                deleted.append(removed)
+        try:
+            for name in sorted(os.listdir(dir_fd)):
+                if not name.endswith(".json") or not _UUID_RE.fullmatch(name[:-5]):
+                    continue
+                vault_id = name[:-5]
+                try:
+                    removed = EvidenceAssuranceProtocol._delete_record_in_dir(
+                        dir_fd, vault_id, session_id=session_id
+                    )
+                except OSError as exc:
+                    logger.warning(
+                        "Failed to delete vault record %s for session %s: %s",
+                        vault_id,
+                        session_id,
+                        exc,
+                    )
+                    if failed is not None:
+                        failed.append({"vault_id": vault_id, "error": str(exc)})
+                    continue
+                if removed is not None:
+                    logger.info(
+                        "Unlinked vault record %s (digest=%s) for session %s",
+                        removed["vault_id"],
+                        removed["digest"],
+                        session_id,
+                    )
+                    deleted.append(removed)
+        finally:
+            os.close(dir_fd)
         return deleted
 
     @staticmethod
@@ -1233,27 +1324,109 @@ def incomplete_collections(
     return statuses
 
 
+def _cli_check_session_deletable(session_id: str, *, force: bool) -> None:
+    """Refuse offline deletion of an active mid-review session unless forced."""
+    import sys
+
+    from swarm import session_manager
+    from swarm.trail import approvals_in_force
+
+    try:
+        with open(session_manager.SESSIONS_PATH, "r", encoding="utf-8") as f:
+            sessions = json.load(f)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        if not force:
+            sys.exit(
+                f"Could not read sessions file at {session_manager.SESSIONS_PATH} "
+                f"({exc}); pass --force to override."
+            )
+        return
+    if not isinstance(sessions, dict):
+        return
+    data = sessions.get(session_id)
+    if not isinstance(data, dict):
+        return
+    snapshot = data.get("state_snapshot") or {}
+    if not isinstance(snapshot, dict):
+        snapshot = {}
+    status = str(snapshot.get("status") or data.get("status") or "")
+    trail = snapshot.get("approval_trail") or []
+    artifacts = {
+        k: snapshot.get(k) for k in ("racm_plan", "working_papers", "final_report")
+    }
+    in_force = (
+        approvals_in_force(trail, artifacts) if isinstance(trail, list) else frozenset()
+    )
+    phase = (
+        1
+        if "1" in status
+        else 2
+        if "2" in status
+        else 3
+        if ("3" in status or status == "COMPLETED")
+        else 0
+    )
+    if status != "COMPLETED" and (bool(in_force) or phase > 1) and not force:
+        sys.exit(
+            f"Refusing to delete evidence for active session {session_id} "
+            f"(status={status or 'unknown'}, approvals_in_force={sorted(in_force)}). "
+            "Pass --force to override."
+        )
+
+
 if __name__ == "__main__":
     import sys
 
+    usage = (
+        "usage: python -m swarm.evidence "
+        "{migrate-digests | delete-session [--force] <session_id>}"
+    )
     args = sys.argv[1:]
+    if args in (["--help"], ["-h"]):
+        print(usage)
+        sys.exit(0)
     if args == ["migrate-digests"]:
         logging.basicConfig(level=logging.INFO)
         result = EvidenceAssuranceProtocol.migrate_legacy_digests()
         print(json.dumps(result))
         sys.exit(1 if result["failed"] else 0)
-    if len(args) == 2 and args[0] == "delete-session" and args[1].strip():
+    if args and args[0] == "delete-session":
+        rest = args[1:]
+        if rest in (["--help"], ["-h"]):
+            print(usage)
+            sys.exit(0)
+        force = False
+        positional: list[str] = []
+        for token in rest:
+            if token == "--force":
+                force = True
+            elif token.startswith("-"):
+                sys.exit(usage)
+            else:
+                positional.append(token)
+        if len(positional) != 1 or not positional[0].strip():
+            sys.exit(usage)
+        target_session = positional[0]
+        _cli_check_session_deletable(target_session, force=force)
+        print(
+            "WARNING: offline deletion is not recorded in the approval trail.",
+            file=sys.stderr,
+        )
         logging.basicConfig(level=logging.INFO)
-        deleted = EvidenceAssuranceProtocol.delete_session_records(args[1])
+        failed: list[dict[str, str]] = []
+        deleted = EvidenceAssuranceProtocol.delete_session_records(
+            target_session, failed=failed
+        )
         print(
             json.dumps(
                 {
                     "deleted_count": len(deleted),
                     "vault_ids": [d["vault_id"] for d in deleted],
+                    "failed_count": len(failed),
                 }
             )
         )
-        sys.exit(0)
-    sys.exit(
-        "usage: python -m swarm.evidence {migrate-digests | delete-session <session_id>}"
-    )
+        sys.exit(1 if failed else 0)
+    sys.exit(usage)
