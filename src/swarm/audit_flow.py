@@ -503,8 +503,8 @@ class AuditFlow:
         extra: dict[str, str] = (
             {"review_decisions_required": "true"} if require_review_decisions else {}
         )
-        if period_clean:
-            extra["audit_period"] = period_clean
+        # Always seal audit_period (even "") so editing state later cannot invent one.
+        extra["audit_period"] = period_clean
         if self_review:
             extra["self_review"] = "true"
             extra["self_review_reason"] = reason_clean

@@ -172,7 +172,9 @@ class TestAuditPeriodField:
 
         blank_flow = AuditFlow()
         blank_flow.record_preparer(PREPARER)
-        assert "audit_period" not in blank_flow.state.approval_trail[0]
+        assert blank_flow.state.approval_trail[0]["audit_period"] == ""
+        blank_flow.state.audit_period = "TAMPERED-2099"
+        assert blank_flow.audit_period() == ""
 
     def test_prompt_inputs_and_planning_yaml_include_audit_period(self):
         assert "Audit period: Q1 2026." in scope_string("S3", "ctx", ["CIS"], "Q1 2026")
@@ -749,6 +751,7 @@ class TestReviewHardeningFixes:
             ("[DRAFT] ", 4000, ""),
             ("![a", 10000, " [DRAFT]"),
             ("![a] ", 10000, " [DRAFT]"),
+            ("`a ", 10000, ""),
         ],
     )
     def test_strip_draft_wording_linear_scaling(self, unit, count, suffix):
@@ -797,6 +800,7 @@ class TestReviewHardeningFixes:
         # Legacy audit whose audit_created entry lacks audit_period falls back to state.
         legacy_flow = AuditFlow()
         legacy_flow.record_preparer(PREPARER)
+        legacy_flow.state.approval_trail[0].pop("audit_period", None)
         legacy_flow.state.audit_period = "LEGACY-2024"
         assert legacy_flow.audit_period() == "LEGACY-2024"
 
@@ -805,6 +809,25 @@ class TestReviewHardeningFixes:
             theme="IAM", business_context="SaaS", audit_period="  " + ("A" * 200) + "  "
         )
         assert req.audit_period == "A" * 200
+
+        # 201 non-whitespace chars must fail request validation (422).
+        from pydantic import ValidationError as PydanticValidationError
+
+        with pytest.raises(PydanticValidationError):
+            CreateSessionRequest(
+                theme="IAM", business_context="SaaS", audit_period="A" * 201
+            )
+        r_too_long = api_client.post(
+            "/api/sessions",
+            headers=AUTH,
+            json={
+                "theme": "S3",
+                "business_context": "Fintech",
+                "prepared_by": PREPARER,
+                "audit_period": "A" * 201,
+            },
+        )
+        assert r_too_long.status_code == 422
 
         # Response models tolerate legacy >200 char audit_period without failing.
         long_period = "P" * 250
@@ -1077,3 +1100,69 @@ class TestReviewHardeningFixes:
         new_dec_props = {p["name"]: p["value"] for p in new_dec_entry["props"]}
         assert "decision-superseded" not in new_dec_props
         assert "[SUPERSEDED]" not in new_dec_entry["description"]
+
+    def test_final_surgical_review_fixes(self):
+        from api.exports import sanitize_report
+        from swarm.report_text import strip_draft_wording
+
+        # Item 3: unchanged lines are preserved verbatim (no space/punct collapsing).
+        unchanged = "\n".join(
+            [
+                "`chmod 600 .env`  !",
+                "run ./x.sh  --flag  ?",
+                "assert a != b  ;",
+            ]
+        )
+        assert strip_draft_wording(unchanged) == unchanged
+
+        # Item 4: inline code spans, mid-sentence DRAFT, lowercase/mid-sentence
+        # draft report, and factual "(proposed)" are preserved verbatim.
+        factual = "\n".join(
+            [
+                "The status is `DRAFT` here.",
+                "The access policy is still DRAFT and unapproved.",
+                "We reviewed the vendor's draft report last week.",
+                "We reviewed the vendor's Draft Report last week.",
+                "Implemented new control (proposed) for Q2.",
+            ]
+        )
+        assert strip_draft_wording(factual) == factual
+
+        # Item 4 + 5: label-position DRAFT, Draft Audit Report heading,
+        # trailing Gate 3 suffix after rating, and tab-indented triple backticks.
+        mixed = "\n".join(
+            [
+                "# Draft Audit Report",
+                "DRAFT Executive Summary",
+                "Proposed High (draft for Gate 3)",
+                "Proposed High (draft for Gate 3).",
+                "Proposed High [DRAFT]",
+                "Proposed as a control deficiency: approved.",
+                "\t```python",
+                "DRAFT not swallowed by tab-indented backticks",
+                "```markdown",
+                "\t```",
+                "[DRAFT] inside real space-indented fence",
+                "```",
+                "After tab block: [DRAFT] note",
+            ]
+        )
+        cleaned = strip_draft_wording(mixed)
+        assert "# Audit Report" in cleaned
+        assert "Executive Summary" in cleaned
+        assert "Proposed High" not in cleaned
+        assert "Evaluated as a control deficiency: approved." in cleaned
+        assert "Recorded as a control deficiency" not in cleaned
+        assert "not swallowed by tab-indented backticks" in cleaned
+        assert "DRAFT not swallowed" not in cleaned
+        assert "[DRAFT] inside real space-indented fence" in cleaned
+        assert "After tab block: note" in cleaned
+
+        # Item 6: nested/malformed markdown image payloads cannot survive live.
+        for payload in (
+            "!![a](b)(https://evil.example/x)",
+            "![a[b]c](https://evil.example/x)",
+            "!<img src=x>[alt](https://evil.example/x)",
+        ):
+            out = sanitize_report(payload)
+            assert "![" not in out.replace(r"\![", "")

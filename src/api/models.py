@@ -48,7 +48,7 @@ def _identity_field() -> Any:
 class CreateSessionRequest(BaseModel):
     theme: str
     business_context: str
-    audit_period: str = ""
+    audit_period: str = Field(default="", max_length=200)
     frameworks: list[str] = list(DEFAULT_FRAMEWORKS)
     name: str | None = None
     # Identity of the preparer (declared, or from the reviewer token); the

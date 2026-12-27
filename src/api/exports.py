@@ -77,7 +77,11 @@ _HTML_IMG = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
 def sanitize_report(text: str) -> str:
     """Strip Markdown / HTML images from model-written report text."""
     text = _MD_IMAGE.sub("[Image removed for security]", text)
-    return _HTML_IMG.sub("[Image removed for security]", text)
+    text = _HTML_IMG.sub("[Image removed for security]", text)
+    # Escape any remaining `![` so nested/malformed image syntax such as
+    # `!![a](b)(https://evil/x)` or `![a[b]c](https://evil/x)` cannot survive
+    # as a live Markdown image.
+    return text.replace("![", r"\![")
 
 
 @dataclass(frozen=True)

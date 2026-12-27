@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 _LEADING_WS_RE = re.compile(r"^[ \t]*")
-_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _BLOCKQUOTE_RE = re.compile(r"^[ \t]{0,3}>")
 _LIST_ITEM_RE = re.compile(r"^[ \t]+(?:[-*+]|\d+[.)])[ \t]+")
 _BARE_STUB_RE = re.compile(r"^(?:#{1,6}|[-*+]|\d+[.)])$")
@@ -39,18 +39,88 @@ def _collapse_md_image_gaps(body: str) -> str:
     return "".join(out)
 
 
-def _recorded_as(match: re.Match[str]) -> str:
-    prefix = "Recorded as " if match.group(1)[0].isupper() else "recorded as "
+def _split_inline_code(text: str) -> list[tuple[bool, str]]:
+    """Split a line into alternating `(is_code, segment)` chunks in linear time."""
+    if "`" not in text:
+        return [(False, text)]
+    segments: list[tuple[bool, str]] = []
+    failed_lens: set[int] = set()
+    n = len(text)
+    i = 0
+    plain_start = 0
+    while i < n:
+        if text[i] != "`":
+            i += 1
+            continue
+        tick_end = i
+        while tick_end < n and text[tick_end] == "`":
+            tick_end += 1
+        tick_len = tick_end - i
+        if tick_len in failed_lens:
+            i = tick_end
+            continue
+        j = tick_end
+        found = -1
+        while j < n:
+            if text[j] != "`":
+                j += 1
+                continue
+            close_end = j
+            while close_end < n and text[close_end] == "`":
+                close_end += 1
+            if close_end - j == tick_len:
+                found = close_end
+                break
+            j = close_end
+        if found != -1:
+            if i > plain_start:
+                segments.append((False, text[plain_start:i]))
+            segments.append((True, text[i:found]))
+            i = found
+            plain_start = found
+        else:
+            failed_lens.add(tick_len)
+            i = tick_end
+    if plain_start < n:
+        segments.append((False, text[plain_start:]))
+    return segments
+
+
+def _evaluated_as(match: re.Match[str]) -> str:
+    prefix = "Evaluated as " if match.group(1)[0].isupper() else "evaluated as "
     return prefix + match.group(2)
 
+
+# Patterns applied only at the start of a line's body (segment 0) so mid-sentence
+# factual prose like "the vendor's draft report" or "The policy is still DRAFT"
+# is preserved verbatim.
+_LINE_START_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"^((?:#{1,6}[ \t]+)?)Draft[ \t]+Audit[ \t]+Report\b"),
+        r"\1Audit Report",
+    ),
+    (
+        re.compile(r"^((?:#{1,6}[ \t]+)?)Draft[ \t]+Report\b"),
+        r"\1Audit Report",
+    ),
+    (
+        re.compile(
+            r"^(#{1,6}[ \t]+[^(\n]{1,200}?)[ \t]{0,4}\([ \t]{0,4}proposed[ \t]{0,4}\)",
+            re.IGNORECASE,
+        ),
+        r"\1",
+    ),
+)
+
+_LINE_START_DRAFT_RE = re.compile(
+    r"^((?:(?:#{1,6}|[-*+])[ \t]+)?(?:Status:[ \t]+)?)DRAFT(?![\w\-/.=*])"
+)
 
 # Ordered from most specific phrase to broadest token so surrounding prose is
 # preserved cleanly without leaving dangling punctuation or mangling words like
 # "drafted" / "drafting" / "withdrawn". Patterns avoid unanchored leading `\s*`
 # and unbounded wildcards to guarantee linear-time matching on untrusted text.
-_DRAFT_REPLACEMENTS: tuple[tuple[re.Pattern[str], str | object], ...] = (
-    (re.compile(r"\bDraft[ \t]+Audit[ \t]+Report\b", re.IGNORECASE), "Audit Report"),
-    (re.compile(r"\bDraft[ \t]+Report\b", re.IGNORECASE), "Audit Report"),
+_INLINE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str | object], ...] = (
     (
         re.compile(
             r"\b(is|are)[ \t]+(?:(?:labelled|labeled)[ \t]+as[ \t]+)?proposed[ \t]+"
@@ -161,6 +231,8 @@ _DRAFT_REPLACEMENTS: tuple[tuple[re.Pattern[str], str | object], ...] = (
         ),
         "",
     ),
+    (re.compile(r"\[[ \t]{0,4}DRAFT[ \t]{0,4}\]"), ""),
+    (re.compile(r"\([ \t]{0,4}DRAFT[ \t]{0,4}\)"), ""),
     (
         re.compile(
             r"\bproposed[ \t]+(on[ \t]+the[ \t]+[^,.\n\s]+(?:[ \t]+[^,.\n\s]+){0,8}"
@@ -184,7 +256,7 @@ _DRAFT_REPLACEMENTS: tuple[tuple[re.Pattern[str], str | object], ...] = (
             r"Significant[ \t]+Deficiency|Material[ \t]+Weakness))\b",
             re.IGNORECASE,
         ),
-        _recorded_as,
+        _evaluated_as,
     ),
     (re.compile(r"\bProposed[ \t]+rating\b"), "Rating"),
     (re.compile(r"\bproposed[ \t]+rating\b"), "rating"),
@@ -192,16 +264,30 @@ _DRAFT_REPLACEMENTS: tuple[tuple[re.Pattern[str], str | object], ...] = (
         re.compile(
             r"\bproposed[ \t]+(?=(?:Critical|High|Medium|Low|Not[ \t]+a[ \t]+deficiency|"
             r"Control[ \t]+Deficiency|Significant[ \t]+Deficiency|Material[ \t]+Weakness)"
-            r"(?![-\w])(?=[.,;:)\n]|$))",
+            r"(?![-\w])[ \t]*(?:[.,;:)\n]|$))",
             re.IGNORECASE,
         ),
         "",
     ),
     (re.compile(r"\bNone[ \t]+proposed\."), "None recorded."),
-    (re.compile(r"\([ \t]{0,4}proposed[ \t]{0,4}\)", re.IGNORECASE), ""),
-    (re.compile(r"\[[ \t]{0,4}DRAFT[ \t]{0,4}\]"), ""),
-    (re.compile(r"\([ \t]{0,4}DRAFT[ \t]{0,4}\)"), ""),
-    (re.compile(r"(?<![\w\-/.=*])DRAFT(?![\w\-/.=*])"), ""),
+    (
+        re.compile(
+            r"(\b(?:deficiency|rating|evaluation|classification|finding|"
+            r"Critical|High|Medium|Low|Control[ \t]+Deficiency|"
+            r"Significant[ \t]+Deficiency|Material[ \t]+Weakness))[ \t]{0,4}"
+            r"\([ \t]{0,4}proposed[ \t]{0,4}\)",
+            re.IGNORECASE,
+        ),
+        r"\1",
+    ),
+    (
+        re.compile(
+            r"\([ \t]{0,4}proposed[ \t]{0,4}\)(?=[ \t]{0,4}[(\[])",
+            re.IGNORECASE,
+        ),
+        "",
+    ),
+    (re.compile(r"(?<=!)DRAFT(?=\[)"), ""),
 )
 
 
@@ -210,7 +296,8 @@ def strip_draft_wording(text: str) -> str:
 
     Pure string transform applied at export time so stored artifacts stay
     immutable (ADR-011). Preserves line breaks, indentation, fenced/indented
-    code blocks, blockquotes, and markdown structure.
+    code blocks, inline code spans, blockquotes, unchanged lines, and markdown
+    structure.
     """
     out_lines: list[str] = []
     fence_char: str | None = None
@@ -218,7 +305,7 @@ def strip_draft_wording(text: str) -> str:
     for line in text.splitlines():
         if fence_char is not None:
             out_lines.append(line)
-            stripped = line.lstrip(" \t")
+            stripped = line.lstrip(" ")
             if (
                 len(line) - len(stripped) <= 3
                 and stripped.startswith(fence_char * fence_len)
@@ -248,23 +335,36 @@ def strip_draft_wording(text: str) -> str:
         indent_match = _LEADING_WS_RE.match(line)
         indent = indent_match.group(0) if indent_match else ""
         orig_body = line[len(indent) :]
-        body = orig_body
-        for pattern, replacement in _DRAFT_REPLACEMENTS:
-            body = pattern.sub(replacement, body)  # type: ignore[arg-type]
-
-        if body != orig_body:
-            body = _MULTI_WS_RE.sub(" ", body)
-            body = _WS_BEFORE_PUNCT_RE.sub(r"\1", body)
-            body = _DUP_COMMA_RE.sub(",", body)
-            body = _COMMA_BEFORE_PUNCT_RE.sub("", body)
-            body = _collapse_md_image_gaps(body)
-            body = body.strip(" \t")
-            if not body or _BARE_STUB_RE.match(body):
+        parts: list[str] = []
+        changed = False
+        for idx, (is_code, seg) in enumerate(_split_inline_code(orig_body)):
+            if is_code:
+                parts.append(seg)
                 continue
-        else:
-            body = _MULTI_WS_RE.sub(" ", body)
-            body = _WS_BEFORE_PUNCT_RE.sub(r"\1", body)
-            body = body.rstrip()
+            cleaned_seg = seg
+            if idx == 0:
+                for pattern, replacement in _LINE_START_REPLACEMENTS:
+                    cleaned_seg = pattern.sub(replacement, cleaned_seg)
+            for pattern, replacement in _INLINE_REPLACEMENTS:
+                cleaned_seg = pattern.sub(replacement, cleaned_seg)  # type: ignore[arg-type]
+            if idx == 0:
+                cleaned_seg = _LINE_START_DRAFT_RE.sub(r"\1", cleaned_seg)
+            if cleaned_seg != seg:
+                changed = True
+            parts.append(cleaned_seg)
 
+        if not changed:
+            out_lines.append(line)
+            continue
+
+        body = "".join(parts)
+        body = _MULTI_WS_RE.sub(" ", body)
+        body = _WS_BEFORE_PUNCT_RE.sub(r"\1", body)
+        body = _DUP_COMMA_RE.sub(",", body)
+        body = _COMMA_BEFORE_PUNCT_RE.sub("", body)
+        body = _collapse_md_image_gaps(body)
+        body = body.strip(" \t")
+        if not body or _BARE_STUB_RE.match(body):
+            continue
         out_lines.append((indent + body).rstrip())
     return "\n".join(out_lines)
