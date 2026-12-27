@@ -6,6 +6,7 @@ import {
   MAX_SELF_REVIEW_REASON,
   selfReviewReasonProblem,
 } from "@/api/selfReview";
+import { useAppConfig } from "@/hooks/useAppConfig";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
 import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
@@ -48,6 +49,12 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   const selfReviewId = useId();
   const selfReviewReasonId = useId();
   const selfReviewErrorId = useId();
+  const scopeConfirmId = useId();
+  const { data: config, isPending: configPending, isError: configError } = useAppConfig();
+  const scopeConfirmationRequired =
+    configError || config?.scope_confirmation_required === true;
+  const [scopeConfirmed, setScopeConfirmed] = useState(false);
+  const scopeConfirmationMissing = scopeConfirmationRequired && !scopeConfirmed;
   const selfReviewProblem = selfReview ? selfReviewReasonProblem(selfReviewReason) : null;
   const reportFailure = useReportFailure({ name: theme }, "Open + New to try again.");
   const { token, setToken } = useReviewerIdentity();
@@ -73,6 +80,9 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
         ...(selfReview
           ? { self_review: true, self_review_reason: selfReviewReason.trim() }
           : {}),
+        ...(scopeConfirmationRequired
+          ? { scope_no_client_data_confirmed: scopeConfirmed }
+          : {}),
       };
       return scopeFile
         ? api.sessions.createWithDocument(body, scopeFile)
@@ -81,6 +91,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
     onSuccess: (_, __, submitted) => {
       qc.invalidateQueries({ queryKey: ["sessions"] });
       clearDrafts(DRAFT_KEY, submitted);
+      setScopeConfirmed(false);
     },
     onError: (error) => reportFailure("Launching the audit", error),
   });
@@ -302,6 +313,35 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               ))}
             </div>
           </div>
+
+          {scopeConfirmationRequired && (
+            <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] p-3">
+              <div className="flex items-start gap-2">
+                <input
+                  id={scopeConfirmId}
+                  type="checkbox"
+                  required
+                  checked={scopeConfirmed}
+                  onChange={(e) => setScopeConfirmed(e.target.checked)}
+                  className="mt-0.5 accent-violet-600"
+                />
+                <div>
+                  <label
+                    htmlFor={scopeConfirmId}
+                    className="block text-xs font-medium text-[var(--color-text-primary)]"
+                  >
+                    I confirm the scope text and uploaded document contain no
+                    unmasked client data
+                  </label>
+                  <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">
+                    {configError
+                      ? "Required because runtime configuration could not be loaded; scope text and uploaded documents may be sent to the Planning model."
+                      : "Required because demo mode and client-evidence sharing are off: scope text and uploaded documents are sent to the Planning model."}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="mt-6 flex justify-end gap-2">
@@ -312,7 +352,8 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
             Cancel
           </button>
           <button
-            onClick={() =>
+            onClick={() => {
+              if (configPending || scopeConfirmationMissing) return;
               // Only while the dialog is still open: do not pull a reviewer who
               // left it away from what they are reading.
               mutation.mutate(undefined, {
@@ -322,13 +363,15 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
                   onCreated(session.session_id);
                   onClose();
                 },
-              })
-            }
+              });
+            }}
             disabled={
               !theme.trim() ||
               (!context.trim() && !scopeFile) ||
               !preparedBy.trim() ||
               selfReviewProblem !== null ||
+              configPending ||
+              scopeConfirmationMissing ||
               documentTooLarge ||
               launching
             }

@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -32,6 +32,12 @@ from swarm.evidence import (
     unverified_findings,
 )
 from swarm.linters import LintReport, LintViolation
+from swarm.masking import (
+    MaskingSession,
+    masking_context,
+    normalize_mask_terms,
+    should_mask,
+)
 from swarm.prompt_inputs import (  # noqa: F401 (re-exported for backwards compat)
     deficiency_scale_for_scope,
     deficiency_scale_guidance,
@@ -284,6 +290,8 @@ class AuditFlow:
         # Stored artifacts this version cannot read, by field: absent from the
         # state, but the trail is still verified against them.
         self.unreadable_artifacts: dict[str, Any] = {}
+        # Shared within-audit placeholder table when outbound LLM masking is active.
+        self._masking_session: MaskingSession | None = None
 
     def _commit_status(self) -> None:
         """When a phase ends, its last step: actions are possible from here on."""
@@ -461,6 +469,8 @@ class AuditFlow:
         self_review: bool = False,
         self_review_reason: str = "",
         audit_period: str = "",
+        scope_no_client_data_confirmed: bool = False,
+        mask_terms: Sequence[str] = (),
     ) -> None:
         """Set the audit's preparer and record it as the trail's first entry.
 
@@ -478,9 +488,15 @@ class AuditFlow:
         refused rather than silently ignored, and the two-person rule applies
         unchanged.
 
+        ``scope_no_client_data_confirmed`` and ``mask_terms`` record the
+        preparer's scope declaration and custom outbound masking terms; only
+        the confirmation flag and ``mask_terms_count`` enter the trail (raw
+        client terms are never placed in the approval trail).
+
         Raises:
             ValueError: if ``prepared_by`` is blank, a preparer is already set,
-                or the self-review flag/reason combination is not acceptable.
+                the self-review flag/reason combination is not acceptable, or
+                ``scope_no_client_data_confirmed`` / ``mask_terms`` is invalid.
         """
         prepared_by = _require_identity(prepared_by, "prepared_by")
         identity_source = _identity_source(identity_source)
@@ -490,9 +506,12 @@ class AuditFlow:
             raise ValueError("prepared_by is already set for this audit")
         if not isinstance(self_review, bool):
             raise ValueError("self_review must be a boolean")
+        if not isinstance(scope_no_client_data_confirmed, bool):
+            raise ValueError("scope_no_client_data_confirmed must be a boolean")
         problem = self_review_reason_problem(self_review_reason, self_review)
         if problem:
             raise ValueError(problem)
+        normalized_terms = normalize_mask_terms(mask_terms)
         reason_clean = self_review_reason.strip() if self_review else ""
         period_clean = audit_period.strip()
         self.state.prepared_by = prepared_by
@@ -500,6 +519,8 @@ class AuditFlow:
             self.state.audit_period = period_clean
         self.state.self_review = self_review
         self.state.self_review_reason = reason_clean
+        self.state.scope_no_client_data_confirmed = scope_no_client_data_confirmed
+        self.state.mask_terms = normalized_terms
         extra: dict[str, str] = (
             {"review_decisions_required": "true"} if require_review_decisions else {}
         )
@@ -508,6 +529,10 @@ class AuditFlow:
         if self_review:
             extra["self_review"] = "true"
             extra["self_review_reason"] = reason_clean
+        extra["scope_no_client_data_confirmed"] = (
+            "true" if scope_no_client_data_confirmed else "false"
+        )
+        extra["mask_terms_count"] = str(len(normalized_terms))
         self.state.review_decisions_required = require_review_decisions
         self._stamp_trail(
             "Audit created",
@@ -1370,6 +1395,14 @@ class AuditFlow:
             )
         return LintReport(ran=False)
 
+    def _phase_masking_session(self, source: str) -> MaskingSession | None:
+        if not should_mask(source=source, mask_terms=self.state.mask_terms):
+            return None
+        terms = tuple(normalize_mask_terms(self.state.mask_terms))
+        if self._masking_session is None or self._masking_session.mask_terms != terms:
+            self._masking_session = MaskingSession(mask_terms=terms)
+        return self._masking_session
+
     def _run_crew_with_qa(
         self,
         phase: int,
@@ -1427,7 +1460,11 @@ class AuditFlow:
                 if phase == 2 and attempt == 1:
                     # Before the crew runs: it can fail after it has read AWS.
                     self._keep_evidence_source(source)
-                with prompts_hold(source):
+                mask_session = self._phase_masking_session(source)
+                gen_run.prompts_masked = (
+                    mask_session is not None and not gen_run.demo_mode
+                )
+                with prompts_hold(source), masking_context(mask_session):
                     result = build_crew().kickoff(inputs=inputs)
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic

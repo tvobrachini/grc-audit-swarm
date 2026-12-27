@@ -251,6 +251,9 @@ export interface AppConfig {
   demo_mode: boolean;
   /** True when the server requires per-reviewer tokens (ADR-012). */
   reviewer_tokens?: boolean;
+  allow_client_evidence?: boolean;
+  scope_confirmation_required?: boolean;
+  mask_llm_prompts?: string;
 }
 
 export interface EvidenceCheck {
@@ -446,6 +449,7 @@ export interface CreateSessionBody {
   /** Explicit self-review mode (ADR-015); off by default. */
   self_review?: boolean;
   self_review_reason?: string;
+  scope_no_client_data_confirmed?: boolean;
 }
 
 export const api = {
@@ -471,6 +475,12 @@ export const api = {
       }
       if (body.self_review_reason) {
         form.append("self_review_reason", body.self_review_reason);
+      }
+      if (body.scope_no_client_data_confirmed !== undefined) {
+        form.append(
+          "scope_no_client_data_confirmed",
+          body.scope_no_client_data_confirmed ? "true" : "false"
+        );
       }
       form.append("document", document);
       // No Content-Type header: the browser sets the multipart boundary.

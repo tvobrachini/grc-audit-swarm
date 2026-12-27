@@ -453,6 +453,7 @@ class TestLoneSurrogates:
             "theme": "AWS S3",
             "business_context": "Fintech",
             "prepared_by": "J. Rivera",
+            "scope_no_client_data_confirmed": True,
         }
         body[field] = ["CIS \ud800"] if field == "frameworks" else "CIS \ud800"
 

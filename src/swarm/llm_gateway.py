@@ -22,9 +22,10 @@ from typing import Any, NoReturn, TypeVar
 from urllib.parse import quote, unquote
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from swarm.client_evidence import refuse_client_evidence
+from swarm.masking import MaskingSession, current_masking_session, should_mask
 from swarm.model_routing import (
     ModelSpec,
     accepts_temperature,
@@ -66,6 +67,7 @@ class LLMCallReceipt:
     timestamp: str
     served_model: str = ""  # model name in the provider's reply, if it gave one
     tokens_estimated: bool = False  # the provider left out a token count
+    masked: bool = False  # outbound prompt passed through a MaskingSession
 
 
 _PROVIDER_CONFIG: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -239,6 +241,29 @@ def _http_error_text(response: httpx.Response, api_key: str | None, url: str) ->
     )
 
 
+class MaskingRequiredError(RuntimeError):
+    """Raised instead of sending an unmasked prompt when masking is required."""
+
+
+def _validate_json_reply(
+    response_model: type[T],
+    validation_json: str,
+    mask_session: MaskingSession | None,
+) -> T:
+    try:
+        return response_model.model_validate_json(validation_json)
+    except ValidationError as exc:
+        if mask_session is not None:
+            safe_errors = mask_session.mask(
+                exc.json(include_input=False, include_url=False, include_context=False)
+            )
+            raise LLMResponseError(
+                f"Model reply failed schema validation for {response_model.__name__}: "
+                f"{safe_errors}"
+            ) from None
+        raise
+
+
 def _raise_cut_off(model_id: str, max_tokens: int | None) -> NoReturn:
     limit = (
         f"the max_tokens limit of {max_tokens}"
@@ -274,10 +299,23 @@ class ZeroFrameworkLLMGateway:
     ) -> T:
         """Call ``spec.model_id`` enforcing ``response_model`` JSON schema and record an LLMCallReceipt."""
         t0 = time.monotonic()
+        if self._completion_fn is None:
+            refuse_client_evidence()
+        mask_session = current_masking_session()
+        if mask_session is None and should_mask():
+            raise MaskingRequiredError(
+                "Outbound prompt masking is required for the active evidence source "
+                "or MASK_LLM_PROMPTS setting, but no masking_context is active."
+            )
+        # Mask user_prompt first so JSON resource names extracted from it propagate to system_prompt.
+        sent_user = mask_session.mask(user_prompt) if mask_session else user_prompt
+        sent_system = (
+            mask_session.mask(system_prompt) if mask_session else system_prompt
+        )
         schema_json = json.dumps(
             response_model.model_json_schema(), sort_keys=True, separators=(",", ":")
         )
-        combined_prompt = f"{system_prompt}\n---\n{user_prompt}"
+        combined_prompt = f"{sent_system}\n---\n{sent_user}"
         prompt_hash = _sha256_text(combined_prompt)
         schema_hash = _sha256_text(schema_json)
 
@@ -288,30 +326,56 @@ class ZeroFrameworkLLMGateway:
         if self._completion_fn is not None:
             result = self._completion_fn(
                 spec=spec,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
+                system_prompt=sent_system,
+                user_prompt=sent_user,
                 response_model=response_model,
             )
             if isinstance(result, response_model):
-                parsed = result
-                raw_json_str = parsed.model_dump_json()
+                raw_json_str = result.model_dump_json()
+                parsed = (
+                    _validate_json_reply(
+                        response_model,
+                        mask_session.unmask_json(raw_json_str),
+                        mask_session,
+                    )
+                    if mask_session
+                    else result
+                )
             elif isinstance(result, dict):
-                parsed = response_model.model_validate(result)
                 raw_json_str = json.dumps(result, sort_keys=True)
+                parsed = (
+                    _validate_json_reply(
+                        response_model,
+                        mask_session.unmask_json(raw_json_str),
+                        mask_session,
+                    )
+                    if mask_session
+                    else response_model.model_validate(result)
+                )
             else:
                 raw_json_str = str(result)
-                parsed = response_model.model_validate_json(raw_json_str)
+                validation_json = (
+                    mask_session.unmask_json(raw_json_str)
+                    if mask_session
+                    else raw_json_str
+                )
+                parsed = _validate_json_reply(
+                    response_model, validation_json, mask_session
+                )
         else:
             raw_json_str, in_tok, out_tok, served_model = self._invoke_httpx(
                 spec=spec,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
+                system_prompt=sent_system,
+                user_prompt=sent_user,
                 schema_json=schema_json,
                 api_key=api_key,
                 base_url=base_url,
                 timeout=timeout,
             )
-            parsed = response_model.model_validate_json(raw_json_str)
+            validation_json = (
+                mask_session.unmask_json(raw_json_str) if mask_session else raw_json_str
+            )
+            parsed = _validate_json_reply(response_model, validation_json, mask_session)
 
         tokens_estimated = not (in_tok and out_tok)
         in_tok = in_tok or max(1, len(combined_prompt) // 4)
@@ -343,6 +407,7 @@ class ZeroFrameworkLLMGateway:
             timestamp=datetime.datetime.now(datetime.UTC).isoformat(),
             served_model=served_model,
             tokens_estimated=tokens_estimated,
+            masked=mask_session is not None,
         )
         self.receipts.append(receipt)
         return parsed

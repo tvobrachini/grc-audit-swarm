@@ -50,6 +50,7 @@ class GenerationRun(BaseModel):
     # None for runs recorded before these fields existed.
     evidence_source: str = ""
     client_evidence_allowed: bool | None = None
+    prompts_masked: bool = False
     # "running" | "qa_approved" | "qa_rejected" | "error"
     outcome: str = "running"
     # Audit Factory telemetry (Model SoD, Deterministic Linters D1-D14, Cascade Tier)
@@ -126,3 +127,8 @@ class AuditState(BaseModel):
     # rule) for every audit created before this field existed.
     self_review: bool = False
     self_review_reason: str = ""
+
+    # Outbound LLM prompt masking terms (normalized, never placed in trail entries)
+    # and preparer confirmation that scope/documents hold no unmasked client data.
+    mask_terms: list[str] = Field(default_factory=list)
+    scope_no_client_data_confirmed: bool = False

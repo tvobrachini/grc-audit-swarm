@@ -170,6 +170,7 @@ def test_create_with_pdf(client):
             "business_context": "Fintech",
             "frameworks": ["COSO", "SOC 2"],
             "prepared_by": "preparer",
+            "scope_no_client_data_confirmed": "true",
         },
         files={
             "document": (
@@ -195,7 +196,11 @@ def test_create_with_text_and_default_frameworks(client):
     r = client.post(
         "/api/sessions/with-document",
         headers=AUTH,
-        data={"theme": "IAM", "prepared_by": "preparer"},
+        data={
+            "theme": "IAM",
+            "prepared_by": "preparer",
+            "scope_no_client_data_confirmed": "true",
+        },
         files={"document": ("scope.txt", b"IAM users and roles", "text/plain")},
     )
     assert r.status_code == 201, r.text
@@ -214,7 +219,11 @@ def test_lone_surrogate_in_a_document_is_replaced(client):
         r = client.post(
             "/api/sessions/with-document",
             headers=AUTH,
-            data={"theme": "IAM", "prepared_by": "preparer"},
+            data={
+                "theme": "IAM",
+                "prepared_by": "preparer",
+                "scope_no_client_data_confirmed": "true",
+            },
             files={"document": ("scope.pdf", b"x", "application/pdf")},
         )
     assert r.status_code == 201, r.text
@@ -226,7 +235,11 @@ def test_unsupported_document_is_415_and_creates_nothing(client):
     r = client.post(
         "/api/sessions/with-document",
         headers=AUTH,
-        data={"theme": "IAM", "prepared_by": "preparer"},
+        data={
+            "theme": "IAM",
+            "prepared_by": "preparer",
+            "scope_no_client_data_confirmed": "true",
+        },
         files={"document": ("scope.exe", b"MZ\x90\x00", "application/octet-stream")},
     )
     assert r.status_code == 415

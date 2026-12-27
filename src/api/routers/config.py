@@ -2,7 +2,9 @@ from fastapi import APIRouter, Depends
 
 from api import reviewer_tokens
 from api.auth import ReviewerIdentity, reviewer_identity
+from swarm.client_evidence import client_evidence_allowed
 from swarm.demo import demo_mode_enabled
+from swarm.masking import masking_mode
 
 router = APIRouter()
 
@@ -14,9 +16,14 @@ def get_config() -> dict:
     ``reviewer_tokens``: whether reviewer actions need an ``X-Reviewer-Token``
     (``REVIEWER_TOKENS_FILE`` is set; ADR-012).
     """
+    demo = demo_mode_enabled()
+    allow_client = client_evidence_allowed()
     return {
-        "demo_mode": demo_mode_enabled(),
+        "demo_mode": demo,
         "reviewer_tokens": reviewer_tokens.configured_path() is not None,
+        "allow_client_evidence": allow_client,
+        "scope_confirmation_required": not demo and not allow_client,
+        "mask_llm_prompts": masking_mode(),
     }
 
 
