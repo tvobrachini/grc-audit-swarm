@@ -296,6 +296,22 @@ class TestSecurityHubSummary:
         )
         assert "truncated" in summary
 
+    def test_first_line_states_each_filter_comparison(self):
+        summary = build_securityhub_summary(
+            parse_asff_records([]),
+            filters=build_securityhub_filters(
+                product_name="Inspector", compliance_status="FAILED"
+            ),
+            truncated=False,
+            region="us-east-1",
+        )
+        assert summary.split("\n")[0] == (
+            "AWS Security Hub findings import (GetFindings, region: us-east-1, "
+            "filters: ComplianceStatus EQUALS 'FAILED', "
+            "ProductName EQUALS 'Inspector', RecordState EQUALS 'ACTIVE', "
+            "WorkflowStatus NOT_EQUALS 'SUPPRESSED')"
+        )
+
 
 class FakePaginator:
     def __init__(self, pages):

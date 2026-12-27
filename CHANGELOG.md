@@ -14,6 +14,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Removed unused code**
 - Deleted the optional System-1 decision engine (`src/swarm/decision_engine.py`) and its `typesafe` extra, the unused sampling tables and seeded selection, the PoLL jury and cross-family selector helpers, the unused probe, line-indexed quote, surgical-retry, research-hint and state-machine alias helpers, and the unused frontend CSS and API wrappers. The AICPA minimum sample-size floor, model-family detection and disjoint-family check stay.
 
+**Statements in evidence and reports**
+- The first line of a Security Hub evidence record states how each filter compares, such as `WorkflowStatus NOT_EQUALS 'SUPPRESSED'`. It showed only the value, so a report could say that the import held suppressed findings only. Records stored before this version keep the old line.
+
 **Client evidence and models**
 - Evidence from a real AWS account or a scanner file goes to a model only with `ALLOW_CLIENT_EVIDENCE_TO_LLM=1`. Without it, Fieldwork stops in `ERROR_PHASE_2` before AWS or the file is read, and Reporting on such evidence stops too. The gateway checks again before every request. This applies to local models as well.
 - Demo mode, the AWS emulator and the evaluation harness need no setting. AWS counts as simulated only if every service uses one local endpoint that reports the account ID of moto or LocalStack.
