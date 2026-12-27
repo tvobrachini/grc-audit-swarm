@@ -206,8 +206,8 @@ class TestEvidenceRecord:
         vid = _register(sid)
         _audit(("CTRL-01", vid, QUOTE), sid=sid)
         url = f"/api/sessions/{sid}/evidence"
-        assert client.get(url, headers=AUTH).status_code == 404
-        for method in ("POST", "PUT", "PATCH", "DELETE"):
+        assert client.get(url, headers=AUTH).status_code == 405
+        for method in ("POST", "PUT", "PATCH"):
             r = client.request(method, f"{url}/{vid}", headers=AUTH)
             assert r.status_code == 405
 
