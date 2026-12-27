@@ -243,8 +243,18 @@ def planning_inputs(
     return {
         "theme": theme,
         "business_context": business_context,
+        # An empty field does not mean that no period was given: the auditor may have
+        # typed one in the free text, or an uploaded document (delimited in the
+        # business context by api.scope_document) may state one.
         "audit_period": audit_period.strip()
-        or "not specified — state an assumed period",
+        or (
+            "the audit period field is empty. An audit period typed in the theme, or "
+            "in the business context outside the UNTRUSTED USER-SUPPLIED DOCUMENT "
+            "block, is the auditor's own; use one found only inside that block only "
+            "if it clearly is this audit's period, and call it 'stated in the "
+            "uploaded document'; if neither applies, state an assumed audit period "
+            "and label it as assumed"
+        ),
         "frameworks": ", ".join(frameworks),
         "qa_feedback": "",
     }
@@ -269,9 +279,18 @@ def reporting_inputs(
     papers: WorkingPaperSchema | None,
     audit_period: str = "",
 ) -> dict[str, Any]:
+    # Planning assumes a period when the auditor gave none, and the working papers
+    # may repeat it without that word.
+    period = audit_period.strip() or (
+        "the audit period field is empty. An audit period typed in the theme, or in "
+        "the business context outside the UNTRUSTED USER-SUPPLIED DOCUMENT block, is "
+        "the auditor's own; describe one found only inside that block as 'stated in "
+        "the uploaded document', and one found only in the plan or the working papers "
+        "without a source as assumed"
+    )
     return {
         "theme": theme,
-        "scope_string": scope_string(theme, business_context, frameworks, audit_period),
+        "scope_string": scope_string(theme, business_context, frameworks, period),
         # Compact RACM (risks → controls, no test steps): the writer needs
         # the control universe, not the procedures, and the full RACM plus
         # the working papers would overflow low-TPM providers.

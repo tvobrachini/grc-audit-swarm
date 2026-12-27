@@ -735,8 +735,9 @@ def build_securityhub_summary(
     """
     filter_desc = clean_field(
         ", ".join(
-            f"{name}={[c['Value'] for c in conds]}"
+            f"{name} {c['Comparison']} {c['Value']!r}"
             for name, conds in sorted(filters.items())
+            for c in conds
         ),
         1024,
     )
