@@ -8,6 +8,7 @@ import hmac
 import io
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -234,6 +235,7 @@ class TestAwsIdentityHelper:
             "1234 5678 9012",
             "not-an-account",
             "123456789012\n",
+            "\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff19\uff10\uff11\uff12",
         ],
     )
     def test_invalid_expected_account_id_rejected_without_echoing(self, bad):
@@ -748,6 +750,17 @@ class TestApiAndExports:
         assert wp_info["Expected AWS account fingerprint"] == expected_fp
         assert wp_info["Observed AWS account fingerprint"] == observed_fp
 
+        # A check that could not cover the whole Prowler file says so.
+        part = replace(
+            ctx, aws_account_fingerprint="", account_check_result="credentials_only"
+        )
+        assert "Observed AWS account fingerprint: Not established" in report_markdown(
+            report, trail, part
+        )
+        assert _xlsx_info_dict(racm_xlsx(racm, part))[
+            "Observed AWS account fingerprint"
+        ].startswith("Not established")
+
         # Empty fingerprints are omitted from exports.
         empty_ctx = ExportContext(
             session_id="sess-fp-2",
@@ -1039,12 +1052,41 @@ class TestScannerFileAccount:
     @pytest.mark.parametrize(
         "name", ["prowler_ocsf_sample.json", "prowler_legacy_sample.json"]
     )
-    def test_file_from_the_expected_account_matches(self, live, monkeypatch, name):
-        monkeypatch.setenv("PROWLER_FINDINGS_PATH", str(FIXTURES / name))
+    @pytest.mark.parametrize("skipped", [False, True])
+    def test_file_from_the_expected_account_matches_if_all_of_it_was_read(
+        self, live, monkeypatch, tmp_path, name, skipped
+    ):
+        records = json.loads((FIXTURES / name).read_text())
+        file = tmp_path / "scan.json"
+        # The last record of both samples is one the parser skips.
+        file.write_text(json.dumps(records if skipped else records[:-1]))
+        monkeypatch.setenv("PROWLER_FINDINGS_PATH", str(file))
         flow = self._bound()
         crew = _run_phase_2(flow, FIXTURE_ACCOUNT)
-        assert _results(flow) == ["matched"]
+        assert _results(flow) == ["credentials_only" if skipped else "matched"]
         crew.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "arn, result",
+        [
+            (f"arn:aws:iam::{OTHER_ACCOUNT}:user/x", "scanner_file_mismatch"),
+            (f"arn:aws:iam::{FIXTURE_ACCOUNT}:user/x", "credentials_only"),
+            ("arn:aws:iam::aws:policy/ReadOnlyAccess", "credentials_only"),
+            ("arn:aws:s3:::a-bucket", "credentials_only"),
+        ],
+    )
+    def test_arn_of_a_finding_without_an_account(
+        self, live, monkeypatch, tmp_path, arn, result
+    ):
+        records = json.loads((FIXTURES / "prowler_legacy_sample.json").read_text())[:1]
+        del records[0]["AccountId"]
+        records[0]["ResourceArn"] = arn
+        file = tmp_path / "scan.json"
+        file.write_text(json.dumps(records))
+        monkeypatch.setenv("PROWLER_FINDINGS_PATH", str(file))
+        flow = self._bound()
+        _run_phase_2(flow, FIXTURE_ACCOUNT)
+        assert _results(flow) == [result]
 
     @pytest.mark.parametrize(
         "name, path",
@@ -1064,7 +1106,7 @@ class TestScannerFileAccount:
     def test_one_finding_decides(
         self, live, monkeypatch, tmp_path, caplog, name, path, account, result
     ):
-        records = json.loads((FIXTURES / name).read_text())
+        records = json.loads((FIXTURES / name).read_text())[:-1]
         target = records[1]
         for key in path[:-1]:
             target = target[key]
@@ -1174,7 +1216,7 @@ class TestTrailAndKey:
         crew = _run_phase_2(flow, OTHER_ACCOUNT)
         crew.assert_not_called()
         assert flow.state.status == AuditStatus.ERROR_PHASE_2.value
-        assert _results(flow) == ["error"]
+        assert _results(flow) == []  # nothing is added to a broken trail
         assert "does not verify" in (flow.state.qa_rejection_reason or "")
 
     @pytest.mark.parametrize("new_key", [None, "x"])
@@ -1190,7 +1232,7 @@ class TestTrailAndKey:
             monkeypatch.delenv("VAULT_ENCRYPTION_KEY")
         crew = _run_phase_2(flow, TEST_ACCOUNT)
         crew.assert_not_called()
-        assert _results(flow) == ["error"]
+        assert _results(flow) == ([] if new_key else ["error"])
         assert "VAULT_ENCRYPTION_KEY" in (flow.state.qa_rejection_reason or "")
 
     def test_mismatch_mentions_a_changed_key(self):

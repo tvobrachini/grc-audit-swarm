@@ -90,6 +90,10 @@ def _load(session_id: str) -> tuple[AuditFlow, ExportContext, dict[str, Any]]:
         aws_account_fingerprint=aws_identity.observed_account_fingerprint(
             flow.state.approval_trail
         ),
+        account_check_result=str(
+            aws_identity.latest_account_check(flow.state.approval_trail).get("result")
+            or ""
+        ),
         self_review=flow.self_review_enabled(),
         self_review_reason=flow.self_review_reason(),
     )

@@ -585,6 +585,9 @@ def _not_saved() -> HTTPException:
 def _action(session_id: str) -> Iterator[AuditFlow]:
     """The flow, locked for one human action, which is undone if anything raises.
 
+    409 if the trail does not verify: every action adds to it, and an entry on a
+    broken chain (for example under another key) would break it for good.
+
     Submit a phase only after this block: by then the action is saved, so an
     error must not undo it, and the job takes the lock itself.
     """
@@ -595,6 +598,10 @@ def _action(session_id: str) -> Iterator[AuditFlow]:
             raise HTTPException(
                 status_code=409,
                 detail=f"Cannot change the audit while a phase runs (status={status})",
+            )
+        if problem := flow.trail_problem():
+            raise HTTPException(
+                status_code=409, detail=f"Nothing was changed. {problem}"
             )
         before = flow.state.model_copy(deep=True)
         try:

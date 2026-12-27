@@ -1,5 +1,6 @@
 """An audit stays usable after a restart, a failed job, a failed save or bad stored data."""
 
+import base64
 import json
 import threading
 import uuid
@@ -26,7 +27,9 @@ from api.job_store import (
 )
 from api.routers import exports, sessions
 from swarm import session_manager
+from swarm import trail as audit_trail
 from swarm.audit_flow import AuditFlow
+from swarm.aws_identity import account_fingerprint
 from swarm.evidence import EvidenceAssuranceProtocol
 from swarm.schema import QA_PushbackSchema
 from swarm.state import repository
@@ -77,11 +80,11 @@ def _result(phase, qa=APPROVED):
     return crew_result(phase, qa, PHASES[phase]["make"]())
 
 
-def _audit(phase: int, *, qa=APPROVED, running: bool = False) -> str:
+def _audit(phase: int, *, qa=APPROVED, running: bool = False, bound: str = "") -> str:
     """A stored audit at gate ``phase``, QA-rejected there, or still running it."""
     flow = AuditFlow()
     flow.state.theme = "AWS S3"
-    flow.record_preparer("Pat")
+    flow.record_preparer("Pat", expected_account_fingerprint=bound)
     flow.begin_phase_1()
     for n in range(1, phase + 1):
         if n > 1:
@@ -610,3 +613,184 @@ def test_unreadable_sessions_file_does_not_stop_startup(app, monkeypatch):
     monkeypatch.setattr(session_manager, "_read_file", read)
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
+
+
+# ── The trail and its key ────────────────────────────────────────────────────
+
+KEY_1, KEY_2 = (base64.urlsafe_b64encode(c * 32).decode() for c in (b"1", b"2"))
+ACCOUNT, OTHER_ACCOUNT = "111122223333", "444455556666"
+
+
+def _set_key(monkeypatch, key: str | None) -> None:
+    if key:
+        monkeypatch.setenv("VAULT_ENCRYPTION_KEY", key)
+    else:
+        monkeypatch.delenv("VAULT_ENCRYPTION_KEY", raising=False)
+
+
+@pytest.fixture
+def aws(monkeypatch):
+    """Fieldwork would read a real account: ``aws.Account``."""
+    monkeypatch.setenv("ALLOW_CLIENT_EVIDENCE_TO_LLM", "1")
+    monkeypatch.delenv("PROWLER_FINDINGS_PATH", raising=False)
+    identity = {"Account": ACCOUNT}
+    sts = MagicMock()
+    sts.get_caller_identity.return_value = identity
+    with (
+        patch("swarm.audit_flow.collected_evidence_source", return_value="client"),
+        patch("swarm.aws_identity.boto3.client", return_value=sts),
+    ):
+        yield identity
+
+
+def _checks(sid: str) -> list[str]:
+    return [
+        e["result"]
+        for e in _stored(sid)["approval_trail"]
+        if e["action"] == "aws_account_checked"
+    ]
+
+
+TO_FIELDWORK = {
+    "retry fieldwork": (2, REJECTED, "retry", {"phase": 2}),
+    "return at gate 2": (2, APPROVED, "return", {"phase": 2, "notes": "Redo"}),
+    "return at gate 3": (
+        3,
+        APPROVED,
+        "return",
+        {"phase": 2, "gate": 3, "notes": "Redo"},
+    ),
+}
+
+
+@pytest.mark.parametrize("action", ACTIONS | TO_FIELDWORK)
+def test_action_under_another_key_changes_nothing(
+    client, executor, monkeypatch, action
+):
+    phase, qa, path, body = (ACTIONS | TO_FIELDWORK)[action]
+    _set_key(monkeypatch, KEY_1)
+    sid = _audit(phase, qa=qa)
+    before = Path(session_manager.SESSIONS_PATH).read_text()
+    _set_key(monkeypatch, KEY_2)
+    for restart in (False, True):
+        if restart:
+            remove_flow(sid)
+        refused = _act(client, sid, path, **body)
+        assert refused.status_code == 409
+        assert set(refused.json()) == {"detail"}
+        assert "set the previous key again" in refused.json()["detail"]
+    assert Path(session_manager.SESSIONS_PATH).read_text() == before
+    executor.submit.assert_not_called()
+
+    _set_key(monkeypatch, KEY_1)
+    assert _act(client, sid, path, **body).status_code in (200, 201)
+    assert _detail(client, sid)["trail_verification"]["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "key, other, refused",
+    [(KEY_1, KEY_2, True), (KEY_1, None, False), (None, KEY_1, False)],
+    ids=["replaced", "removed", "added"],
+)
+def test_bound_audit_continues_once_the_key_is_restored(
+    client, executor, monkeypatch, aws, key, other, refused
+):
+    _set_key(monkeypatch, key)
+    sid = _audit(1, bound=account_fingerprint(ACCOUNT))
+    _set_key(monkeypatch, other)
+    first = _act(client, sid, "approve", gate_number=1)
+    if refused:
+        assert first.status_code == 409
+        again: tuple = ("approve", {"gate_number": 1})
+    else:
+        assert first.status_code == 200
+        _run_job(executor, 2, [_result(2)])
+        assert _stored(sid)["status"] == "ERROR_PHASE_2"
+        again = ("retry", {"phase": 2})
+
+    _set_key(monkeypatch, key)
+    assert _act(client, sid, again[0], **again[1]).status_code == 200
+    _run_job(executor, 2, [_result(2)])
+    assert _stored(sid)["status"] == "WAITING_HUMAN_GATE_2"
+    assert _checks(sid)[-1] == "matched"
+
+
+def _edit_stored(monkeypatch, sid: str, edit: str) -> None:
+    """Unbind a stored audit without the key and without touching the anchor."""
+    data = session_manager._load()
+    snapshot = data[sid]["state_snapshot"]
+    bare = [
+        {k: v for k, v in e.items() if k not in audit_trail._HASH_FIELDS}
+        for e in snapshot["approval_trail"]
+    ]
+    bare[0]["expected_account_fingerprint"] = ""
+    snapshot["expected_account_fingerprint"] = ""
+    if edit == "stripped":
+        trail = bare
+    elif edit == "emptied":
+        trail = []
+    else:
+        trail = []
+        with monkeypatch.context() as m:
+            m.delenv("VAULT_ENCRYPTION_KEY", raising=False)
+            for entry in bare:
+                audit_trail.append_entry(trail, entry)
+    snapshot["approval_trail"] = trail
+    session_manager._save(data)
+    remove_flow(sid)  # the API restarts
+
+
+@pytest.mark.parametrize("key", [KEY_1, None], ids=["keyed", "unkeyed"])
+@pytest.mark.parametrize("edit", ["stripped", "recomputed", "emptied"])
+def test_edited_trail_cannot_unbind_an_audit(
+    client, executor, monkeypatch, aws, key, edit
+):
+    _set_key(monkeypatch, key)
+    bound = account_fingerprint(ACCOUNT)
+    aws["Account"] = OTHER_ACCOUNT
+
+    sid = _audit(1, bound=bound)
+    _edit_stored(monkeypatch, sid, edit)
+    before = _stored(sid)
+    assert _act(client, sid, "approve", gate_number=1).status_code == 409
+    assert _stored(sid) == before
+    executor.submit.assert_not_called()
+
+    # Edited after the approval: the check before the crew finds it.
+    sid = _audit(2, running=True, bound=bound)
+    _edit_stored(monkeypatch, sid, edit)
+    flow = repository.FlowRepository().load(sid).flow
+    crew, _ = run_phase(flow, 2, [_result(2)])
+    crew.kickoff.assert_not_called()
+    assert flow.state.status == "ERROR_PHASE_2"
+    assert "does not verify" in flow.state.qa_rejection_reason
+    assert flow.state.approval_trail == _stored(sid)["approval_trail"]
+
+
+@pytest.mark.parametrize(
+    "case", ["old trail", "key added", "key removed", "anchor behind", "no anchor"]
+)
+def test_healthy_trail_is_not_refused(client, executor, monkeypatch, aws, case):
+    _set_key(monkeypatch, KEY_1 if case == "key removed" else None)
+    sid = _audit(1)
+    old_anchors = session_manager._load_anchors()
+    if case == "old trail":  # from before hash chaining and anchors
+        _edit_stored(monkeypatch, sid, "stripped")
+    if case in ("old trail", "no anchor"):
+        session_manager._save({}, session_manager._anchors_path())
+    if case in ("key added", "key removed"):
+        _set_key(monkeypatch, KEY_1 if case == "key added" else None)
+
+    def step(path, job, **body):
+        assert _act(client, sid, path, **body).status_code == 200
+        if case == "anchor behind":  # stopped between the two writes
+            session_manager._save(old_anchors, session_manager._anchors_path())
+        _run_job(executor, job, [_result(job)])
+
+    step("approve", 2, gate_number=1)
+    assert _checks(sid) == ["observed"]
+    step("return", 2, phase=2, notes="Redo")
+    assert _checks(sid) == ["observed", "observed"]
+    assert _stored(sid)["status"] == "WAITING_HUMAN_GATE_2"
+    step("approve", 3, gate_number=2)
+    assert _stored(sid)["status"] == "WAITING_HUMAN_GATE_3"

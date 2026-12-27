@@ -34,7 +34,9 @@ ACCOUNT_FINGERPRINT_KEY_LABEL = (
     b"grc-audit-swarm/aws-account-fingerprint/hmac-sha256/v1"
 )
 
-_RAW_ACCOUNT_ID_RE = re.compile(r"^(?:\d{12}|\d{4}-\d{4}-\d{4})$")
+_RAW_ACCOUNT_ID_RE = re.compile(r"^(?:[0-9]{12}|[0-9]{4}-[0-9]{4}-[0-9]{4})$")
+# The account in an ARN, if it has one: S3 buckets have none, AWS-owned resources "aws".
+_ARN_ACCOUNT_RE = re.compile(r"arn:[^:]*:[^:]*:[^:]*:([0-9]{12}):")
 _FINGERPRINT_RE = re.compile(r"^(?:sha256|hmac-sha256):[0-9a-f]{16}$")
 
 _STS_CONFIG = Config(
@@ -207,27 +209,35 @@ def fetch_caller_account_fingerprint(sts_client: Any = None) -> str:
 def check_scanner_accounts(expected: str, scan: ProwlerParseResult) -> str:
     """Result of comparing a Prowler file's findings with the expected account.
 
-    ``matched`` if every finding names that account, ``credentials_only`` if some
-    name none. The caller's credentials say nothing about whose file it is.
+    ``matched`` if every record is a finding that names that account,
+    ``credentials_only`` if some name none or could not be parsed. The caller's
+    credentials say nothing about whose file it is. The ARN of a finding without
+    an account can only show that it is from another one.
 
     Raises:
         AccountFingerprintError: if a finding names anything else.
     """
-    accounts = [f.account_id for f in scan.findings]
     others = 0
-    for account in accounts:
+    for finding in scan.findings:
+        account = finding.account_id
         if account is None:
-            continue
+            arn = _ARN_ACCOUNT_RE.match(finding.resource_uid or "")
+            if arn is None:
+                continue
+            account = arn.group(1)
         if not _RAW_ACCOUNT_ID_RE.fullmatch(account) or not hmac.compare_digest(
             account_fingerprint(account), expected
         ):
             others += 1
     if others:
         raise AccountFingerprintError(
-            f"{others} of {len(accounts)} findings in the Prowler file "
+            f"{others} of {len(scan.findings)} findings in the Prowler file "
             "(PROWLER_FINDINGS_PATH) are not from the expected AWS account."
         )
-    return "matched" if accounts and None not in accounts else "credentials_only"
+    complete = scan.findings and not scan.errors
+    if complete and all(f.account_id for f in scan.findings):
+        return "matched"
+    return "credentials_only"
 
 
 def latest_account_check(trail: Iterable[Mapping[str, Any]]) -> Mapping[str, Any]:

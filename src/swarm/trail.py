@@ -121,6 +121,12 @@ TAMPER_STATUSES = frozenset(
     }
 )
 
+# Of those, the ones about the entries themselves: nothing may be added to such a
+# trail. An entry added with another key would stay broken when the key is restored.
+CHANGED_CHAIN_STATUSES = frozenset(
+    {STATUS_BROKEN, STATUS_TRUNCATED, STATUS_ANCHOR_MISMATCH}
+)
+
 # Phase whose reviewer decisions a gate approval of each artifact seals.
 ARTIFACT_PHASE = {"racm_plan": 1, "working_papers": 2, "final_report": 3}
 _FIELDS = {phase: field for field, phase in ARTIFACT_PHASE.items()}

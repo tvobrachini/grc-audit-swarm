@@ -90,6 +90,7 @@ from swarm.schema import (
     ReviewDecision,
     WorkingPaperSchema,
 )
+from swarm.session_manager import get_trail_anchor
 from swarm.state.machine import (
     AuditStateMachine,
     AuditStatus,
@@ -460,6 +461,23 @@ class AuditFlow:
             artifacts=self._artifacts(),
             decisions=self.state.review_decisions,
             status=self.state.status,
+        )
+
+    def trail_problem(self) -> str | None:
+        """Why nothing may be added to the trail, or None if it may be extended.
+
+        Checks the chain against the session's anchor. Without the key a keyed
+        trail cannot be checked, which is not a problem here.
+        """
+        anchor = get_trail_anchor(self.session_id) if self.session_id else None
+        chain = audit_trail.verify_trail(self.state.approval_trail, anchor=anchor)
+        if chain["status"] not in audit_trail.CHANGED_CHAIN_STATUSES:
+            return None
+        return (
+            f"The approval trail does not verify ({chain['status']}): "
+            f"{chain['detail']} If VAULT_ENCRYPTION_KEY was changed, set the previous "
+            "key again, restart the API and repeat the action. If not, the stored "
+            "audit was edited or damaged: restore it from a backup."
         )
 
     def record_preparer(
@@ -1466,11 +1484,12 @@ class AuditFlow:
         collection or any LLM call: an STS error, a missing
         ``VAULT_ENCRYPTION_KEY`` for ``hmac-sha256:``, another account, or a
         Prowler file that cannot be read or holds another account's findings. So
-        does a trail that was changed, because it holds the expected fingerprint.
+        does a trail that was changed, because it holds the expected fingerprint;
+        nothing is added to it.
         Without an expected fingerprint, an STS failure logs a warning and the
         run goes on.
 
-        Every outcome is stamped, so that an earlier run's account is never read
+        Every other outcome is stamped, so that an earlier run's account is never read
         as this run's. ``DEMO_MODE`` calls nothing, and is stamped (``skipped``)
         only if there is such an earlier check.
         """
@@ -1480,18 +1499,13 @@ class AuditFlow:
             else ""
         )
         self.state.aws_account_fingerprint = ""
+        problem = self.trail_problem()
+        if problem:
+            raise aws_identity.AccountFingerprintError(problem)
         if source == EvidenceSource.DEMO or demo_mode_enabled():
             if aws_identity.latest_account_check(self.state.approval_trail):
                 self._stamp_account_check("skipped", attempt=attempt)
             return
-        chain = audit_trail.verify_trail(self.state.approval_trail)
-        if chain["status"] == audit_trail.STATUS_BROKEN:
-            self._stamp_account_check("error", attempt=attempt)
-            raise aws_identity.AccountFingerprintError(
-                "The approval trail does not verify, so the audit's expected AWS "
-                f"account cannot be relied on ({chain['detail']}) A changed "
-                "VAULT_ENCRYPTION_KEY also causes this."
-            )
         expected = self.expected_account_fingerprint()
         prowler_path = os.environ.get("PROWLER_FINDINGS_PATH")
         if not expected and (

@@ -163,6 +163,7 @@ def _make_mock_flow(status="WAITING_FOR_SCOPE"):
     flow.state.aws_account_fingerprint = ""
     flow.audit_period.return_value = ""
     flow.expected_account_fingerprint.return_value = ""
+    flow.trail_problem.return_value = None
     flow.self_review_enabled.return_value = False
     flow.self_review_reason.return_value = ""
     flow.state.model_dump.return_value = {"status": status}

@@ -100,6 +100,18 @@ class ExportContext:
     # AWS account fingerprints (empty if unset/unobserved; never raw account IDs).
     expected_account_fingerprint: str = ""
     aws_account_fingerprint: str = ""
+    # ``result`` of the newest account check (empty if there was none).
+    account_check_result: str = ""
+
+    @property
+    def observed_account_text(self) -> str:
+        """The observed fingerprint, or why a check that passed gave none."""
+        if self.account_check_result == "credentials_only":
+            return (
+                "Not established: the AWS credentials match the expected account, "
+                "but the Prowler file does not name the account of every record"
+            )
+        return self.aws_account_fingerprint
 
     @property
     def report_approved(self) -> bool:
@@ -155,8 +167,8 @@ def _info_rows(ctx: ExportContext, phase: int, notes: list[str]) -> list[list[st
         rows.append(
             ["Expected AWS account fingerprint", ctx.expected_account_fingerprint]
         )
-    if ctx.aws_account_fingerprint:
-        rows.append(["Observed AWS account fingerprint", ctx.aws_account_fingerprint])
+    if ctx.observed_account_text:
+        rows.append(["Observed AWS account fingerprint", ctx.observed_account_text])
     rows.extend(["Note", n] for n in notes)
     return rows
 
@@ -1171,10 +1183,10 @@ def report_markdown(
             [
                 sanitize_report(
                     "> Observed AWS account fingerprint: "
-                    f"{_one_line(ctx.aws_account_fingerprint)}."
+                    f"{_one_line(ctx.observed_account_text)}."
                 )
             ]
-            if _one_line(ctx.aws_account_fingerprint)
+            if _one_line(ctx.observed_account_text)
             else []
         ),
         "",
