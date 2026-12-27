@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from api.auth import ReviewerIdentity, reviewer_identity
+from api.job_store import session_lock
 from api.routers.sessions import _require_session
 from swarm.evidence import (
     WHOLE_LINES,
@@ -37,6 +38,18 @@ from swarm.tools.findings_checks import (
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _require_importable_session(session_id: str) -> None:
+    data = _require_session(session_id)
+    status = str(
+        (data.get("state_snapshot") or {}).get("status") or data.get("status") or ""
+    )
+    if status == "COMPLETED":
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot import findings into a completed audit.",
+        )
 
 
 class ProwlerImportResult(BaseModel):
@@ -80,7 +93,7 @@ def import_prowler_findings_file(
             status_code=422,
             detail="uploaded_by must contain a letter or digit: say who is importing this file.",
         )
-    _require_session(session_id)
+    _require_importable_session(session_id)
 
     filename = file.filename or ""
     if not filename.lower().endswith(".json"):
@@ -120,12 +133,14 @@ def import_prowler_findings_file(
             "uploaded_by_identity_source": identity_source,
         },
     }
-    vault_record = EvidenceAssuranceProtocol.register_evidence(
-        summary,
-        "prowler.findings_import.api_upload",
-        metadata=metadata,
-        session_id=session_id,
-    )
+    with session_lock(session_id):
+        _require_importable_session(session_id)
+        vault_record = EvidenceAssuranceProtocol.register_evidence(
+            summary,
+            "prowler.findings_import.api_upload",
+            metadata=metadata,
+            session_id=session_id,
+        )
     logger.info(
         "Prowler findings imported for session %s by %r (%s): vault %s",
         session_id,

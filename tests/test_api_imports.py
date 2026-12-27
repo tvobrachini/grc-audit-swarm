@@ -60,6 +60,49 @@ class TestUnknownSession:
         resp = _upload(client, "does-not-exist", "prowler.json", content)
         assert resp.status_code == 404
 
+    def test_409_for_completed_session(self, client):
+        session_manager.save_session("sess-done", "Done audit", status="COMPLETED")
+        content = (FIXTURES / "prowler_ocsf_sample.json").read_bytes()
+        before = (
+            set(Path(os.environ["EVIDENCE_VAULT_PATH"]).glob("*.json"))
+            if Path(os.environ["EVIDENCE_VAULT_PATH"]).exists()
+            else set()
+        )
+        resp = _upload(client, "sess-done", "prowler.json", content)
+        after = (
+            set(Path(os.environ["EVIDENCE_VAULT_PATH"]).glob("*.json"))
+            if Path(os.environ["EVIDENCE_VAULT_PATH"]).exists()
+            else set()
+        )
+        assert resp.status_code == 409
+        assert after == before
+
+    def test_rechecks_session_under_session_lock_before_registering(
+        self, client, monkeypatch
+    ):
+        from api.routers import sessions as sessions_router
+
+        real_get = session_manager.get_session
+        calls = 0
+
+        def disappearing_get(session_id: str):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                return None
+            return real_get(session_id)
+
+        monkeypatch.setattr(session_manager, "get_session", disappearing_get)
+        monkeypatch.setattr(sessions_router, "get_session", disappearing_get)
+        content = (FIXTURES / "prowler_ocsf_sample.json").read_bytes()
+        vault_dir = Path(os.environ["EVIDENCE_VAULT_PATH"])
+        before = set(vault_dir.glob("*.json")) if vault_dir.exists() else set()
+        resp = _upload(client, "sess-1", "prowler.json", content)
+        after = set(vault_dir.glob("*.json")) if vault_dir.exists() else set()
+        assert resp.status_code == 404
+        assert after == before
+        assert calls >= 2
+
 
 def _check_line(body: dict) -> str:
     start = "- [1 FAIL, 1 PASS] check s3_bucket_level_public_access_block"

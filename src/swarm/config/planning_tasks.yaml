@@ -18,7 +18,7 @@ racm_drafting_task:
 
     Per control: control_owner (a role), frequency, nature (Manual / Automated / IT-dependent manual), control_type (Preventive / Detective), key_control, assertions (financial statement assertions for ICFR, ITGC domains or security objectives) and ipe (reports or extracts the control relies on).
 
-    Per control, testing_procedures with: (1) test_of_design steps (design and implementation); (2) test_of_effectiveness steps over the period of reliance — manual controls: sample occurrences across the period, sized by frequency and risk; automated or configuration controls: a test of one plus reliance on change-management ITGCs or configuration history for the period (a single point-in-time read is design evidence only); (3) substantive_testing steps (follow-up or corroborating procedures, never null or empty); (4) population (source and completeness procedure), sample_size, sampling_method and period_of_reliance. Keep each step list to 1-3 concise steps.{qa_feedback}
+    Per control, testing_procedures with: (1) test_of_design steps (design and implementation); (2) test_of_effectiveness steps over the period of reliance — manual controls: sample occurrences across the period, sized by frequency and risk; automated or configuration controls: a test of one plus reliance on change-management ITGCs or configuration history for the period (a single point-in-time read is design evidence only); (3) substantive_testing steps (follow-up or corroborating procedures, never null or empty); (4) population (source and completeness procedure), sample_size (may be empty for a manual control when the population size is only known in fieldwork, provided the plan states both the counting query/procedure and the sizing rule), sampling_method and period_of_reliance. Keep each step list to 1-3 concise steps.{qa_feedback}
   expected_output: "A structured RACM matching exactly the required JSON/Pydantic schema, with control attributes, test design and substantive_testing populated for every control."
 
 qa_gate_task:
@@ -28,7 +28,7 @@ qa_gate_task:
     2. regulatory_mapping references control frameworks, not auditing standards (e.g. PCAOB AS 2201).
     3. Every control has control_owner, frequency, nature, control_type and key_control.
     4. Every control has test_of_design, test_of_effectiveness and non-empty substantive_testing steps; ToE does not rely on inquiry only.
-    5. Every control has a period_of_reliance and a sampling approach; manual controls also have a population with a completeness procedure and a sample_size.
+    5. Every control has a period_of_reliance and a sampling approach; manual controls also have a population with a completeness procedure and either a sample_size or, when the population size is only known in fieldwork, both the counting query/procedure and the sizing rule for determining the sample size.
     6. A point-in-time configuration read is not presented as operating effectiveness for the period unless the reliance (ITGCs or configuration history) is stated.
     Otherwise, approve it.
   expected_output: "A QA_PushbackSchema object validating the RACM."

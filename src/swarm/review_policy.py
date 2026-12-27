@@ -445,7 +445,7 @@ def self_review_reason_problem(reason: Any, self_review: bool = True) -> str | N
 def self_review_disclosure(reason: str) -> str:
     """Factual IIA 15.1 disclosure carried by reports of self-review audits.
 
-    The wording is the implementation default; the audit owner may adjust it.
+    The wording was signed off by the audit owner on 2026-12-26 (see ADR-015).
     """
     text = " ".join(str(reason or "").split())
     return (
