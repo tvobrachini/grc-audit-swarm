@@ -306,7 +306,8 @@ class TestPassOnAPartialRecord:
 
 class _Account:
     """boto3 stand-in for an account where every tool finds nothing wrong, with
-    two of each resource. Logs each call; refuses those in ``denied``."""
+    two of each resource. Logs each call; refuses those in ``denied``. A callable
+    read gets the call's text arguments, to answer per resource."""
 
     READS = {
         "get_account_password_policy": {
@@ -377,7 +378,8 @@ class _Account:
         if call in self.denied or operation in self.denied:
             error = {"Code": "AccessDenied", "Message": "not authorized"}
             raise ClientError({"Error": error}, operation)
-        return self.READS[operation]
+        answer = self.READS[operation]
+        return answer(*call[1:]) if callable(answer) else answer
 
     def get_paginator(self, operation):
         return SimpleNamespace(paginate=lambda **kw: [self._read(operation, kw)])
@@ -649,6 +651,221 @@ class TestRecordWhoseVerdictDoesNotPass:
         )
         both = '"AccountAccessKeysPresent": 0,\n  "RootMFAStatus": "Disabled"'
         assert "quotes RootMFAStatus Disabled" in _refusal(record, both)
+
+
+def _only(name, answer, otherwise):
+    """A read that gives ``answer`` for one resource and ``otherwise`` for others."""
+    return lambda *args: answer if any(name in arg for arg in args) else otherwise
+
+
+_NO_MFA_FOR_BOB = {"list_mfa_devices": _only("bob", {}, {"MFADevices": [{}]})}
+_NO_BPA = {"get_public_access_block": {}}
+_PUBLIC_POLICY = {"PolicyStatus": {"IsPublic": True}}
+_PRIVATE_POLICY = {"PolicyStatus": {"IsPublic": False}}
+_WEBSITE_IS_PUBLIC = _NO_BPA | {
+    "get_bucket_policy_status": _only("website", _PUBLIC_POLICY, _PRIVATE_POLICY)
+}
+
+
+class TestValueThatFails:
+    """Values the tool knows to fail, in records whose Verdict does not say so."""
+
+    @pytest.mark.parametrize(
+        ("tool", "reads", "failing"),
+        [
+            (
+                "list_iam_users_with_mfa",
+                _NO_MFA_FOR_BOB,
+                ['"MFA_Enabled": "No"', '"MFADeviceCount": 0', '"without_mfa": 1'],
+            ),
+            (
+                "list_public_s3_buckets",
+                _WEBSITE_IS_PUBLIC,
+                ['"EffectivePublic": true', '"PolicyIsPublic": true'],
+            ),
+            (
+                "list_public_s3_buckets",  # public, but restricted
+                {"get_bucket_policy_status": _PUBLIC_POLICY},
+                ['"PolicyIsPublic": true'],
+            ),
+            (
+                "get_guardduty_detectors",
+                {
+                    "get_detector": _only(
+                        "detector-2", {"Status": "DISABLED"}, {"Status": "ENABLED"}
+                    )
+                },
+                ['"Status": "DISABLED"', '"disabled_detectors": 1'],
+            ),
+            (
+                "get_guardduty_detectors",
+                {
+                    "get_detector": _only(
+                        "detector-2", {"Status": "SUSPENDED"}, {"Status": "ENABLED"}
+                    )
+                },
+                ['"Status": "SUSPENDED"', '"unknown_detectors": 1'],
+            ),
+            (
+                "get_cloudtrail_trails",
+                {
+                    "get_trail_status": _only(
+                        "second", {"IsLogging": False}, {"IsLogging": True}
+                    )
+                },
+                ['"IsLogging": false'],
+            ),
+            (
+                "get_cloudtrail_trails",
+                {
+                    "get_event_selectors": _only(
+                        "second",
+                        {"EventSelectors": [{"ReadWriteType": "ReadOnly"}]},
+                        {"EventSelectors": [{}]},
+                    )
+                },
+                ['"ManagementEvents": "PARTIAL"'],
+            ),
+            (
+                "get_iam_access_analyzer",
+                {
+                    "list_analyzers": {
+                        "analyzers": [
+                            {"name": "one", "arn": "arn:one", "status": "ACTIVE"},
+                            {"name": "two", "arn": "arn:two", "status": "DISABLED"},
+                        ]
+                    }
+                },
+                ['"Status": "DISABLED"'],
+            ),
+        ],
+    )
+    def test_is_not_the_quote_for_a_pass(self, tool, reads, failing):
+        record = _read(tool, reads)
+        for quote in failing:
+            key, value = quote.replace('"', "").split(": ")
+            assert f"quotes {key} {value}, which does not" in _refusal(record, quote)
+            assert _refusal(record, quote, tod="Ineffective") == ""
+
+    def test_unvalidated_trail(self):
+        trails = [
+            _Account.READS["describe_trails"]["trailList"][0],
+            _Account.READS["describe_trails"]["trailList"][1]
+            | {"LogFileValidationEnabled": False},
+        ]
+        record = _read(
+            "get_cloudtrail_trails", {"describe_trails": {"trailList": trails}}
+        )
+        quote = '"LogFileValidationEnabled": false'
+        assert "which does not pass" in _refusal(record, quote)
+        # The same trail still supports a control on logging alone.
+        named = record["raw_payload"].split('"Name": "second"')[1]
+        named = '"Name": "second"' + named.split(',\n      "LogFile')[0]
+        assert named.endswith('"IsLogging": true')
+        assert _refusal(record, named) == ""
+
+    @pytest.mark.parametrize(
+        ("tool", "reads", "quotes"),
+        [
+            (
+                "get_guardduty_detectors",
+                {
+                    "get_detector": _only(
+                        "detector-2", {"Status": "DISABLED"}, {"Status": "ENABLED"}
+                    )
+                },
+                ['"Status": "ENABLED"', '"enabled_detectors": 1', '"Verdict": "PASS"'],
+            ),
+            (
+                "get_cloudtrail_trails",
+                {
+                    "get_trail_status": _only(
+                        "second", {"IsLogging": False}, {"IsLogging": True}
+                    )
+                },
+                ['"IsLogging": true', '"logging_trails": 1', '"Verdict": "PASS"'],
+            ),
+        ],
+    )
+    def test_one_that_passes_is_enough_where_the_tool_needs_one(
+        self, tool, reads, quotes
+    ):
+        record = _read(tool, reads)
+        assert [_refusal(record, quote) for quote in quotes] == [""] * 3
+
+    def test_a_restricted_public_policy_with_its_verdict(self):
+        """The bucket is not public: its whole entry supports the pass."""
+        record = _read(
+            "list_public_s3_buckets", {"get_bucket_policy_status": _PUBLIC_POLICY}
+        )
+        payload = record["raw_payload"]
+        start = payload.index('"Bucket": "payroll"')
+        policy = '"PolicyIsPublic": true'
+        first = payload[start : payload.index(policy) + len(policy)]
+        assert _refusal(record, first) == ""
+        # The next bucket's name and verdict do not vouch for this one.
+        both = payload[payload.index(policy) : payload.index('"Bucket": "website"')]
+        both += '"Bucket": "website",\n      "Verdict": "NOT_PUBLIC"'
+        assert "quotes PolicyIsPublic true" in _refusal(record, both)
+
+
+class TestOneGoodMemberOfAFailingPopulation:
+    @pytest.mark.parametrize(
+        ("tool", "reads", "unnamed", "named"),
+        [
+            (
+                "list_iam_users_with_mfa",
+                _NO_MFA_FOR_BOB,
+                [
+                    '"MFA_Enabled": "Yes"',
+                    '"MFADeviceCount": 1',
+                    '"with_mfa": 1,\n    "without',
+                    '"users": 2,\n    "with_mfa": 1',
+                    'nn",\n      "MFA_Enabled": "Yes"',
+                ],
+                '"UserName": "ann",\n      "MFA_Enabled": "Yes"',
+            ),
+            (
+                "list_public_s3_buckets",
+                _WEBSITE_IS_PUBLIC,
+                [
+                    '"Verdict": "NOT_PUBLIC"',
+                    '"EffectivePublic": false',
+                    '"not_public": 1,',
+                ],
+                '"Bucket": "payroll",\n      "Verdict": "NOT_PUBLIC"',
+            ),
+        ],
+    )
+    def test_has_to_be_named(self, tool, reads, unnamed, named):
+        """A control can be about one bucket or some users, so the pass stays
+        possible, but the quote says whom it is about."""
+        record = _read(tool, reads)
+        for quote in unnamed:
+            assert "while another one in the record fails" in _refusal(record, quote)
+        assert _refusal(record, named) == ""
+
+    def test_without_a_failing_member_no_name_is_needed(self):
+        users = _read("list_iam_users_with_mfa", {})
+        assert _refusal(users, '"MFA_Enabled": "Yes"') == ""
+        assert _refusal(users, '"without_mfa": 0') == ""
+        buckets = _read("list_public_s3_buckets", {})
+        assert _refusal(buckets, '"Verdict": "NOT_PUBLIC"') == ""
+        assert _refusal(buckets, '"EffectivePublic": false') == ""
+
+    def test_controls_on_another_setting_are_not_affected(self):
+        """No bucket has a public ACL; one is public by its policy."""
+        record = _read("list_public_s3_buckets", _WEBSITE_IS_PUBLIC)
+        assert _refusal(record, '"PublicAclGrants": []') == ""
+
+    def test_the_crew_is_told_to_quote_the_name(self):
+        record = _read("list_public_s3_buckets", _WEBSITE_IS_PUBLIC)
+        papers = _papers(record, '"Verdict": "NOT_PUBLIC"')
+        flow = make_flow(2)
+        run_phase(flow, 2, [crew_result(2, APPROVED, papers)] * 2)
+        reason = flow.state.qa_rejection_reason
+        assert "quotes Verdict NOT_PUBLIC without its Bucket" in reason
+        assert "from its name to the value" in reason
 
 
 def _prowler_record(tmp_path, monkeypatch, findings, form="ocsf"):

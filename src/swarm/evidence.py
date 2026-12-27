@@ -111,13 +111,53 @@ _REGION_HEADER_RE = re.compile(r"^=== Region: \S+ ===$", re.MULTILINE)
 _TOP_VERDICT_RE = re.compile(r'^  "Verdict": "(\w+)"', re.MULTILINE)
 # The KMS result of a region that was read and has no key to test.
 _NO_KEYS_RE = re.compile(r'^    "evaluated_keys": 0\b', re.MULTILINE)
-# The root summary has one Verdict for two controls, root MFA and root access
-# keys: its values, and what each is when its control passes.
+# The root summary has one Verdict for two controls, root MFA and root access keys.
 _ROOT_SUMMARY_TOOL = "get_root_account_summary"
-_ROOT_PASSING_VALUES = {
-    "AccountMFAEnabled": "1",
-    "RootMFAStatus": "Enabled",
-    "AccountAccessKeysPresent": "0",
+# Values a tool tests and no top-level Verdict refuses: the record has none, or it
+# passes when one trail or detector does. Tool -> field -> pattern of a value that
+# passes.
+_PASSING_VALUES = {
+    _ROOT_SUMMARY_TOOL: {
+        "AccountMFAEnabled": "1",
+        "RootMFAStatus": "Enabled",
+        "AccountAccessKeysPresent": "0",
+    },
+    "list_iam_users_with_mfa": {
+        "MFA_Enabled": "Yes",
+        "MFADeviceCount": r"[1-9]\d*",
+        "without_mfa": "0",
+    },
+    "list_public_s3_buckets": {
+        "EffectivePublic": "false",
+        "PolicyIsPublic": "false",
+        "public": "0",
+    },
+    "get_cloudtrail_trails": {
+        "IsLogging": "true",
+        "LogFileValidationEnabled": "true",
+        "ManagementEvents": "ALL",
+    },
+    "get_guardduty_detectors": {
+        "Status": "ENABLED",
+        "disabled_detectors": "0",
+        "unknown_detectors": "0",
+    },
+    "get_iam_access_analyzer": {"Status": "ACTIVE"},
+}
+# Records of a population without a Verdict over all of it: the field that names
+# a member, the total that shows one failed, and the values that say a member, or
+# a number of them, passed.
+_POPULATIONS = {
+    "list_iam_users_with_mfa": (
+        "UserName",
+        re.compile(r'^    "without_mfa": [1-9]', re.MULTILINE),
+        {"MFA_Enabled", "MFADeviceCount", "users", "with_mfa"},
+    ),
+    "list_public_s3_buckets": (
+        "Bucket",
+        re.compile(r'^    "public": [1-9]', re.MULTILINE),
+        {"Verdict", "EffectivePublic", "buckets", "not_public"},
+    ),
 }
 
 # Tools whose records hold scanner findings; older ones have no ``quote_rule``.
@@ -1369,6 +1409,44 @@ def _regions_objection(quote: str, payload: str) -> str | None:
     return None
 
 
+def _values_objection(
+    tool: str, payload: str, fields: list[tuple[str, str, str]]
+) -> str | None:
+    """Why the values quoted in one place support no pass, or None.
+
+    A value that fails is refused. If a member of the population fails, one that
+    passes has to be quoted with its name: a control can be about one bucket or
+    some of the users, and then the quote says which.
+    """
+    passing = _PASSING_VALUES.get(tool, {})
+    name_key, failed_total, judged = _POPULATIONS.get(tool, ("", None, set()))
+    one_fails = failed_total is not None and failed_total.search(payload)
+    named = verdict_shown = False
+    for key, line_value, shown in fields:
+        if not key and line_value.strip() == "{":  # the next member starts
+            named = verdict_shown = False
+        if key == name_key and shown.startswith('"'):
+            named = True
+        if not key or not re.search(r"\w", shown):
+            continue
+        value = line_value.strip('", ')
+        if key == "Verdict":
+            if value not in _PASSING_VERDICTS:
+                return f"quotes the Verdict {value}"
+            verdict_shown = True
+        # Block Public Access can restrict a public policy: then the bucket's own
+        # Verdict beside it is the result.
+        restricted = key == "PolicyIsPublic" and verdict_shown
+        if not restricted and not re.fullmatch(passing.get(key, ".*"), value):
+            return f"quotes {key} {value}, which does not pass"
+        if one_fails and key in judged and not named:
+            return (
+                f"quotes {key} {value} without its {name_key}, while another one "
+                "in the record fails"
+            )
+    return None
+
+
 def _scanner_objection(quote: str, payload: str, record: dict[str, Any]) -> str | None:
     """Why a quote of scanner findings supports no pass, or None: it needs a
     finding that passed, and no finding or total with another status.
@@ -1412,8 +1490,8 @@ def pass_objection(
       root summary: there the quote must not show the value that fails. If it
       covers several regions, see :func:`_regions_objection`. Its ``regions``
       have to match the sections of its text.
-    * The quote has to show a tested value and no Verdict other than a passing
-      one.
+    * The quote has to show a tested value, no Verdict other than a passing one
+      and no value that fails, see :func:`_values_objection`.
     * From scanner findings, which have no fields, see :func:`_scanner_objection`.
       A region header is refused.
     """
@@ -1451,14 +1529,10 @@ def pass_objection(
         if found and found[1] not in _PASSING_VERDICTS:
             return f"cites a record with the Verdict {found[1]}"
     places = list(_quoted_fields(quote, payload))
-    for key, value, shown in (field for fields in places for field in fields):
-        verdict = value.strip('", ')
-        if key == "Verdict" and re.search(r"\w", shown):
-            if verdict not in _PASSING_VERDICTS:
-                return f"quotes the Verdict {verdict}"
-        if tool == _ROOT_SUMMARY_TOOL and re.search(r"\w", shown):
-            if verdict != _ROOT_PASSING_VALUES.get(key, verdict):
-                return f"quotes {key} {verdict}, which does not pass"
+    for fields in places:
+        objection = _values_objection(str(tool), payload, fields)
+        if objection:
+            return objection
     if not all(
         any(_shows_a_tested_value(key, shown) for key, _, shown in fields)
         for fields in places
