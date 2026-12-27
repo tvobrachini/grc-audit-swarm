@@ -394,6 +394,38 @@ def test_run_report_lists_unverified_quotes_like_the_app(tmp_path):
     assert heading not in reports[1]
 
 
+def _artifact_state(path: Path) -> str:
+    """The review state on the info sheet of an exported workbook."""
+    info = load_workbook(path).worksheets[-1]
+    rows = {r[0]: r[1] for r in info.iter_rows(values_only=True)}
+    return next(str(v) for k, v in rows.items() if str(k).endswith(" artifact"))
+
+
+def test_run_report_shows_the_approvals_as_the_harness_s_own(tmp_path):
+    _, _, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
+    run_dir = (tmp_path / data["scenarios"][0]["runs"][0]["raw_file"]).parent
+    title, _, status, *_ = (run_dir / "report.md").read_text().splitlines()
+    assert status == ("> Report status: Approved at Gate 3 (session status COMPLETED).")
+    assert "simulated AWS" in title
+    assert "gates approved automatically by the harness, not by a person" in title
+    assert _artifact_state(run_dir / "racm.xlsx") == "Approved at Gate 1"
+    assert _artifact_state(run_dir / "working-papers.xlsx") == "Approved at Gate 2"
+
+
+def test_a_run_stopped_at_gate_3_does_not_show_its_approval(monkeypatch, tmp_path):
+    def refuse(self, approver):
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(pipeline.EvalAuditFlow, "finalize_audit", refuse)
+    code, _, data = _replay(tmp_path, "s01", "--skip-qa-seeding")
+    assert code == 3
+    run_dir = (tmp_path / data["scenarios"][0]["runs"][0]["raw_file"]).parent
+    report = (run_dir / "report.md").read_text()
+    assert "> Report status: Awaiting human approval at Gate 3" in report
+    assert "Approved at Gate 3" not in report
+    assert _artifact_state(run_dir / "working-papers.xlsx") == "Approved at Gate 2"
+
+
 def test_scoring_sheet_has_a_row_for_a_control_without_a_finding(tmp_path):
     from evals.files import write_run_files
 

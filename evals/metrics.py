@@ -327,6 +327,12 @@ def run_counts(
         c["possible_false_pass"] += int(
             s["outcome"] == "by_hand" and s["actual"]["result"] == NO_EXCEPTION
         )
+        if s["outcome"] == "by_hand" and s["actual"]["result"] == EXCEPTION:
+            c["by_hand_exceptions"] += 1
+            # If the key expects one of the areas to fail, the exception may be right.
+            c["possible_false_fail"] += int(
+                all(o["outcome"] != "correct_exception" for o in s["other_areas"])
+            )
         cit = s.get("citation") or {}
         if cit.get("quote_present"):
             c["citation_present"] += 1
@@ -336,6 +342,7 @@ def run_counts(
         if s["outcome"] == "unmatched":
             c["unmatched"] += 1
             c["unmatched_passes"] += int(s["actual"]["result"] == NO_EXCEPTION)
+            c["unmatched_exceptions"] += int(s["actual"]["result"] == EXCEPTION)
             continue
         c["mapped"] += 1
         c[s["outcome"]] += 1
