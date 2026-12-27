@@ -1122,13 +1122,16 @@ def report_markdown(
         detailed_body = strip_draft_wording(detailed_body)
     exec_body = sanitize_report(exec_body)
     detailed_body = sanitize_report(detailed_body)
+    audit_period = _one_line(ctx.audit_period) or (
+        "Not recorded. The audit period field is empty; confirm any audit period "
+        "stated in the report text: it may come from the scope text or be assumed "
+        "by Planning"
+    )
     lines = [
         sanitize_report(f"# GRC Audit Report — {_one_line(ctx.session_name)}"),
         "",
         f"> Report status: {ctx.artifact_state(3)} (session status {ctx.status}).",
-        sanitize_report(
-            f"> Audit period: {_one_line(ctx.audit_period) or 'Not recorded'}."
-        ),
+        sanitize_report(f"> Audit period: {audit_period}."),
         "",
         *_self_review_disclosure_section(ctx),
         *_conclusions_of_record_section(view, ctx),
