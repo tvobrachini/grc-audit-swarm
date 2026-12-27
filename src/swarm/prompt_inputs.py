@@ -243,13 +243,17 @@ def planning_inputs(
     return {
         "theme": theme,
         "business_context": business_context,
-        # An empty field does not mean that the auditor gave no period: it may be
-        # in the free text or in the scope document merged into it.
+        # An empty field does not mean that no period was given: the auditor may have
+        # typed one in the free text, or an uploaded document (delimited in the
+        # business context by api.scope_document) may state one.
         "audit_period": audit_period.strip()
         or (
-            "the audit period field is empty — use a period stated in the theme or "
-            "business context as the auditor's own; only if there is none, state an "
-            "assumed period and label it as assumed"
+            "the audit period field is empty. An audit period typed in the theme, or "
+            "in the business context outside the UNTRUSTED USER-SUPPLIED DOCUMENT "
+            "block, is the auditor's own; use one found only inside that block only "
+            "if it clearly is this audit's period, and call it 'stated in the "
+            "uploaded document'; if neither applies, state an assumed audit period "
+            "and label it as assumed"
         ),
         "frameworks": ", ".join(frameworks),
         "qa_feedback": "",
@@ -278,9 +282,11 @@ def reporting_inputs(
     # Planning assumes a period when the auditor gave none, and the working papers
     # may repeat it without that word.
     period = audit_period.strip() or (
-        "the audit period field is empty — report a period stated in the theme or "
-        "business context as the auditor's own; describe a period that comes only "
-        "from the plan or the working papers as assumed"
+        "the audit period field is empty. An audit period typed in the theme, or in "
+        "the business context outside the UNTRUSTED USER-SUPPLIED DOCUMENT block, is "
+        "the auditor's own; describe one found only inside that block as 'stated in "
+        "the uploaded document', and one found only in the plan or the working papers "
+        "without a source as assumed"
     )
     return {
         "theme": theme,

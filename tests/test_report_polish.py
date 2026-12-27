@@ -31,6 +31,7 @@ from api.exports import (
 )
 from api.job_store import remove_flow
 from api.models import CreateSessionRequest, SessionDetail, SessionSummary
+from api.scope_document import ExtractedDocument, merge_business_context
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow
 from swarm.demo import demo_final_report, demo_review_decisions
@@ -185,8 +186,9 @@ class TestAuditPeriodField:
         p_blank = planning_inputs("S3", "ctx", ["CIS"])
         assert p_blank["audit_period"].startswith("the audit period field is empty")
         assert p_blank["audit_period"].endswith(
-            "only if there is none, state an assumed period and label it as assumed"
+            "if neither applies, state an assumed audit period and label it as assumed"
         )
+        assert "call it 'stated in the uploaded document'" in p_blank["audit_period"]
 
         r_set = reporting_inputs(
             "S3", "ctx", ["CIS"], make_racm(), make_papers(), "Q1 2026"
@@ -210,42 +212,69 @@ class TestAuditPeriodField:
             prompt = tasks[name]["description"].format(**inputs)
             assert "Audit period: the audit period field is empty" in prompt
             assert (
-                "a period that comes only from the plan or the working papers "
+                "one found only in the plan or the working papers without a source "
                 "as assumed. Frameworks:"
             ) in prompt
         summary_task = tasks["executive_summary_task"]["description"]
-        assert "audit period as assumed" in summary_task
+        assert (
+            "audit period as assumed or as stated in the uploaded document"
+            in summary_task
+        )
 
         recorded = reporting_inputs(
             "S3", "ctx", ["CIS"], make_racm(), make_papers(), "Q1 2026"
         )
         assert "assumed" not in recorded["scope_string"]
 
-    def test_period_in_the_business_context_is_the_auditors_own(self):
-        context = "Billing on AWS. The audit covers 2025-07-01 to 2026-06-30."
+    @staticmethod
+    def _period_prompts(context: str) -> dict[str, str]:
         planning = yaml.safe_load((CONFIG_DIR / "planning_tasks.yaml").read_text())
         reporting = yaml.safe_load((CONFIG_DIR / "reporting_tasks.yaml").read_text())
         plan_inputs = planning_inputs("ITGC", context, ["COSO"])
         report_inputs = reporting_inputs(
             "ITGC", context, ["COSO"], make_racm(), make_papers()
         )
-        own = "a period stated in the theme or business context as the auditor's own"
-        for tasks, name, inputs in (
-            (planning, "context_task", plan_inputs),
-            (planning, "racm_drafting_task", plan_inputs),
-            (reporting, "deficiency_evaluation_task", report_inputs),
-            (reporting, "drafting_task", report_inputs),
-        ):
-            prompt = tasks[name]["description"].format(**inputs)
+        return {
+            name: tasks[name]["description"].format(**inputs)
+            for tasks, name, inputs in (
+                (planning, "context_task", plan_inputs),
+                (planning, "racm_drafting_task", plan_inputs),
+                (reporting, "deficiency_evaluation_task", report_inputs),
+                (reporting, "drafting_task", report_inputs),
+            )
+        }
+
+    def test_period_typed_in_the_business_context_is_the_auditors_own(self):
+        context = "Billing on AWS. The audit covers 2025-07-01 to 2026-06-30."
+        for name, prompt in self._period_prompts(context).items():
             assert context in prompt, name
-            assert own in prompt, name
+            assert "An audit period typed in the theme, or in the business" in prompt
+            assert "block, is the auditor's own;" in prompt, name
+
+    def test_period_in_an_uploaded_document_is_not_the_auditors_own(self):
+        doc = ExtractedDocument(
+            filename="vendor-soc2.txt",
+            text="SOC 2 Type 2 report. Examination period 2024-10-01 to 2025-09-30.",
+            truncated=False,
+        )
+        context = merge_business_context("Billing on AWS.", doc)
+        marker = "UNTRUSTED USER-SUPPLIED DOCUMENT"
+        for name, prompt in self._period_prompts(context).items():
+            before, block = prompt.split(f"<<<BEGIN {marker}: vendor-soc2.txt>>>")
+            block, after = block.split(f"<<<END {marker}>>>")
+            assert "Examination period 2024-10-01 to 2025-09-30." in block, name
+            # The rule follows the block and names it by its real marker.
+            assert f"in the business context outside the {marker} block" in after, name
+            assert "one found only inside that block" in after, name
+            assert "'stated in the uploaded document'" in after, name
 
     def test_report_export_asks_to_confirm_an_unrecorded_period(self):
         report = make_report()
         report.detailed_report = "Audit period: 2026-01-01 to 2026-12-31 (assumed)."
         note = (
             "The audit period field is empty; confirm any audit period stated in "
-            "the report text, because Planning may have assumed it."
+            "the report text: it may come from the scope text or be assumed by "
+            "Planning."
         )
         gates = frozenset({1, 2, 3})
         blank = report_markdown(
