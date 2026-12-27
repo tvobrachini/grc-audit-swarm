@@ -468,6 +468,7 @@ class AuditFlow:
         identity_source: str = IdentitySource.DECLARED.value,
         self_review: bool = False,
         self_review_reason: str = "",
+        audit_period: str = "",
         scope_no_client_data_confirmed: bool = False,
         mask_terms: Sequence[str] = (),
     ) -> None:
@@ -512,7 +513,10 @@ class AuditFlow:
             raise ValueError(problem)
         normalized_terms = normalize_mask_terms(mask_terms)
         reason_clean = self_review_reason.strip() if self_review else ""
+        period_clean = audit_period.strip()
         self.state.prepared_by = prepared_by
+        if period_clean:
+            self.state.audit_period = period_clean
         self.state.self_review = self_review
         self.state.self_review_reason = reason_clean
         self.state.scope_no_client_data_confirmed = scope_no_client_data_confirmed
@@ -520,6 +524,8 @@ class AuditFlow:
         extra: dict[str, str] = (
             {"review_decisions_required": "true"} if require_review_decisions else {}
         )
+        # Always seal audit_period (even "") so editing state later cannot invent one.
+        extra["audit_period"] = period_clean
         if self_review:
             extra["self_review"] = "true"
             extra["self_review_reason"] = reason_clean
@@ -579,6 +585,22 @@ class AuditFlow:
         if created:
             return str(created[0].get("self_review_reason") or "")
         return self.state.self_review_reason
+
+    def audit_period(self) -> str:
+        """The audit period recorded at creation ("" when not recorded).
+
+        The first ``audit_created`` trail entry is authoritative when it
+        carries an ``audit_period`` key, so editing ``state.audit_period``
+        later cannot alter the sealed scope. Legacy audits whose
+        ``audit_created`` entry has no ``audit_period`` key fall back to
+        ``state.audit_period``.
+        """
+        created = [
+            e for e in self.state.approval_trail if e.get("action") == "audit_created"
+        ]
+        if created and "audit_period" in created[0]:
+            return str(created[0].get("audit_period") or "")
+        return self.state.audit_period
 
     def decision_context(self) -> DecisionContext:
         return DecisionContext(
@@ -1604,7 +1626,10 @@ class AuditFlow:
 
     def _planning_inputs(self) -> dict[str, Any]:
         return planning_inputs(
-            self.state.theme, self.state.business_context, self.state.frameworks
+            self.state.theme,
+            self.state.business_context,
+            self.state.frameworks,
+            self.audit_period(),
         )
 
     def _fieldwork_inputs(self) -> dict[str, Any]:
@@ -1627,6 +1652,7 @@ class AuditFlow:
             self.state.frameworks,
             self.state.racm_plan,
             self.effective_working_papers(),
+            self.audit_period(),
         )
 
     # ── Phase runners ────────────────────────────────────────────────────────

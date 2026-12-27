@@ -270,7 +270,7 @@ class TestReportExport:
         report = make_report().model_copy(update={"deficiency_scale": None})
         sid = _session("COMPLETED", report=report)
         body = client.get(f"/api/sessions/{sid}/export/report.md", headers=AUTH).text
-        assert "No deficiencies were proposed." in body
+        assert "No deficiencies were recorded." in body
         assert "was approved at Gate 3 (see Approval Trail)" in body
         assert "Scale: not stated." in body
 

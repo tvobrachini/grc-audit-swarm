@@ -1416,6 +1416,7 @@ class TestTaskContextChainingAndPlanningCrew:
             inputs={
                 "theme": "AWS IAM",
                 "business_context": "Fintech",
+                "audit_period": "FY2025",
                 "frameworks": "CIS AWS",
                 "qa_feedback": "",
             }

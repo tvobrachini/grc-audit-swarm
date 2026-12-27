@@ -931,7 +931,7 @@ class TestEffectiveViewAndExports:
         assert "AI draft: Medium" in md
         assert "## Engagement Conclusion" in md and "**Needs improvement**" in md
         assert "- **Criteria:**" in md
-        assert "| CTRL-01 | Not tested (AI draft: No exception" in md
+        assert "| CTRL-01 | Not tested (Withdrawn AI draft: No exception" in md
         assert "| Challenged | Ivan In-Charge" in md
         assert "## Scope Limitations" in md and "**CTRL-03**" in md
         assert "(review_decision) — classify on deficiency:DEF-01" in md

@@ -73,6 +73,7 @@ class AuditState(BaseModel):
 
     theme: str = ""
     business_context: str = ""
+    audit_period: str = ""
     frameworks: list[str] = Field(default_factory=list)
 
     # Artifact payloads saved after each phase — typed for schema validation on load

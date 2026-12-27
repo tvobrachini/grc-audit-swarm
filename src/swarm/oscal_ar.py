@@ -59,6 +59,7 @@ from swarm.evidence import (
 from swarm.evidence import (
     vault_metadata as vault_metadata,
 )
+from swarm.report_text import strip_draft_wording
 from swarm.review_decisions import (
     DecisionRef,
     EffectiveView,
@@ -303,6 +304,7 @@ class _OscalBuildContext:
     gate2_time: str | None
     self_review: bool
     self_review_reason: str
+    audit_period: str
     component_uuid: str
     platform_uuid: str
     keys: list[str]
@@ -448,7 +450,10 @@ def _build_local_definitions(ctx: _OscalBuildContext) -> dict[str, Any]:
                     "props": _props(
                         (
                             "platform-description",
-                            "LLM agent crews draft the RACM, working papers and "
+                            "LLM agent crews prepare the RACM, working papers and "
+                            "report; a human approves each phase at a gate"
+                            if ctx.approved
+                            else "LLM agent crews draft the RACM, working papers and "
                             "report; a human approves each phase at a gate",
                         ),
                     ),
@@ -529,30 +534,55 @@ def _build_risks(
                 )
             )
             if dv is not None and dv.differs_from_draft:
+                orig_label = "Original AI evaluation" if ctx.approved else "AI draft"
                 state += (
-                    f" AI draft: {e.classification} (likelihood {e.likelihood}, "
+                    f" {orig_label}: {e.classification} (likelihood {e.likelihood}, "
                     f"magnitude {e.magnitude})."
                 )
+            orig_rationale_label = (
+                "Original AI evaluation" if ctx.approved else "AI draft"
+            )
+            agrees_text = (
+                "agrees with the original AI evaluation."
+                if ctx.approved
+                else "agrees with the AI draft."
+            )
+            # ADR-011: preserve historical AI rationale verbatim when overridden.
+            differs = dv is not None and dv.differs_from_draft
+            ev_rationale = (
+                strip_draft_wording(e.rationale)
+                if ctx.approved and not differs
+                else e.rationale
+            )
             statement = (
                 f"Likelihood {likelihood}, magnitude {magnitude}. Classification "
                 f"of record: {classification} ({scale or 'scale not stated'}), "
                 f"reviewer decision. Reviewer rationale: "
-                f"{ref.rationale or 'agrees with the AI draft.'} AI draft "
-                f"({e.classification}) rationale: {e.rationale}"
+                f"{ref.rationale or agrees_text} {orig_rationale_label} "
+                f"({e.classification}) rationale: {ev_rationale}"
             )
             classification_state = "reviewer-decision"
         else:
             state = (
-                "Proposed by the reporting crew and approved with the report at "
-                "Gate 3; see the assessment log."
+                "Approved with the report at Gate 3; see the assessment log."
                 if ctx.approved
                 else "DRAFT proposed by the reporting crew for the auditor's "
                 "judgement at Gate 3 — not a final conclusion."
             )
+            class_label = (
+                "Classification" if ctx.approved else "Proposed classification"
+            )
+            # ADR-011: preserve historical AI rationale verbatim when overridden.
+            differs = dv is not None and dv.differs_from_draft
+            ev_rationale = (
+                strip_draft_wording(e.rationale)
+                if ctx.approved and not differs
+                else e.rationale
+            )
             statement = (
                 f"Likelihood {e.likelihood}, magnitude {e.magnitude}. "
-                f"Proposed classification: {e.classification} ({scale or 'scale not stated'}). "
-                f"Rationale: {e.rationale}"
+                f"{class_label}: {e.classification} ({scale or 'scale not stated'}). "
+                f"Rationale: {ev_rationale}"
             )
             classification_state = "approved-with-report" if ctx.approved else "draft"
         related_obs = [
@@ -560,18 +590,27 @@ def _build_risks(
         ]
         for c in e.related_findings:
             risks_by_control.setdefault(c, []).append(risk_uuid)
+        title_text = strip_draft_wording(e.title) if ctx.approved else e.title
+        compensating_text = (
+            strip_draft_wording(e.compensating_controls)
+            if ctx.approved
+            else e.compensating_controls
+        )
         description = (
             f"{state}\n\nFindings evaluated together: "
             f"{', '.join(e.related_findings)}. RACM risks affected: "
             f"{', '.join(e.related_risks) or 'none listed'}.\n\n"
-            f"Compensating controls considered: {e.compensating_controls}"
+            f"Compensating controls considered: {compensating_text}"
         )
         writeup = dv.writeup if dv else None
         if writeup is not None:
-            parts = "\n".join(
-                f"- {k.capitalize()}: {_line(writeup.values.get(k))}"
+            part_lines = [
+                f"- {k.capitalize()}: {_line(writeup.values.get(k)) or 'Not recorded'}"
                 for k in ("criteria", "condition", "cause", "effect")
-            )
+            ]
+            if not _line(writeup.values.get("recommendation")):
+                part_lines.append("- Recommendation: Not recorded")
+            parts = "\n".join(part_lines)
             description += (
                 f"\n\nFinding write-up by {_line(writeup.decided_by)} "
                 f"({writeup.identity_source} identity):\n\n{parts}"
@@ -600,7 +639,7 @@ def _build_risks(
             props += ctx.decided_props(ref)
         risk: dict[str, Any] = {
             "uuid": risk_uuid,
-            "title": ctx.markup(_line(e.title) or e.deficiency_id),
+            "title": ctx.markup(_line(title_text) or e.deficiency_id),
             "description": ctx.markup(description),
             "statement": ctx.markup(statement),
             "props": props
@@ -661,7 +700,8 @@ def _build_risks(
                 )
             log_description = (
                 f"Management response ({v.get('agreement')}), received from "
-                f"{_line(v.get('received_from'))} on {_line(v.get('received_on'))} "
+                f"{_line(v.get('received_from')) or 'Not recorded'} on "
+                f"{_line(v.get('received_on')) or 'Not recorded'} "
                 f"and transcribed by {_line(response.decided_by)} "
                 f"({response.identity_source} identity):\n\n{v.get('text', '')}"
             )
@@ -772,12 +812,26 @@ def _build_observations_and_findings(
         if collected_is_fallback:
             props += _props(("collected-is-fallback", "true"))
         review_props: list[dict] = []
+        remarks = []
         if fv is not None:
             if fv.differs_from_draft:
+                withdrawn = []
+                if f.tod_conclusion != tod:
+                    withdrawn.append("ToD")
+                if f.toe_conclusion != toe:
+                    withdrawn.append("ToE")
+                withdrawn_label = " and ".join(withdrawn) or "conclusion"
                 props += _props(
                     ("ai-draft-tod-conclusion", f.tod_conclusion),
                     ("ai-draft-toe-conclusion", f.toe_conclusion),
                     ("ai-draft-result", f.result),
+                    ("conclusion-withdrawn", "true"),
+                    ("withdrawn-conclusions", ",".join(withdrawn)),
+                )
+                remarks.append(
+                    f"[WITHDRAWN] Reviewer withdrew {withdrawn_label} — original "
+                    f"conclusion was ToD {f.tod_conclusion}; ToE {f.toe_conclusion}; "
+                    f"result {f.result}."
                 )
             review_props = _props(
                 ("reviewer-sign-off", fv.review_status.replace("_", "-"))
@@ -793,7 +847,6 @@ def _build_observations_and_findings(
                 review_props += _props(("scope-limitation", "true"))
                 ctx.reviewers.append(_line(fv.scope_limitation.decided_by))
             props += review_props
-        remarks = []
         if collected_is_fallback:
             remarks.append(
                 "Notice: Evidence collection timestamp was not recorded in vault; "
@@ -817,8 +870,11 @@ def _build_observations_and_findings(
                 f"({fv.scope_limitation.identity_source} identity): "
                 f"{fv.scope_limitation.rationale}"
             )
-        if _line(f.toe_basis):
-            remarks.append(f"Basis for the ToE conclusion: {f.toe_basis}")
+        toe_basis = _line(f.toe_basis)
+        if toe_basis:
+            remarks.append(f"Basis for the ToE conclusion: {toe_basis}")
+        elif toe and toe != "Not tested":
+            remarks.append("ToE basis: Not recorded")
         if result_of_record == FindingResult.NOT_TESTED:
             remarks.append(
                 "Not tested: no evidence covered this control. OSCAL finding "
@@ -826,9 +882,20 @@ def _build_observations_and_findings(
                 "observation has no finding; the result prop records it."
             )
         if f.control_id in narratives:
-            remarks.append(
-                "Reporting-crew narrative (model-drafted): " + narratives[f.control_id]
+            differs_finding = fv is not None and fv.differs_from_draft
+            # ADR-011: preserve withdrawn AI narrative verbatim.
+            narrative_text = (
+                strip_draft_wording(narratives[f.control_id])
+                if ctx.approved and not differs_finding
+                else narratives[f.control_id]
             )
+            prefix = "[WITHDRAWN] " if differs_finding else ""
+            label = (
+                "Reporting-crew narrative: "
+                if ctx.approved
+                else "Reporting-crew narrative (model-drafted): "
+            )
+            remarks.append(prefix + label + narrative_text)
         obs: dict[str, Any] = {
             "uuid": o_uuid,
             "title": ctx.markup(f"{_line(f.control_id)} — ToD {tod}; ToE {toe}"),
@@ -998,10 +1065,19 @@ def _build_assessment_log(
     gate_approvers: list[str] = []
     report_approvers: list[str] = []
     cancelled = cancelled_approvals(ctx.trail)
+    superseded_ids = {
+        e["supersedes"]
+        for e in ctx.trail
+        if e.get("action") == "review_decision" and e.get("supersedes")
+    }
     for i, e in enumerate(ctx.trail):
         human = _line(e.get("human"))
         start = ctx.trail_times[i] or ctx.last_modified
         action = _line(e.get("action"))
+        is_cancelled = i in cancelled
+        is_superseded = (
+            bool(e.get("decision_id")) and e["decision_id"] in superseded_ids
+        )
         entry: dict[str, Any] = {
             "uuid": element_uuid(ctx.sid, "log", str(i)),
             "title": ctx.markup(_line(e.get("gate")) or action or "Trail entry"),
@@ -1018,6 +1094,7 @@ def _build_assessment_log(
                 ("decision-type", e.get("decision_type")),
                 ("decision-subject", e.get("subject")),
                 ("supersedes-decision", e.get("supersedes")),
+                ("decision-superseded", "true" if is_superseded else None),
                 ("decisions-digest", e.get("decisions_digest")),
                 ("identity-source", e.get("identity_source")),
                 (
@@ -1041,7 +1118,7 @@ def _build_assessment_log(
                     e.get("vault_ids_sha256") if action == "evidence_purged" else None,
                 ),
                 ("discarded-report-digest", e.get("discarded_report_digest")),
-                ("approval-cancelled", "true" if i in cancelled else None),
+                ("approval-cancelled", "true" if is_cancelled else None),
                 (
                     "self-reviewed",
                     "true" if e.get("self_reviewed") == "true" else None,
@@ -1070,14 +1147,22 @@ def _build_assessment_log(
         ]
         if e.get("self_reviewed") == "true":
             details.append("Self-reviewed: the preparer also acted as reviewer")
-        if i in cancelled:
+        if is_superseded:
+            details.append("Replaced by a later decision")
+        if is_cancelled:
             details.append("No longer counts: the audit was sent back to fieldwork")
-        entry["description"] = ctx.markup(
-            "\n\n".join([f"{action or 'action'} by {human or 'unknown'}", *details])
-        )
+        prefixes = []
+        if is_superseded:
+            prefixes.append("[SUPERSEDED]")
+        if is_cancelled:
+            prefixes.append("[WITHDRAWN / CANCELLED]")
+        header = f"{action or 'action'} by {human or 'unknown'}"
+        if prefixes:
+            header = f"{' '.join(prefixes)} {header}"
+        entry["description"] = ctx.markup("\n\n".join([header, *details]))
         if human:
             entry["logged-by"] = [{"party-uuid": ctx.parties.uuid_for(human)}]
-            if action == "gate_approval" and i not in cancelled:
+            if action == "gate_approval" and not is_cancelled:
                 gate_approvers.append(human)
                 if e.get("artifact") == "final_report" and ctx.approved:
                     report_approvers.append(human)
@@ -1145,6 +1230,7 @@ def _build_metadata(
             ("session-id", ctx.sid),
             ("session-status", ctx.session_status),
             ("report-state", ctx.report_state),
+            ("audit-period", _line(ctx.audit_period) or "Not recorded"),
             (
                 "self-review",
                 "true" if ctx.self_review else None,
@@ -1158,10 +1244,11 @@ def _build_metadata(
         metadata["parties"] = ctx.parties.as_oscal(_identity_sources_by_name(ctx.trail))
     if responsible:
         metadata["responsible-parties"] = responsible
+    prepared_verb = "prepared" if ctx.approved else "drafted"
     remarks = (
         f"Report state: {ctx.report_state}. Generated by GRC Audit Swarm from the "
         "gate-reviewed RACM, working papers and report of this session. The "
-        "content was drafted by LLM agents and reviewed by the people recorded "
+        f"content was {prepared_verb} by LLM agents and reviewed by the people recorded "
         "in the assessment log. last-modified is the time of the latest "
         "approval-trail entry, not the export time; version is a digest of the "
         "source artifacts."
@@ -1195,6 +1282,7 @@ def build_assessment_results(
     trail_verification: Mapping[str, Any] | None = None,
     self_review: bool = False,
     self_review_reason: str = "",
+    audit_period: str = "",
 ) -> dict:
     """Build the OSCAL AR document (a JSON-ready dict).
 
@@ -1256,6 +1344,7 @@ def build_assessment_results(
         trail_verification=trail_verification,
         self_review=self_review,
         self_review_reason=self_review_reason,
+        audit_period=audit_period,
         parties=_Parties(session_id),
         trail_times=trail_times,
         known_times=known_times,
@@ -1310,7 +1399,11 @@ def build_assessment_results(
     result: dict[str, Any] = {
         "uuid": element_uuid(session_id, "result"),
         "title": markup(f"Audit results — {_line(theme) or _line(session_name)}"),
-        "description": markup(report.executive_summary),
+        "description": markup(
+            strip_draft_wording(report.executive_summary)
+            if ctx.approved
+            else report.executive_summary
+        ),
         "start": (evidence_times[0] if evidence_times else None)
         or next(iter(known_times), None)
         or last_modified,
@@ -1367,10 +1460,17 @@ def build_assessment_results(
         "Methods: EXAMINE marks a design and implementation conclusion, TEST an "
         "operating-effectiveness conclusion over the period."
         + (
-            " Reviewer decisions: each risk's classification prop is the "
-            "conclusion of record (classification-source says whether it is the "
-            "reviewer's decision or the AI draft; ai-draft-classification keeps "
-            "the draft); observations and findings carry reviewer-sign-off."
+            (
+                " Reviewer decisions: each risk's classification prop is the "
+                "conclusion of record (classification-source records whether it "
+                "is the reviewer's decision or the automated evaluation); "
+                "observations and findings carry reviewer-sign-off."
+                if ctx.approved
+                else " Reviewer decisions: each risk's classification prop is the "
+                "conclusion of record (classification-source says whether it is the "
+                "reviewer's decision or the AI draft; ai-draft-classification keeps "
+                "the draft); observations and findings carry reviewer-sign-off."
+            )
             if view is not None
             else ""
         )

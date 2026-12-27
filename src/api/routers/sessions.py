@@ -188,6 +188,23 @@ def _self_review(data: dict[str, Any], flow: AuditFlow | None) -> tuple[bool, st
     return False, ""
 
 
+def _audit_period(data: dict[str, Any], flow: AuditFlow | None) -> str:
+    """Audit period from the live flow or the stored snapshot ("" if not recorded).
+
+    Prefers the first ``audit_created`` trail entry when it carries an
+    ``audit_period`` key so tampering with ``state_snapshot.audit_period``
+    cannot alter the sealed scope.
+    """
+    if flow is not None:
+        return flow.audit_period()
+    snapshot = data.get("state_snapshot") or {}
+    trail = snapshot.get("approval_trail") or []
+    created = [e for e in trail if e.get("action") == "audit_created"]
+    if created and "audit_period" in created[0]:
+        return str(created[0].get("audit_period") or "")
+    return str(snapshot.get("audit_period") or "")
+
+
 def _build_summary(session_id: str, data: dict[str, Any]) -> SessionSummary:
     flow = get_flow(session_id)
     status = flow.state.status if flow else data.get("status", "WAITING_FOR_SCOPE")
@@ -199,6 +216,7 @@ def _build_summary(session_id: str, data: dict[str, Any]) -> SessionSummary:
         phase=_phase_from_status(status),
         needs_input=_needs_input(status),
         created_at=data.get("created_at", ""),
+        audit_period=_audit_period(data, flow),
         prepared_by=_prepared_by(data, flow),
         self_review=self_review,
         self_review_reason=self_review_reason,
@@ -324,6 +342,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             created_at=data.get("created_at", ""),
             theme=s.theme,
             business_context=s.business_context,
+            audit_period=_audit_period(data, flow),
             frameworks=s.frameworks,
             current_human_dossier=s.current_human_dossier,
             racm_plan=_artifact_dict(s.racm_plan),
@@ -360,6 +379,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         created_at=data.get("created_at", ""),
         theme=snapshot.get("theme", ""),
         business_context=snapshot.get("business_context", ""),
+        audit_period=_audit_period(data, None),
         frameworks=snapshot.get("frameworks", []),
         current_human_dossier=snapshot.get("current_human_dossier", ""),
         racm_plan=_migrated_snapshot_artifact(
@@ -585,6 +605,7 @@ def create_session(
         req.name,
         prepared_by,
         source,
+        audit_period=req.audit_period,
         self_review=req.self_review,
         self_review_reason=req.self_review_reason,
         scope_no_client_data_confirmed=req.scope_no_client_data_confirmed,
@@ -596,6 +617,7 @@ def create_session(
 def create_session_with_document(
     theme: str = Form(..., min_length=1),
     business_context: str = Form(""),
+    audit_period: str = Form("", max_length=200),
     frameworks: list[str] = Form(default_factory=lambda: list(DEFAULT_FRAMEWORKS)),
     name: str | None = Form(None),
     prepared_by: str = Form("", max_length=200),
@@ -644,6 +666,7 @@ def create_session_with_document(
         name or None,
         prepared_by,
         source,
+        audit_period=audit_period,
         self_review=self_review,
         self_review_reason=self_review_reason,
         scope_no_client_data_confirmed=scope_no_client_data_confirmed,
@@ -658,6 +681,7 @@ def _create_and_launch(
     name: str | None,
     prepared_by: str,
     identity_source: str = "declared",
+    audit_period: str = "",
     self_review: bool = False,
     self_review_reason: str = "",
     scope_no_client_data_confirmed: bool = False,
@@ -673,17 +697,27 @@ def _create_and_launch(
             ),
         )
     session_id = str(uuid.uuid4())
-    theme, business_context, frameworks, name, prepared_by, self_review_reason = map(
+    (
+        theme,
+        business_context,
+        audit_period,
+        frameworks,
+        name,
+        prepared_by,
+        self_review_reason,
+    ) = map(
         replace_surrogates,
         (
             theme,
             business_context,
+            audit_period,
             frameworks,
             name,
             prepared_by,
             self_review_reason,
         ),
     )
+    audit_period = audit_period.strip()
     try:
         normalized_terms = normalize_mask_terms(replace_surrogates(mask_terms or []))
     except ValueError as exc:
@@ -694,6 +728,7 @@ def _create_and_launch(
     flow = AuditFlow()
     flow.state.theme = theme
     flow.state.business_context = business_context
+    flow.state.audit_period = audit_period
     flow.state.frameworks = frameworks
     try:
         # Audits created through the API require reviewer decisions at
@@ -704,6 +739,7 @@ def _create_and_launch(
             identity_source=identity_source,
             self_review=self_review,
             self_review_reason=self_review_reason,
+            audit_period=audit_period,
             scope_no_client_data_confirmed=scope_no_client_data_confirmed,
             mask_terms=normalized_terms,
         )
@@ -745,6 +781,7 @@ def _create_and_launch(
         phase=1,
         needs_input=False,
         created_at=created_at,
+        audit_period=flow.audit_period(),
         prepared_by=flow.state.prepared_by,
         self_review=flow.self_review_enabled(),
         self_review_reason=flow.self_review_reason(),
@@ -931,6 +968,7 @@ def _summary(
         phase=_phase_from_status(status),
         needs_input=needs_input,
         created_at=data.get("created_at", ""),
+        audit_period=_audit_period(data, flow),
         prepared_by=_prepared_by(data, flow),
         self_review=self_review,
         self_review_reason=self_review_reason,

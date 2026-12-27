@@ -1,5 +1,5 @@
 context_task:
-  description: "Consume the theme '{theme}' and business context '{business_context}'. Determine the audit objective, the in-scope systems and processes, and the period the conclusions must cover (state an assumed period if none is given)."
+  description: "Consume the theme '{theme}' and business context '{business_context}'. Audit period: {audit_period}. Determine the audit objective, the in-scope systems and processes, and the period the conclusions must cover (use the stated audit period, or state an assumed period if none is given)."
   expected_output: "A concise 2-paragraph Audit Scope and Objective memo."
 
 crosswalk_task:
@@ -12,7 +12,7 @@ weighting_task:
 
 racm_drafting_task:
   description: |-
-    Audit scope — theme: '{theme}', business context: '{business_context}', frameworks: {frameworks}. Using the Risk Specialist's prioritised risk list provided in your context (keep its RISK-XX IDs, ordering, likelihood and impact), draft the Risk and Control Matrix.
+    Audit scope — theme: '{theme}', business context: '{business_context}', audit period: {audit_period}, frameworks: {frameworks}. Using the Risk Specialist's prioritised risk list provided in your context (keep its RISK-XX IDs, ordering, likelihood and impact), draft the Risk and Control Matrix.
 
     Per risk: likelihood, impact, rating_rationale, and regulatory_mapping to CONTROL frameworks (e.g. COSO 2013 principles for ICFR, NIST SP 800-53, CIS, ISO/IEC 27001 Annex A, SCF) — never auditing standards such as PCAOB AS 2201, and only IDs you are sure exist.
 
