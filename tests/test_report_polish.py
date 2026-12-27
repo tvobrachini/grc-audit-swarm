@@ -1163,6 +1163,37 @@ class TestReviewHardeningFixes:
             "!![a](b)(https://evil.example/x)",
             "![a[b]c](https://evil.example/x)",
             "!<img src=x>[alt](https://evil.example/x)",
+            r"\!![a](b)(https://evil.example/x)",
+            r"\![a[b]c](https://evil.example/x)",
+            "\\!<img src=x>[alt]\n\n[alt]: https://evil.example/x",
         ):
             out = sanitize_report(payload)
-            assert "![" not in out.replace(r"\![", "")
+            assert "![" not in out
+
+        # Backslash-escaped backtick does not open a code span (CommonMark).
+        assert (
+            strip_draft_wording(r"Literal \` followed by `[DRAFT]` ok")
+            == r"Literal \` followed by `[DRAFT]` ok"
+        )
+
+        # Changed-line normalization must not mutate inline code spans.
+        assert strip_draft_wording("Use `a  b`  ! [DRAFT]") == "Use `a  b`!"
+        assert strip_draft_wording("Run `a, , b` [DRAFT]") == "Run `a, , b`"
+        assert strip_draft_wording("See `![a]  (b)` [DRAFT]") == "See `![a]  (b)`"
+        assert strip_draft_wording("Note, `x` [DRAFT]") == "Note, `x`"
+
+        # ATX heading colon after DRAFT.
+        assert strip_draft_wording("### DRAFT: Summary") == "### Summary"
+
+        # Distinct unmatched backtick run lengths stay linear (no O(n^1.5)).
+        import time
+
+        half_ticks = " ".join("`" * i for i in range(1, 200))
+        full_ticks = " ".join("`" * i for i in range(1, 400))
+        t0 = time.monotonic()
+        strip_draft_wording(half_ticks)
+        dt_half = time.monotonic() - t0
+        t1 = time.monotonic()
+        strip_draft_wording(full_ticks)
+        dt_full = time.monotonic() - t1
+        assert dt_full < max(dt_half * 6.0, 0.25)

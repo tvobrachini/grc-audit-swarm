@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 
 _LEADING_WS_RE = re.compile(r"^[ \t]*")
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -11,6 +12,7 @@ _LIST_ITEM_RE = re.compile(r"^[ \t]+(?:[-*+]|\d+[.)])[ \t]+")
 _BARE_STUB_RE = re.compile(r"^(?:#{1,6}|[-*+]|\d+[.)])$")
 _MULTI_WS_RE = re.compile(r"[ \t]{2,}")
 _WS_BEFORE_PUNCT_RE = re.compile(r"[ \t]+([.,;:!?])")
+_COMMA_BEFORE_PUNCT_MID_RE = re.compile(r",[ \t]*(?=[.,;:!?])")
 _COMMA_BEFORE_PUNCT_RE = re.compile(r",[ \t]*(?=[.,;:!?]|$)")
 _DUP_COMMA_RE = re.compile(r",[ \t]*,")
 
@@ -40,47 +42,51 @@ def _collapse_md_image_gaps(body: str) -> str:
 
 
 def _split_inline_code(text: str) -> list[tuple[bool, str]]:
-    """Split a line into alternating `(is_code, segment)` chunks in linear time."""
+    """Split a line into alternating `(is_code, segment)` chunks in O(n) time."""
     if "`" not in text:
         return [(False, text)]
-    segments: list[tuple[bool, str]] = []
-    failed_lens: set[int] = set()
+    runs: list[tuple[int, int]] = []
+    positions_by_len: dict[int, deque[int]] = {}
     n = len(text)
     i = 0
-    plain_start = 0
     while i < n:
         if text[i] != "`":
             i += 1
             continue
-        tick_end = i
-        while tick_end < n and text[tick_end] == "`":
-            tick_end += 1
-        tick_len = tick_end - i
-        if tick_len in failed_lens:
-            i = tick_end
+        end = i
+        while end < n and text[end] == "`":
+            end += 1
+        length = end - i
+        runs.append((i, length))
+        positions_by_len.setdefault(length, deque()).append(i)
+        i = end
+
+    segments: list[tuple[bool, str]] = []
+    plain_start = 0
+    for start, length in runs:
+        if start < plain_start:
             continue
-        j = tick_end
-        found = -1
-        while j < n:
-            if text[j] != "`":
-                j += 1
-                continue
-            close_end = j
-            while close_end < n and text[close_end] == "`":
-                close_end += 1
-            if close_end - j == tick_len:
-                found = close_end
-                break
-            j = close_end
-        if found != -1:
-            if i > plain_start:
-                segments.append((False, text[plain_start:i]))
-            segments.append((True, text[i:found]))
-            i = found
-            plain_start = found
-        else:
-            failed_lens.add(tick_len)
-            i = tick_end
+        # Per CommonMark, a backtick preceded by an odd number of backslashes
+        # outside a code span is escaped and does not open a code span.
+        bs = 0
+        k = start - 1
+        while k >= plain_start and text[k] == "\\":
+            bs += 1
+            k -= 1
+        if bs % 2 == 1:
+            continue
+        tick_end = start + length
+        q = positions_by_len[length]
+        while q and q[0] < tick_end:
+            q.popleft()
+        if not q:
+            continue
+        close_start = q.popleft()
+        close_end = close_start + length
+        if start > plain_start:
+            segments.append((False, text[plain_start:start]))
+        segments.append((True, text[start:close_end]))
+        plain_start = close_end
     if plain_start < n:
         segments.append((False, text[plain_start:]))
     return segments
@@ -113,7 +119,7 @@ _LINE_START_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 _LINE_START_DRAFT_RE = re.compile(
-    r"^((?:(?:#{1,6}|[-*+])[ \t]+)?(?:Status:[ \t]+)?)DRAFT(?![\w\-/.=*])"
+    r"^((?:(?:#{1,6}|[-*+])[ \t]+)?(?:Status:[ \t]+)?)DRAFT(?::[ \t]*)?(?![\w\-/.=*])"
 )
 
 # Ordered from most specific phrase to broadest token so surrounding prose is
@@ -335,11 +341,12 @@ def strip_draft_wording(text: str) -> str:
         indent_match = _LEADING_WS_RE.match(line)
         indent = indent_match.group(0) if indent_match else ""
         orig_body = line[len(indent) :]
-        parts: list[str] = []
+        segments = _split_inline_code(orig_body)
+        parts: list[tuple[bool, str]] = []
         changed = False
-        for idx, (is_code, seg) in enumerate(_split_inline_code(orig_body)):
+        for idx, (is_code, seg) in enumerate(segments):
             if is_code:
-                parts.append(seg)
+                parts.append((True, seg))
                 continue
             cleaned_seg = seg
             if idx == 0:
@@ -351,19 +358,31 @@ def strip_draft_wording(text: str) -> str:
                 cleaned_seg = _LINE_START_DRAFT_RE.sub(r"\1", cleaned_seg)
             if cleaned_seg != seg:
                 changed = True
-            parts.append(cleaned_seg)
+            parts.append((False, cleaned_seg))
 
         if not changed:
             out_lines.append(line)
             continue
 
-        body = "".join(parts)
-        body = _MULTI_WS_RE.sub(" ", body)
-        body = _WS_BEFORE_PUNCT_RE.sub(r"\1", body)
-        body = _DUP_COMMA_RE.sub(",", body)
-        body = _COMMA_BEFORE_PUNCT_RE.sub("", body)
-        body = _collapse_md_image_gaps(body)
-        body = body.strip(" \t")
+        last_idx = len(parts) - 1
+        norm_parts: list[str] = []
+        for idx, (is_code, seg) in enumerate(parts):
+            if is_code:
+                norm_parts.append(seg)
+                continue
+            seg = _MULTI_WS_RE.sub(" ", seg)
+            seg = _WS_BEFORE_PUNCT_RE.sub(r"\1", seg)
+            seg = _DUP_COMMA_RE.sub(",", seg)
+            comma_re = (
+                _COMMA_BEFORE_PUNCT_RE
+                if idx == last_idx
+                else _COMMA_BEFORE_PUNCT_MID_RE
+            )
+            seg = comma_re.sub("", seg)
+            seg = _collapse_md_image_gaps(seg)
+            norm_parts.append(seg)
+
+        body = "".join(norm_parts).strip(" \t")
         if not body or _BARE_STUB_RE.match(body):
             continue
         out_lines.append((indent + body).rstrip())
