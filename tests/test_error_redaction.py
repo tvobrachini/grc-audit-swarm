@@ -378,9 +378,9 @@ class TestReviewHardeningRegressions:
         from swarm.evidence import redact_error_text
 
         text = "https://" + "a:" * 20000 + "noatsign"
-        start = time.monotonic()
+        start = time.process_time()
         out = redact_error_text(text)
-        elapsed = time.monotonic() - start
+        elapsed = time.process_time() - start
         assert elapsed < 0.1
         assert out == text
 
@@ -587,9 +587,9 @@ class TestReviewHardeningRegressions:
     def test_url_userinfo_scheme_prefix_redos_is_linear(self, payload):
         from swarm.evidence import redact_error_text
 
-        start = time.monotonic()
+        start = time.process_time()
         out = redact_error_text(payload)
-        elapsed = time.monotonic() - start
+        elapsed = time.process_time() - start
         assert elapsed < 0.1
         assert out == payload
 
@@ -696,13 +696,13 @@ class TestReviewHardeningRegressions:
         half_payload = unit * (count // 2) + suffix
         full_payload = unit * count + suffix
 
-        start_half = time.monotonic()
+        start_half = time.process_time()
         redact_error_text(half_payload)
-        half_elapsed = time.monotonic() - start_half
+        half_elapsed = time.process_time() - start_half
 
-        start_full = time.monotonic()
+        start_full = time.process_time()
         redact_error_text(full_payload)
-        full_elapsed = time.monotonic() - start_full
+        full_elapsed = time.process_time() - start_full
 
         assert full_elapsed < 1.0
         assert full_elapsed < max(half_elapsed * 3.5, 0.25)

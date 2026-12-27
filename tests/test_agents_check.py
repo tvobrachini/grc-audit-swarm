@@ -12,6 +12,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CHECK_SCRIPT = REPO_ROOT / ".agents" / "check"
+TEST_FILES = ["tests/test_a.py", "tests/test_b.py", "tests/eval/test_c.py"]
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -31,6 +32,10 @@ def _init_repo(repo: Path) -> None:
     _git(repo, "config", "user.name", "Test User")
     _git(repo, "config", "core.quotePath", "true")
     _git(repo, "config", "commit.gpgsign", "false")
+    (repo / "tests" / "eval").mkdir(parents=True)
+    for name in TEST_FILES:
+        (repo / name).write_text("", encoding="utf-8")
+    _git(repo, "add", "--", *TEST_FILES)
 
 
 def _make_fake_bin(tmp_path: Path) -> tuple[Path, Path]:
@@ -208,8 +213,46 @@ def test_agents_check_skips_pre_commit_when_only_empty_readonly_placeholder_exis
     assert result.returncode == 0, result.stdout + result.stderr
     assert _pre_commit_files(calls) is None
     uv_calls = [c["args"] for c in calls if c["tool"] == "uv"]
-    assert uv_calls == [
-        ["run", "--frozen", "pyright", "src/", "evals/"],
-        ["run", "--frozen", "pytest", "tests/", "-q", "-x", "-p", "no:cacheprovider"],
-    ]
+    assert uv_calls[0] == ["run", "--frozen", "pyright", "src/", "evals/"]
+    pytest_args = "run --frozen python -m pytest -q -x -p no:cacheprovider".split()
+    tested = []
+    for args in uv_calls[1:]:
+        assert args[: len(pytest_args)] == pytest_args
+        tested += args[len(pytest_args) :]
+    assert sorted(tested) == sorted(TEST_FILES)
     assert [c for c in calls if c["tool"] == "npm"] == []
+
+
+def test_agents_check_fails_and_shows_the_output_when_one_test_process_fails(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _git(repo, "commit", "-m", "initial")
+
+    fake_bin, log_file = _make_fake_bin(tmp_path)
+    (fake_bin / "uv").write_text(
+        "#!/bin/sh\n"
+        'case "$*" in *test_b.py*) echo "FAILED test_b"; echo "1 failed"; exit 1;; esac\n'
+        'echo "1 passed"\n',
+        encoding="utf-8",
+    )
+    result, _ = _run_check(repo, fake_bin, log_file)
+
+    assert result.returncode == 1
+    assert "FAILED test_b" in result.stdout
+    assert "FAILED: run_tests" in result.stdout
+
+
+def test_agents_check_fails_when_there_are_no_test_files(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _git(repo, "commit", "-m", "initial")
+    for name in TEST_FILES:
+        (repo / name).unlink()
+
+    fake_bin, log_file = _make_fake_bin(tmp_path)
+    result, _ = _run_check(repo, fake_bin, log_file)
+
+    assert result.returncode == 1
+    assert "no test files found" in result.stdout

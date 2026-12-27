@@ -7,6 +7,25 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 fail=0
 step() { echo "== $*"; "$@" || { echo "FAILED: $*"; fail=1; }; }
 
+# Four pytest processes take the test files one at a time, so the suite fits the hook's time limit.
+# The slow evaluation files go first, or the last of them would run alone at the end. The whole output
+# is printed only on failure. `python -m` puts the repo root on the import path, which some test files
+# need when they run on their own.
+run_tests() {
+  local f slow=() rest=()
+  while IFS= read -r -d '' f; do
+    case "$f" in
+      *eval*|*answer_key*) slow+=("$f") ;;
+      *) rest+=("$f") ;;
+    esac
+  done < <(find tests -name 'test_*.py' -print0 | sort -z)
+  [ $((${#slow[@]} + ${#rest[@]})) -gt 0 ] || { echo "no test files found"; return 1; }
+  printf '%s\0' "${slow[@]}" "${rest[@]}" | xargs -0 -n 1 -P 4 bash -c '
+    out=$(uv run --frozen python -m pytest -q -x -p no:cacheprovider "$@" 2>&1); rc=$?
+    if [ "$rc" -eq 0 ]; then echo "$1: $(grep -E " in [0-9.]+s" <<<"$out" | tail -n 1)"; else printf "%s\n" "$out"; fi
+    exit "$rc"' _
+}
+
 # A running sandboxed command puts empty read-only placeholder files (.bashrc, .mcp.json, ...) in
 # the checkout; pre-commit cannot open them. Skip untracked files that are both empty and read-only.
 untracked() {
@@ -27,7 +46,7 @@ mapfile -d '' -t changed < <(
 )
 [ ${#changed[@]} -gt 0 ] && step uv run --frozen pre-commit run --files "${changed[@]}"
 step uv run --frozen pyright src/ evals/
-step uv run --frozen pytest tests/ -q -x -p no:cacheprovider
+step run_tests
 frontend_changed=0
 for f in "${changed[@]}"; do
   case "$f" in
