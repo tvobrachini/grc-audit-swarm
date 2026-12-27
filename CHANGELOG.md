@@ -11,6 +11,12 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - `report.md` and `oscal.json` show a factual IIA 15.1 disclosure stating that self-review mode was enabled and recording the creation reason (default wording pending owner sign-off, ADR-015), and `racm.xlsx` / `working-papers.xlsx` include `Self-review mode` and `Self-review reason` rows on their info sheets. Audits with self-review off omit them.
 - The New Audit modal adds an unchecked-by-default self-review checkbox and conditional reason field with inline validation (omitting both fields when off); the session header, approval gate, report view, and audit trail pane display the mode badge, recorded reason, `Self-reviewed` markers, and IIA 15.1 disclosure when enabled.
 
+**Tools and AWS regions per audit**
+- `POST /api/sessions` and `/with-document` accept `selected_tools` (which of the 11 fieldwork tools the agents get; empty means all) and `aws_regions` (up to 20 regions; empty means the region of the environment). `GET /api/config` lists the tools in `available_tools`. An unknown tool or a malformed region is refused (422).
+- Both are sealed in the hash-chained `audit_created` trail entry and shown in `report.md`, `oscal.json` and the spreadsheets. Audits created before this have neither, whatever their stored state says.
+- CloudTrail, KMS, GuardDuty, IAM Access Analyzer and Security Hub are read once per region into one evidence record, with a section per region. If a region cannot be read, the record is partial and supports no "No exception". CloudTrail event selectors are still read in a trail's home region, which can be outside the chosen ones.
+- A FAIL in any region refuses a "No exception", whatever is quoted. A region with no KMS key to test does not block one that quotes a region that passed.
+
 **Removed unused code**
 - Deleted the optional System-1 decision engine (`src/swarm/decision_engine.py`) and its `typesafe` extra, the unused sampling tables and seeded selection, the PoLL jury and cross-family selector helpers, the unused probe, line-indexed quote, surgical-retry, research-hint and state-machine alias helpers, and the unused frontend CSS and API wrappers. The AICPA minimum sample-size floor, model-family detection and disjoint-family check stay.
 

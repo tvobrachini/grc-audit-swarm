@@ -1341,7 +1341,8 @@ def pass_objection(
       cannot tell whether the denied read is the one the control needed.
     * From a complete one, the quote has to show a tested value and no Verdict
       other than a passing one. If it covers several regions, see
-      :func:`_regions_objection`.
+      :func:`_regions_objection`. Its ``regions`` have to match the sections of
+      its text.
     * From a complete record of scanner findings, which has no fields, any
       whole line will do, as in one without a status, but no region header.
     """
@@ -1354,11 +1355,19 @@ def pass_objection(
     if verified is None or not quote.strip():
         return None
     payload, record = verified
-    if record["metadata"].get("quote_rule") == WHOLE_LINES:
+    metadata = record["metadata"]
+    regions = metadata.get("regions", [])
+    if (
+        not isinstance(regions, list)
+        or not all(isinstance(region, str) for region in regions)
+        or len(regions) != len(_REGION_HEADER_RE.findall(payload))
+    ):
+        return "cites a record whose AWS regions do not match its text"
+    if metadata.get("quote_rule") == WHOLE_LINES:
         if any(_REGION_HEADER_RE.match(line.strip()) for line in quote.split("\n")):
             return "quotes a region header, which shows no tested value"
         return None
-    if len(record["metadata"].get("regions") or []) > 1:
+    if len(regions) > 1:
         objection = _regions_objection(quote, payload)
         if objection:
             return objection
