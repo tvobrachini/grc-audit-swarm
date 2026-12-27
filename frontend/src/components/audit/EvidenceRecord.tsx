@@ -243,7 +243,7 @@ function RecordBody({
   const fields = [
     ["Source", record.source],
     ["Operation", record.operation],
-    ["Region", record.region],
+    ["Region", record.region || (Array.isArray(record.regions) ? record.regions.join(", ") : null)],
     ["Collected", record.collected_at && `${record.collected_at.slice(0, 19).replace("T", " ")} UTC`],
     ["Caller", record.caller_identity],
     ["Collection", record.collection_status],

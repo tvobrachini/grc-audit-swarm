@@ -17,6 +17,7 @@ import { RACMTree } from "@/components/audit/RACMTree";
 import { FindingsBoard } from "@/components/audit/FindingsBoard";
 import { ReportView } from "@/components/audit/ReportView";
 import { PhaseRecovery } from "@/components/audit/PhaseRecovery";
+import { AuditSettings } from "@/components/audit/AuditSettings";
 import { ExportBar } from "@/components/audit/ExportBar";
 import {
   draftScope,
@@ -202,6 +203,7 @@ function AuditPanel({ session, events, onDeleted }: Props) {
         </p>
       )}
 
+      <AuditSettings session={session} />
       <ExportBar session={session} />
 
       <div className="flex-1 overflow-y-auto p-6">

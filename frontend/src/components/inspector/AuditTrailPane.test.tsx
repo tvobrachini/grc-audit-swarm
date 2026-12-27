@@ -3,7 +3,7 @@ import { screen } from "@testing-library/react";
 import { render } from "@testing-library/react";
 import { makeRun, makeSession } from "@/test/testUtils";
 import { AuditTrailPane } from "./AuditTrailPane";
-import type { TrailVerification } from "@/api/client";
+import type { TrailEntry, TrailVerification } from "@/api/client";
 
 function verification(overrides: Partial<TrailVerification>): TrailVerification {
   return {
@@ -30,6 +30,46 @@ describe("AuditTrailPane", () => {
     render(<AuditTrailPane session={session} />);
     expect(screen.getByText("Trail intact")).toBeInTheDocument();
     expect(screen.getByText(/does not identify who acted/i)).toBeInTheDocument();
+  });
+
+  function accountCheck(fields: Partial<TrailEntry>) {
+    const entry = {
+      gate: "AWS account check (Fieldwork)",
+      human: "",
+      timestamp: "2026-12-01T10:00:00Z",
+      action: "aws_account_checked",
+      ...fields,
+    };
+    return render(<AuditTrailPane session={makeSession({ approval_trail: [entry] })} />);
+  }
+
+  it("shows an AWS account check as automatic, with its result and fingerprints", () => {
+    accountCheck({
+      result: "matched",
+      expected_account_fingerprint: "sha256:aaaaaaaaaaaaaaaa",
+      aws_account_fingerprint: "sha256:bbbbbbbbbbbbbbbb",
+    });
+    expect(screen.getByText("Automatic check")).toBeInTheDocument();
+    expect(screen.queryByText(/Recorded by/)).not.toBeInTheDocument();
+    expect(screen.getByText("Matched the expected account")).toBeInTheDocument();
+    expect(screen.getByText("sha256:aaaaaaaaaaaaaaaa")).toBeInTheDocument();
+    expect(screen.getByText("sha256:bbbbbbbbbbbbbbbb")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["mismatch", /^Not a match/],
+    ["unavailable", /^No match confirmed/],
+    ["error", /^No match confirmed/],
+    ["skipped", /^No match confirmed/],
+    ["credentials_only", /^No match confirmed/],
+    ["some_new_result", /^No match confirmed: some_new_result$/],
+    ["constructor", /^No match confirmed: constructor$/],
+    [undefined, /^No match confirmed: no result recorded$/],
+    [{ damaged: true } as never, /^No match confirmed: no result recorded$/],
+  ])("does not read as a match when the account check says %s", (result, text) => {
+    accountCheck({ result });
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/^Matched/)).not.toBeInTheDocument();
   });
 
   it("shows that a return from Gate 3 cancelled the Gate 2 approval", () => {

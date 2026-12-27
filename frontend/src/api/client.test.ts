@@ -182,4 +182,30 @@ describe("reviewer token header", () => {
     const form = init.body as FormData;
     expect(form.get("scope_no_client_data_confirmed")).toBe("false");
   });
+
+  it("sends the audit limits to createWithDocument, lists as repeated fields", async () => {
+    const file = new File(["scope text"], "scope.txt", { type: "text/plain" });
+    const body = { theme: "IAM", business_context: "", frameworks: [], prepared_by: "J. Rivera" };
+    fetchMock.mockImplementation(async () => okResponse({}));
+    await api.sessions.createWithDocument(body, file);
+    await api.sessions.createWithDocument(
+      {
+        ...body,
+        audit_period: "2026",
+        mask_terms: ["Acme, Inc.", "Zeus"],
+        expected_account_id: "123456789012",
+        aws_regions: ["us-east-1", "eu-west-1"],
+        selected_tools: ["list_public_s3_buckets"],
+      },
+      file
+    );
+
+    const [without, form] = fetchMock.mock.calls.map(([, init]) => init.body as FormData);
+    expect([...without.keys()]).toEqual(["theme", "business_context", "prepared_by", "document"]);
+    expect(form.getAll("audit_period")).toEqual(["2026"]);
+    expect(form.getAll("mask_terms")).toEqual(["Acme, Inc.", "Zeus"]);
+    expect(form.getAll("expected_account_id")).toEqual(["123456789012"]);
+    expect(form.getAll("aws_regions")).toEqual(["us-east-1", "eu-west-1"]);
+    expect(form.getAll("selected_tools")).toEqual(["list_public_s3_buckets"]);
+  });
 });

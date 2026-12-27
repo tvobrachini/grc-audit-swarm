@@ -558,3 +558,67 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
     expect(badge).toHaveAttribute("title", "Self-review mode: Sole practitioner.");
   });
 });
+
+describe("MiddlePanel: audit settings", () => {
+  const setting = (label: string) => screen.getByText(label).nextElementSibling;
+
+  it("shows the period, limits and account fingerprints, and only counts masked terms", () => {
+    renderPanel(
+      makeSession({
+        audit_period: "FY2026",
+        aws_regions: ["us-east-1", "eu-west-1"],
+        selected_tools: ["list_public_s3_buckets"],
+        mask_terms: ["Acme, Inc.", "Zeus"],
+        expected_account_fingerprint: "sha256:aaaaaaaaaaaaaaaa",
+        aws_account_fingerprint: "sha256:bbbbbbbbbbbbbbbb",
+      })
+    );
+    expect(setting("Audit period")).toHaveTextContent("FY2026");
+    expect(setting("AWS regions")).toHaveTextContent("us-east-1, eu-west-1");
+    expect(setting("Tools")).toHaveTextContent("list_public_s3_buckets");
+    expect(setting("Masked terms")).toHaveTextContent(/^2$/);
+    expect(setting("Expected AWS account")).toHaveTextContent("sha256:aaaaaaaaaaaaaaaa");
+    expect(setting("Observed AWS account")).toHaveTextContent("sha256:bbbbbbbbbbbbbbbb");
+    expect(screen.queryByText(/Acme/)).not.toBeInTheDocument();
+  });
+
+  it("tells an empty setting from one the server does not report", () => {
+    const show = renderPanel(
+      makeSession({
+        audit_period: "",
+        aws_regions: [],
+        selected_tools: [],
+        mask_terms: [],
+        expected_account_fingerprint: "",
+        aws_account_fingerprint: "",
+      })
+    );
+    expect(setting("Audit period")).toHaveTextContent("Not recorded");
+    expect(setting("AWS regions")).toHaveTextContent("Server default");
+    expect(setting("Tools")).toHaveTextContent("All");
+    expect(setting("Masked terms")).toHaveTextContent("None");
+    expect(setting("Expected AWS account")).toHaveTextContent("Not set");
+    expect(setting("Observed AWS account")).toHaveTextContent("Not recorded");
+
+    show(makeSession());
+    for (const label of ["AWS regions", "Tools", "Masked terms", "Expected AWS account"]) {
+      expect(setting(label)).toHaveTextContent("Not recorded");
+    }
+  });
+
+  it("does not crash on damaged settings", () => {
+    renderPanel(
+      makeSession({
+        audit_period: { from: 1 },
+        aws_regions: "us-east-1",
+        selected_tools: [{ id: 1 }],
+        mask_terms: null,
+        expected_account_fingerprint: 5,
+      } as never)
+    );
+    for (const label of ["Audit period", "AWS regions", "Tools", "Expected AWS account"]) {
+      expect(setting(label)).toHaveTextContent("Unreadable");
+    }
+    expect(setting("Masked terms")).toHaveTextContent("Not recorded");
+  });
+});

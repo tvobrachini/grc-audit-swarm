@@ -22,6 +22,27 @@ const ACTIONS: Record<string, { verb: string; dot: string }> = {
   review_decision: { verb: "Recorded by", dot: "bg-sky-500" },
 };
 
+/** What an automatic AWS account check found. Only "matched" is a match. */
+const ACCOUNT_CHECKS = new Map([
+  ["matched", { text: "Matched the expected account", dot: "bg-green-500" }],
+  ["mismatch", { text: "Not a match: a different AWS account was found", dot: "bg-red-500" }],
+  ["observed", { text: "Account recorded; none was expected", dot: "bg-sky-500" }],
+  ["unavailable", { text: "No match confirmed: the account could not be read", dot: "bg-amber-500" }],
+  ["error", { text: "No match confirmed: the check failed", dot: "bg-amber-500" }],
+  ["skipped", { text: "No match confirmed: the check was skipped", dot: "bg-amber-500" }],
+  [
+    "credentials_only",
+    { text: "No match confirmed: only the AWS credentials were checked", dot: "bg-amber-500" },
+  ],
+]);
+
+function accountCheck(result: unknown) {
+  const value = typeof result === "string" && result ? result : "no result recorded";
+  return (
+    ACCOUNT_CHECKS.get(value) ?? { text: `No match confirmed: ${value}`, dot: "bg-amber-500" }
+  );
+}
+
 function Detail({ label, value }: { label: string; value?: string }) {
   if (!value) return null;
   return (
@@ -64,10 +85,11 @@ function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisi
     verb: "Recorded by",
     dot: "bg-[var(--color-text-muted)]",
   };
+  const check = entry.action === "aws_account_checked" ? accountCheck(entry.result) : null;
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className={clsx("h-1.5 w-1.5 rounded-full", action.dot)} />
+        <span className={clsx("h-1.5 w-1.5 rounded-full", check?.dot ?? action.dot)} />
         <span className="text-xs font-medium text-[var(--color-text-primary)]">
           {entry.gate}
         </span>
@@ -89,9 +111,18 @@ function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisi
         )}
       </div>
       <p className="mt-1 text-[11px] text-[var(--color-text-secondary)]">
-        {action.verb}{" "}
-        <span className="text-[var(--color-text-primary)]">{entry.human}</span>
+        {check ? (
+          "Automatic check"
+        ) : (
+          <>
+            {action.verb}{" "}
+            <span className="text-[var(--color-text-primary)]">{entry.human}</span>
+          </>
+        )}
       </p>
+      <Detail label="Result" value={check?.text} />
+      <Detail label="Expected account" value={entry.expected_account_fingerprint} />
+      <Detail label="Observed account" value={entry.aws_account_fingerprint} />
       <Detail label="Decision" value={decisionLabel(entry, decision)} />
       <Detail label="Subject" value={subjectLabel(entry.subject)} />
       <Detail label="Rationale" value={decision?.rationale} />

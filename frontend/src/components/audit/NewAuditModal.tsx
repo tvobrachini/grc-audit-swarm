@@ -6,10 +6,13 @@ import {
   MAX_SELF_REVIEW_REASON,
   selfReviewReasonProblem,
 } from "@/api/selfReview";
+import { MAX_AUDIT_PERIOD } from "@/api/auditScope";
 import { useAppConfig } from "@/hooks/useAppConfig";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
+import { useScopeLimits } from "@/hooks/useScopeLimits";
 import { useDraft, useReportFailure, useUnsavedWork } from "@/hooks/unsavedWork";
+import { ScopeLimitsFields } from "./ScopeLimitsFields";
 
 interface Props {
   onClose: () => void;
@@ -37,9 +40,11 @@ const DRAFT_KEY = "new-audit/";
 
 export function NewAuditModal({ onClose, onCreated }: Props) {
   const qc = useQueryClient();
-  const { drafts, clearDrafts } = useUnsavedWork();
+  const { drafts, clearDrafts, addFailure } = useUnsavedWork();
   const [theme, setTheme] = useDraft(`${DRAFT_KEY}theme`, "");
   const [context, setContext] = useDraft(`${DRAFT_KEY}context`, "");
+  const [auditPeriod, setAuditPeriod] = useDraft(`${DRAFT_KEY}auditPeriod`, "");
+  const auditPeriodId = useId();
   const [preparedBy, setPreparedBy] = useDraft(`${DRAFT_KEY}preparedBy`, "");
   const [selfReview, setSelfReview] = useDraft(`${DRAFT_KEY}selfReview`, false);
   const [selfReviewReason, setSelfReviewReason] = useDraft(
@@ -67,10 +72,18 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   const themeRef = useRef<HTMLInputElement>(null);
   const documentTooLarge = scopeFile !== null && scopeFile.size > MAX_DOCUMENT_BYTES;
 
+  const launching = useIsMutating({ mutationKey: [DRAFT_KEY] }) > 0;
+  const limits = useScopeLimits(DRAFT_KEY, config, launching);
+  // Not a mutation variable: those stay in the mutation cache.
+  const accountIdToSend = useRef("");
+
   const mutation = useMutation({
     mutationKey: [DRAFT_KEY],
-    onMutate: () => drafts,
+    onMutate: (): Record<string, unknown> =>
+      accountIdToSend.current ? { ...drafts, [limits.accountIdSentKey]: true } : drafts,
     mutationFn: () => {
+      const accountId = accountIdToSend.current;
+      accountIdToSend.current = "";
       setToken(reviewerToken.trim());
       const body = {
         theme,
@@ -83,19 +96,30 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
         ...(scopeConfirmationRequired
           ? { scope_no_client_data_confirmed: scopeConfirmed }
           : {}),
+        ...(auditPeriod.trim() ? { audit_period: auditPeriod.trim() } : {}),
+        ...limits.body,
+        ...(accountId ? { expected_account_id: accountId } : {}),
       };
       return scopeFile
         ? api.sessions.createWithDocument(body, scopeFile)
         : api.sessions.create(body);
     },
-    onSuccess: (_, __, submitted) => {
+    onSuccess: (session, _, submitted) => {
+      // A server that does not know the field ignores it.
+      if (submitted[limits.accountIdSentKey] && !session.expected_account_fingerprint) {
+        addFailure({
+          auditName: theme,
+          action: "Setting the expected AWS account",
+          message: "The audit was launched, but the server did not record the account.",
+          hint: "Fieldwork will not check it.",
+        });
+      }
       qc.invalidateQueries({ queryKey: ["sessions"] });
       clearDrafts(DRAFT_KEY, submitted);
       setScopeConfirmed(false);
     },
     onError: (error) => reportFailure("Launching the audit", error),
   });
-  const launching = useIsMutating({ mutationKey: [DRAFT_KEY] }) > 0;
 
   // Leaving during a launch keeps the form, in case the launch fails.
   const close = useCallback(() => {
@@ -158,6 +182,32 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               placeholder="Describe the environment, scope, and risk areas..."
               className="w-full resize-none rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none focus:border-violet-500"
             />
+          </div>
+
+          <div>
+            <label
+              htmlFor={auditPeriodId}
+              className="mb-1 block text-xs font-medium text-[var(--color-text-secondary)]"
+            >
+              Audit period (optional)
+            </label>
+            <input
+              id={auditPeriodId}
+              type="text"
+              value={auditPeriod}
+              onChange={(e) => setAuditPeriod(e.target.value)}
+              maxLength={MAX_AUDIT_PERIOD}
+              aria-describedby={`${auditPeriodId}-help`}
+              placeholder="e.g. 1 Jan 2026 to 31 Dec 2026"
+              className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none focus:border-violet-500"
+            />
+            <p
+              id={`${auditPeriodId}-help`}
+              className="mt-1 text-[11px] text-[var(--color-text-muted)]"
+            >
+              Shown in the report, as written here. It cannot be changed later; empty
+              shows as &quot;Not recorded&quot;.
+            </p>
           </div>
 
           <div>
@@ -314,6 +364,8 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
             </div>
           </div>
 
+          <ScopeLimitsFields limits={limits} config={config} />
+
           {scopeConfirmationRequired && (
             <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)] p-3">
               <div className="flex items-start gap-2">
@@ -354,6 +406,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
           <button
             onClick={() => {
               if (configPending || scopeConfirmationMissing) return;
+              accountIdToSend.current = limits.takeAccountId();
               // Only while the dialog is still open: do not pull a reviewer who
               // left it away from what they are reading.
               mutation.mutate(undefined, {
@@ -372,6 +425,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               selfReviewProblem !== null ||
               configPending ||
               scopeConfirmationMissing ||
+              limits.blocked ||
               documentTooLarge ||
               launching
             }
