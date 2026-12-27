@@ -45,7 +45,7 @@ Standards such as IIA Standards 12.3 (formerly 2340) and 14.6 (formerly 2330) an
   - the record's top-level `Verdict`, or that of any region in it, is FAIL or UNKNOWN, whatever is quoted (a region without a KMS key to test does not block one that quotes a region that passed). `get_root_account_summary` joins two controls in one verdict, so there only a quote with the failing value is refused;
   - the quote contains a `Verdict` other than PASS or NOT_PUBLIC;
   - the quote shows no tested value, only names, ARNs, IDs, regions or text and thresholds the tool adds itself;
-  - the record holds scanner findings, and the quote has no finding with the status PASS or PASSED, or has a finding or check total with another status.
+  - the record holds scanner findings, and the quote has no finding with the status PASS or PASSED, or has a finding, a check total or a `Summary:` line with another status.
 
   A first version accepted a partial record when its verdict was quoted and passed. That was wrong: the verdict can be decided without the denied read, but the control may be about exactly that read (account-level Block Public Access, a bucket's ACL, a trail's event selectors), and code cannot tell which control a verdict answers. Denying each call of each tool in turn showed it (`tests/test_partial_evidence.py` keeps that sweep).
 

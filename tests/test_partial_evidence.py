@@ -739,7 +739,8 @@ class TestScannerLines:
         failed = lines.index(next(line for line in lines if "[FAIL] severity" in line))
         both = "\n".join(lines[failed : lines.index(passed) + 1])
         assert "a scanner finding with the status FAIL" in _refusal(record, both)
-        assert "no scanner finding that passed" in _refusal(record, lines[3])
+        assert lines[3].startswith("Summary: ")
+        assert "a scanner finding with the status FAIL" in _refusal(record, lines[3])
         assert _refusal(record, both, tod="Ineffective") == ""
 
     @pytest.mark.parametrize("form", ["ocsf", "legacy"])
@@ -758,6 +759,51 @@ class TestScannerLines:
         assert _refusal(record, lines[first]) == ""
         refusal = _refusal(record, "\n".join(lines[first : last + 1]))
         assert f"a scanner finding with the status {status}" in refusal
+
+    @pytest.mark.parametrize("form", ["ocsf", "legacy"])
+    @pytest.mark.parametrize("status", sorted(_PROWLER_STATUSES))
+    def test_pass_below_the_summary_line(self, tmp_path, monkeypatch, status, form):
+        """The quote starts at the overall totals and stops at the first pass."""
+        findings = [("c1", "PASS"), ("c2", status)]
+        record = _prowler_record(tmp_path, monkeypatch, findings, form)
+        lines = record["raw_payload"].split("\n")
+        first = next(i for i, x in enumerate(lines) if x.startswith("Summary: "))
+        last = next(i for i, x in enumerate(lines) if "[PASS] severity" in x)
+        refusal = _refusal(record, "\n".join(lines[first : last + 1]))
+        if status == "PASS":
+            assert refusal == ""
+        else:
+            assert f"a scanner finding with the status {status}" in refusal
+            assert f"with the status {status}" in _refusal(record, lines[first])
+
+    @pytest.mark.parametrize("regions", [[], ["sa-east-1"]], ids=["unscoped", "scoped"])
+    @pytest.mark.parametrize("status", sorted(_ASFF_STATUSES - {"PASSED"}))
+    def test_security_hub_summary_line(self, status, regions):
+        record = _security_hub_record(["PASSED", status], regions)
+        summary = next(
+            x for x in record["raw_payload"].split("\n") if x.startswith("Summary: ")
+        )
+        assert f"with the status {status}" in _refusal(record, summary)
+
+    @pytest.mark.parametrize(
+        ("summary", "status"),
+        [
+            ("Summary: 3 findings parsed, 1 FAIL (MUTED), 2 PASS", "FAIL (MUTED)"),
+            (
+                "Summary: 9 findings read (truncated at the configured limit; more "
+                "findings exist), 8 PASSED, 1 WARNING, 2 unparseable record(s) skipped",
+                "WARNING",
+            ),
+            ("Summary: 2 findings parsed, 2 PASS, 1 unparseable record(s) skipped", ""),
+        ],
+    )
+    def test_other_forms_of_the_summary_line(self, summary, status):
+        text = f"{summary}\n\n    [PASS] severity=low region=x resource=website"
+        record = EvidenceAssuranceProtocol.register_evidence(
+            text, "scanner", metadata={"tool": "import_prowler_findings"}
+        )
+        refusal = _refusal(record, text)
+        assert (f"with the status {status}." in refusal) if status else refusal == ""
 
     def test_pass_beside_a_total_that_passes(self, tmp_path, monkeypatch):
         findings = [("c1", "PASS"), ("c2", "PASS")]
@@ -818,8 +864,7 @@ class TestScannerLines:
         # The quote is on the line that failed too.
         assert "status FAIL" in _refusal(record, "severity=high region=sa-east-1")
         assert "status FAIL" in _refusal(record, "s3_check (Block Public Access)")
-        quote = "Summary: 2 findings parsed"
-        assert "no scanner finding that passed" in _refusal(record, quote)
+        assert "status FAIL" in _refusal(record, "Summary: 2 findings parsed")
 
 
 @pytest.mark.parametrize("metadata", [None, {"tool": "list_public_s3_buckets"}])

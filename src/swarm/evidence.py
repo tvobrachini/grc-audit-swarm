@@ -135,6 +135,11 @@ _SCANNER_LINE_RE = re.compile(
 )
 # The totals of a check in older records: "- s3_check (title): 1 FAIL, 2 PASS".
 _OLD_SCANNER_TOTALS_RE = re.compile(r"\s*- .*: (\d+ [^a-z,:]+(?:, \d+ [^a-z,:]+)*)$")
+# The totals of a whole import: "Summary: 3 findings parsed, 1 FAIL, 2 PASS".
+_SCANNER_SUMMARY_RE = re.compile(
+    r"Summary: \d+ findings (?:parsed|read)(?: \([^)]*\))?, "
+    r"(\d+ (?!unparseable ).+?)(?:, \d+ unparseable record\(s\) skipped)?$"
+)
 _PASSING_SCANNER_STATUSES = {"PASS", "PASSED"}
 
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
@@ -1376,7 +1381,8 @@ def _scanner_objection(quote: str, payload: str, record: dict[str, Any]) -> str 
         for line in lines[first - 1 : last]:
             found = _SCANNER_LINE_RE.match(line)
             totals = _OLD_SCANNER_TOTALS_RE.match(line)
-            for part in (m[1] for m in (found, totals) if m):
+            summary = _SCANNER_SUMMARY_RE.match(line)
+            for part in (m[1] for m in (found, totals, summary) if m):
                 for counted in part.split(", "):
                     status = re.sub(r"^\d+ ", "", counted).strip()
                     if status not in _PASSING_SCANNER_STATUSES:
