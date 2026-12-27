@@ -6,7 +6,7 @@ import {
   MAX_SELF_REVIEW_REASON,
   selfReviewReasonProblem,
 } from "@/api/selfReview";
-import { MAX_AUDIT_PERIOD } from "@/api/auditScope";
+import { auditPeriodProblem } from "@/api/auditScope";
 import { useAppConfig } from "@/hooks/useAppConfig";
 import { useDialogFocus } from "@/hooks/useDialogFocus";
 import { useReviewerIdentity } from "@/hooks/useReviewerIdentity";
@@ -45,6 +45,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   const [context, setContext] = useDraft(`${DRAFT_KEY}context`, "");
   const [auditPeriod, setAuditPeriod] = useDraft(`${DRAFT_KEY}auditPeriod`, "");
   const auditPeriodId = useId();
+  const periodProblem = auditPeriodProblem(auditPeriod);
   const [preparedBy, setPreparedBy] = useDraft(`${DRAFT_KEY}preparedBy`, "");
   const [selfReview, setSelfReview] = useDraft(`${DRAFT_KEY}selfReview`, false);
   const [selfReviewReason, setSelfReviewReason] = useDraft(
@@ -80,7 +81,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   const mutation = useMutation({
     mutationKey: [DRAFT_KEY],
     onMutate: (): Record<string, unknown> =>
-      accountIdToSend.current ? { ...drafts, [limits.accountIdSentKey]: true } : drafts,
+      accountIdToSend.current ? { ...drafts, [limits.accountIdEnteredKey]: true } : drafts,
     mutationFn: () => {
       const accountId = accountIdToSend.current;
       accountIdToSend.current = "";
@@ -105,13 +106,24 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
         : api.sessions.create(body);
     },
     onSuccess: (session, _, submitted) => {
-      // A server that does not know the field ignores it.
-      if (submitted[limits.accountIdSentKey] && !session.expected_account_fingerprint) {
+      // A server that does not know a field ignores it.
+      const period = submitted[`${DRAFT_KEY}auditPeriod`];
+      if (typeof period === "string" && period.trim() && !session.audit_period) {
+        addFailure({
+          auditName: theme,
+          action: "Setting the audit period",
+          message: "The audit was launched, but the server did not record the period.",
+          hint: "If the report needs it, create the audit again.",
+        });
+      }
+      if (submitted[limits.accountIdEnteredKey] && !session.expected_account_fingerprint) {
         addFailure({
           auditName: theme,
           action: "Setting the expected AWS account",
           message: "The audit was launched, but the server did not record the account.",
-          hint: "Fieldwork will not check it.",
+          hint:
+            "Fieldwork will not check it. If the check is needed, do not approve Gate 1; " +
+            "create the audit again.",
         });
       }
       qc.invalidateQueries({ queryKey: ["sessions"] });
@@ -196,18 +208,22 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               type="text"
               value={auditPeriod}
               onChange={(e) => setAuditPeriod(e.target.value)}
-              maxLength={MAX_AUDIT_PERIOD}
+              aria-invalid={periodProblem ? true : undefined}
               aria-describedby={`${auditPeriodId}-help`}
               placeholder="e.g. 1 Jan 2026 to 31 Dec 2026"
               className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-muted)] outline-none focus:border-violet-500"
             />
-            <p
-              id={`${auditPeriodId}-help`}
-              className="mt-1 text-[11px] text-[var(--color-text-muted)]"
-            >
-              Shown in the report, as written here. It cannot be changed later; empty
-              shows as &quot;Not recorded&quot;.
-            </p>
+            <div id={`${auditPeriodId}-help`}>
+              {periodProblem && (
+                <p role="alert" className="mt-1 text-[11px] text-red-400">
+                  {periodProblem}
+                </p>
+              )}
+              <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">
+                Shown in the report, as written here. It cannot be changed later; empty
+                shows as &quot;Not recorded&quot;.
+              </p>
+            </div>
           </div>
 
           <div>
@@ -425,6 +441,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               selfReviewProblem !== null ||
               configPending ||
               scopeConfirmationMissing ||
+              periodProblem !== null ||
               limits.blocked ||
               documentTooLarge ||
               launching

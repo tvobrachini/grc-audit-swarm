@@ -25,14 +25,51 @@ const ACTIONS: Record<string, { verb: string; dot: string }> = {
 /** What an automatic AWS account check found. Only "matched" is a match. */
 const ACCOUNT_CHECKS = new Map([
   ["matched", { text: "Matched the expected account", dot: "bg-green-500" }],
-  ["mismatch", { text: "Not a match: a different AWS account was found", dot: "bg-red-500" }],
-  ["observed", { text: "Account recorded; none was expected", dot: "bg-sky-500" }],
-  ["unavailable", { text: "No match confirmed: the account could not be read", dot: "bg-amber-500" }],
-  ["error", { text: "No match confirmed: the check failed", dot: "bg-amber-500" }],
-  ["skipped", { text: "No match confirmed: the check was skipped", dot: "bg-amber-500" }],
   [
     "credentials_only",
-    { text: "No match confirmed: only the AWS credentials were checked", dot: "bg-amber-500" },
+    {
+      text:
+        "No match confirmed: the credentials match, but the scanner file does not name " +
+        "the account of every record",
+      dot: "bg-amber-500",
+    },
+  ],
+  ["observed", { text: "Account recorded; none was expected", dot: "bg-sky-500" }],
+  [
+    "mismatch",
+    {
+      text:
+        "Not a match: another account, or a changed or removed VAULT_ENCRYPTION_KEY. " +
+        "Fieldwork stopped",
+      dot: "bg-red-500",
+    },
+  ],
+  [
+    "scanner_file_mismatch",
+    {
+      text: "Not a match: the scanner file has records of another account. Fieldwork stopped",
+      dot: "bg-red-500",
+    },
+  ],
+  [
+    "error",
+    { text: "No match confirmed: the check could not be done. Fieldwork stopped", dot: "bg-amber-500" },
+  ],
+  [
+    "unavailable",
+    {
+      text:
+        "No match confirmed: the account could not be read. None was expected, so the run " +
+        "continued",
+      dot: "bg-amber-500",
+    },
+  ],
+  [
+    "skipped",
+    {
+      text: "No match confirmed: not checked, as no account was expected or it was a demo run",
+      dot: "bg-amber-500",
+    },
   ],
 ]);
 
@@ -41,6 +78,11 @@ function accountCheck(result: unknown) {
   return (
     ACCOUNT_CHECKS.get(value) ?? { text: `No match confirmed: ${value}`, dot: "bg-amber-500" }
   );
+}
+
+function fingerprint(value: unknown) {
+  if (value === undefined || value === null) return undefined;
+  return typeof value === "string" ? value : "Unreadable";
 }
 
 function Detail({ label, value }: { label: string; value?: string }) {
@@ -121,8 +163,8 @@ function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisi
         )}
       </p>
       <Detail label="Result" value={check?.text} />
-      <Detail label="Expected account" value={entry.expected_account_fingerprint} />
-      <Detail label="Observed account" value={entry.aws_account_fingerprint} />
+      <Detail label="Expected account" value={fingerprint(entry.expected_account_fingerprint)} />
+      <Detail label="Observed account" value={fingerprint(entry.aws_account_fingerprint)} />
       <Detail label="Decision" value={decisionLabel(entry, decision)} />
       <Detail label="Subject" value={subjectLabel(entry.subject)} />
       <Detail label="Rationale" value={decision?.rationale} />
@@ -369,13 +411,19 @@ export function AuditTrailPane({ session }: Props) {
           No approvals recorded yet
         </p>
       )}
-      {session.approval_trail.map((entry, i) => (
-        <Entry
-          key={i}
-          entry={entry}
-          decision={session.review_decisions.find((d) => d.decision_id === entry.decision_id)}
-        />
-      ))}
+      {session.approval_trail.map((entry, i) =>
+        entry ? (
+          <Entry
+            key={i}
+            entry={entry}
+            decision={session.review_decisions.find((d) => d.decision_id === entry.decision_id)}
+          />
+        ) : (
+          <p key={i} className="text-[11px] text-red-400">
+            Entry {i + 1} of the trail is unreadable
+          </p>
+        )
+      )}
     </div>
   );
 }

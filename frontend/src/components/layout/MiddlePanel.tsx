@@ -142,7 +142,7 @@ function AuditPanel({ session, events, onDeleted }: Props) {
   const hasSignOff =
     status === "COMPLETED" ||
     phase >= 2 ||
-    session.approval_trail.some((e) => e.action === "gate_approval");
+    session.approval_trail.some((e) => e?.action === "gate_approval");
   const deleteDisabled = del.isPending || status.startsWith("RUNNING_PHASE") || hasSignOff;
   const deleteTitle = hasSignOff
     ? "Cannot delete: a gate has been approved (or the audit is complete), so this audit and its approval trail are kept."

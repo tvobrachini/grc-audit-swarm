@@ -9,8 +9,16 @@ export const MAX_MASK_TERMS = 50;
 export const MAX_MASK_TERM_LENGTH = 200;
 export const MAX_AWS_REGIONS = 20;
 
-const REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+const REGION = /^(?:[a-z]{2}|eusc)(?:-[a-z]+)+-[0-9]+$/;
 const ACCOUNT_ID = /^(?:\d{12}|\d{4}-\d{4}-\d{4})$/;
+
+export function auditPeriodProblem(period: string): string | null {
+  // By code point and without the spaces around it, as the server counts.
+  const length = [...period.trim()].length;
+  return length > MAX_AUDIT_PERIOD
+    ? `At most ${MAX_AUDIT_PERIOD} characters; there are ${length}.`
+    : null;
+}
 
 /** One term per line, as a term may hold a comma ("Acme, Inc."). */
 export function parseMaskTerms(text: string): string[] {

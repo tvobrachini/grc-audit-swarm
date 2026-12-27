@@ -57,11 +57,13 @@ describe("AuditTrailPane", () => {
   });
 
   it.each([
-    ["mismatch", /^Not a match/],
-    ["unavailable", /^No match confirmed/],
-    ["error", /^No match confirmed/],
-    ["skipped", /^No match confirmed/],
-    ["credentials_only", /^No match confirmed/],
+    ["mismatch", /^Not a match: another account, or a changed or removed VAULT_ENCRYPTION_KEY/],
+    ["scanner_file_mismatch", /^Not a match: the scanner file has records of another account/],
+    ["credentials_only", /^No match confirmed: the credentials match, but the scanner file/],
+    ["error", /^No match confirmed: the check could not be done. Fieldwork stopped/],
+    ["unavailable", /^No match confirmed: the account could not be read.*the run continued/],
+    ["skipped", /^No match confirmed: not checked/],
+    ["observed", /^Account recorded; none was expected/],
     ["some_new_result", /^No match confirmed: some_new_result$/],
     ["constructor", /^No match confirmed: constructor$/],
     [undefined, /^No match confirmed: no result recorded$/],
@@ -70,6 +72,38 @@ describe("AuditTrailPane", () => {
     accountCheck({ result });
     expect(screen.getByText(text)).toBeInTheDocument();
     expect(screen.queryByText(/^Matched/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["matched", "bg-green-500"],
+    ["mismatch", "bg-red-500"],
+    ["scanner_file_mismatch", "bg-red-500"],
+    ["credentials_only", "bg-amber-500"],
+    ["observed", "bg-sky-500"],
+    ["error", "bg-amber-500"],
+    ["unavailable", "bg-amber-500"],
+    ["skipped", "bg-amber-500"],
+    ["some_new_result", "bg-amber-500"],
+  ])("colours the account check %s %s", (result, colour) => {
+    const { container } = accountCheck({ result });
+    expect(container.querySelector(".rounded-full")).toHaveClass(colour);
+  });
+
+  it("does not crash on damaged fingerprints or entries", () => {
+    const entry = {
+      gate: "AWS account check (Fieldwork)",
+      human: "",
+      timestamp: "2026-12-01T10:00:00Z",
+      action: "aws_account_checked",
+      result: "matched",
+      expected_account_fingerprint: { a: 1 },
+      aws_account_fingerprint: 5,
+    };
+    render(
+      <AuditTrailPane session={makeSession({ approval_trail: [null, entry] as never })} />
+    );
+    expect(screen.getByText("Entry 1 of the trail is unreadable")).toBeInTheDocument();
+    expect(screen.getAllByText("Unreadable")).toHaveLength(2);
   });
 
   it("shows that a return from Gate 3 cancelled the Gate 2 approval", () => {

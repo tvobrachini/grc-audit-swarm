@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { AppConfig } from "@/api/client";
 import type { ScopeLimits } from "@/hooks/useScopeLimits";
@@ -31,14 +31,30 @@ export function ScopeLimitsFields({
   config: AppConfig | undefined;
 }) {
   const id = useId();
-  const { tools, problems, accountIdMissing } = limits;
+  const { tools, problems } = limits;
   // Open from the start when the account ID has to be entered again.
-  const [open, setOpen] = useState(limits.accountIdSent);
+  const [open, setOpen] = useState(limits.accountIdEntered);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const accountRef = useRef<HTMLInputElement>(null);
+  // A field that is not supported goes away once it is cleared.
+  const showTerms = limits.canMask || limits.maskText !== "";
+  const showAccount = tools || limits.accountId !== "" || problems.accountId;
+  const showRegions = tools || limits.regionText !== "";
+  const showTools = tools || limits.checkedTools.length > 0;
+  /** Keeps the keyboard focus in the form when the field in use goes away. */
+  const keepFocus = (stays: boolean) => {
+    if (!stays) toggleRef.current?.focus();
+  };
+  const offered: { id: string; label?: string; regional?: boolean }[] = [
+    ...(tools ?? []),
+    ...limits.lostTools.map((lost) => ({ id: lost })),
+  ];
   const Chevron = open ? ChevronDown : ChevronRight;
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-base)]">
       <button
+        ref={toggleRef}
         type="button"
         aria-expanded={open}
         aria-controls={open ? `${id}-section` : undefined}
@@ -56,6 +72,12 @@ export function ScopeLimitsFields({
         )}
       </button>
 
+      {!open && limits.blocked && (
+        <p role="alert" className="px-3 pb-3 text-[11px] text-red-400">
+          {Object.values(problems).find(Boolean)}
+        </p>
+      )}
+
       {open && (
         <div id={`${id}-section`} className="space-y-4 px-3 pb-3">
           {config?.demo_mode && (
@@ -65,7 +87,7 @@ export function ScopeLimitsFields({
             </p>
           )}
 
-          {limits.canMask && (
+          {showTerms && (
             <div>
               <label htmlFor={`${id}-terms`} className={LABEL}>
                 Terms to mask
@@ -73,7 +95,10 @@ export function ScopeLimitsFields({
               <textarea
                 id={`${id}-terms`}
                 value={limits.maskText}
-                onChange={(e) => limits.setMaskText(e.target.value)}
+                onChange={(e) => {
+                  limits.setMaskText(e.target.value);
+                  keepFocus(limits.canMask || e.target.value !== "");
+                }}
                 rows={3}
                 aria-invalid={problems.terms ? true : undefined}
                 aria-describedby={`${id}-terms-help`}
@@ -92,103 +117,118 @@ export function ScopeLimitsFields({
             </div>
           )}
 
-          {tools && (
-            <>
-              <div>
-                <label htmlFor={`${id}-account`} className={LABEL}>
-                  AWS account ID
-                </label>
-                <input
-                  id={`${id}-account`}
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={limits.accountId}
-                  onChange={(e) => limits.setAccountId(e.target.value)}
-                  aria-invalid={problems.accountId || accountIdMissing ? true : undefined}
-                  aria-describedby={`${id}-account-help`}
-                  placeholder="12 digits"
-                  className={INPUT}
-                />
-                <Help
-                  id={`${id}-account-help`}
-                  problem={
-                    accountIdMissing ? (
-                      <>
-                        The account ID is not kept after a launch. Enter it again, or{" "}
-                        <button
-                          type="button"
-                          onClick={limits.launchWithoutAccountId}
-                          className="text-violet-400 hover:underline"
-                        >
-                          go on without an account check
-                        </button>
-                        .
-                      </>
-                    ) : (
-                      problems.accountId
-                    )
-                  }
-                >
-                  Fieldwork stops if the server&apos;s AWS credentials belong to another
-                  account, or if that cannot be checked. Only a fingerprint of the ID is
-                  stored. Empty: no account is required.
-                </Help>
-              </div>
+          {showAccount && (
+            <div>
+              <label htmlFor={`${id}-account`} className={LABEL}>
+                AWS account ID
+              </label>
+              <input
+                ref={accountRef}
+                id={`${id}-account`}
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                value={limits.accountId}
+                onChange={(e) => {
+                  limits.setAccountId(e.target.value);
+                  keepFocus(tools !== null || e.target.value !== "");
+                }}
+                aria-invalid={problems.accountId ? true : undefined}
+                aria-describedby={`${id}-account-help`}
+                placeholder="12 digits"
+                className={INPUT}
+              />
+              <Help
+                id={`${id}-account-help`}
+                problem={
+                  limits.canWaiveAccountId ? (
+                    <>
+                      {problems.accountId}{" "}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          limits.setAccountId("");
+                          if (tools) accountRef.current?.focus();
+                          else keepFocus(false);
+                        }}
+                        className="text-violet-400 hover:underline"
+                      >
+                        Go on without an account check
+                      </button>
+                    </>
+                  ) : (
+                    problems.accountId
+                  )
+                }
+              >
+                Fieldwork stops if the server&apos;s AWS credentials or its scanner file
+                are for another account, or if the credentials cannot be checked. Only a
+                fingerprint of the ID is stored. Empty: no account is required.
+              </Help>
+            </div>
+          )}
 
-              <div>
-                <label htmlFor={`${id}-regions`} className={LABEL}>
-                  AWS regions
-                </label>
-                <input
-                  id={`${id}-regions`}
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={limits.regionText}
-                  onChange={(e) => limits.setRegionText(e.target.value)}
-                  aria-invalid={problems.regions ? true : undefined}
-                  aria-describedby={`${id}-regions-help`}
-                  placeholder="e.g. us-east-1, eu-west-1"
-                  className={INPUT}
-                />
-                <Help id={`${id}-regions-help`} problem={problems.regions}>
-                  Where the tools marked &quot;by region&quot; read; the others are not
-                  affected. Not a strict limit: the CloudTrail check can also read a
-                  trail&apos;s home region. Empty: the server&apos;s default region.
-                </Help>
-              </div>
+          {showRegions && (
+            <div>
+              <label htmlFor={`${id}-regions`} className={LABEL}>
+                AWS regions
+              </label>
+              <input
+                id={`${id}-regions`}
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={limits.regionText}
+                onChange={(e) => {
+                  limits.setRegionText(e.target.value);
+                  keepFocus(tools !== null || e.target.value !== "");
+                }}
+                aria-invalid={problems.regions ? true : undefined}
+                aria-describedby={`${id}-regions-help`}
+                placeholder="e.g. us-east-1, eu-west-1"
+                className={INPUT}
+              />
+              <Help id={`${id}-regions-help`} problem={problems.regions}>
+                Where the tools marked &quot;by region&quot; read; the others are not
+                affected. Not a strict limit: the CloudTrail check can also read a
+                trail&apos;s home region. Empty: the server&apos;s default region.
+              </Help>
+            </div>
+          )}
 
-              <fieldset aria-describedby={`${id}-tools-help`}>
-                <legend className={LABEL}>Evidence tools</legend>
-                <div className="grid gap-x-3 gap-y-1.5 sm:grid-cols-2">
-                  {tools.map((tool) => (
-                    <label
-                      key={tool.id}
-                      className="flex items-start gap-2 text-[11px] text-[var(--color-text-secondary)]"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={limits.selectedTools.includes(tool.id)}
-                        onChange={() => limits.toggleTool(tool.id)}
-                        className="mt-0.5 accent-violet-600"
-                      />
-                      <span>
-                        {tool.label || tool.id}{" "}
-                        {tool.regional && (
-                          <span className="whitespace-nowrap text-[var(--color-text-muted)]">
-                            (by region)
-                          </span>
-                        )}
-                      </span>
-                    </label>
-                  ))}
-                </div>
-                <p id={`${id}-tools-help`} className={HELP}>
-                  Fieldwork can use only the ticked tools. None ticked: all of them.
-                </p>
-              </fieldset>
-            </>
+          {showTools && (
+            <fieldset aria-describedby={`${id}-tools-help`}>
+              <legend className={LABEL}>Evidence tools</legend>
+              <div className="grid gap-x-3 gap-y-1.5 sm:grid-cols-2">
+                {offered.map((tool) => (
+                  <label
+                    key={tool.id}
+                    className="flex items-start gap-2 text-[11px] text-[var(--color-text-secondary)]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={limits.checkedTools.includes(tool.id)}
+                      onChange={() => {
+                        limits.toggleTool(tool.id);
+                        keepFocus(!limits.lostTools.includes(tool.id));
+                      }}
+                      className="mt-0.5 accent-violet-600"
+                    />
+                    <span>
+                      {tool.label || tool.id}{" "}
+                      {tool.regional && (
+                        <span className="whitespace-nowrap text-[var(--color-text-muted)]">
+                          (by region)
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <Help id={`${id}-tools-help`} problem={problems.tools}>
+                Fieldwork can use only the ticked tools. None ticked: all of them.
+              </Help>
+            </fieldset>
           )}
 
           {!(limits.canMask && tools) && (

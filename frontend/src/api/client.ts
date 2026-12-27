@@ -61,7 +61,7 @@ export interface TrailEntry {
   /** "true" on an audit_created entry for an audit in self-review mode. */
   self_review?: string;
   self_review_reason?: string;
-  /** Of an aws_account_checked entry: matched, mismatch, unavailable, … */
+  /** Of an aws_account_checked entry: see ACCOUNT_CHECKS in AuditTrailPane */
   result?: string;
   expected_account_fingerprint?: string;
   aws_account_fingerprint?: string;
@@ -306,8 +306,6 @@ export interface EvidenceRecord {
   source: string | null;
   operation: string | null;
   region: string | null;
-  /** The regions of a record that covers several; `region` is then empty. */
-  regions?: string[] | null;
   /** ISO time in UTC. */
   collected_at: string | null;
   caller_identity: string | null;

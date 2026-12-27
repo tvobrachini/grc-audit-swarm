@@ -23,13 +23,23 @@ function listSetting(
 /** The period and limits the audit was created with, and the AWS account seen
  * in fieldwork. The masked terms are counted, not shown. */
 export function AuditSettings({ session }: { session: SessionDetail }) {
+  // Expected and looked for, but fieldwork could not tell or found another one.
+  const checked =
+    Boolean(session.expected_account_fingerprint) &&
+    session.approval_trail.some((e) => e?.action === "aws_account_checked");
   const settings = [
     ["Audit period", textSetting(session.audit_period, "Not recorded")],
     ["AWS regions", listSetting(session.aws_regions, "Server default")],
     ["Tools", listSetting(session.selected_tools, "All")],
     ["Masked terms", listSetting(session.mask_terms, "None", (terms) => `${terms.length}`)],
     ["Expected AWS account", textSetting(session.expected_account_fingerprint, "Not set")],
-    ["Observed AWS account", textSetting(session.aws_account_fingerprint, "Not recorded")],
+    [
+      "Observed AWS account",
+      textSetting(
+        session.aws_account_fingerprint,
+        checked ? "Not established" : "Not recorded"
+      ),
+    ],
   ];
   return (
     <dl

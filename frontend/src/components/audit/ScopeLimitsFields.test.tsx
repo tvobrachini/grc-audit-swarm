@@ -2,6 +2,7 @@ import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { QueryClient } from "@tanstack/react-query";
 import { api, ApiError, type AppConfig } from "@/api/client";
 import { newTestQueryClient, renderWithClient } from "@/test/testUtils";
 import { ActionFailures } from "@/components/ui/ActionFailures";
@@ -41,6 +42,7 @@ beforeEach(() => {
   mockedApi.config.mockReset().mockResolvedValue(CONFIG);
   mockedApi.sessions.create.mockReset().mockResolvedValue({
     session_id: "s1",
+    audit_period: "FY2026",
     expected_account_fingerprint: "sha256:aaaaaaaaaaaaaaaa",
   } as never);
   mockedApi.sessions.createWithDocument.mockReset();
@@ -194,7 +196,9 @@ describe("New Audit: the AWS account ID", () => {
     await user.click(screen.getByRole("button", { name: "New" }));
     expect(section()).toHaveAttribute("aria-expanded", "true");
     expect(launchButton()).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "go on without an account check" }));
+    await screen.findByLabelText("AWS regions"); // the config is loaded again
+    await user.click(screen.getByRole("button", { name: "Go on without an account check" }));
+    expect(account()).toHaveFocus();
     await user.click(launchButton());
     expect(sent(1)).not.toHaveProperty("expected_account_id");
     // Left out on purpose, so there is nothing to warn about.
@@ -208,6 +212,114 @@ describe("New Audit: the AWS account ID", () => {
     await user.click(launchButton());
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("IAM: Setting the expected AWS account failed");
+    expect(alert).toHaveTextContent("do not approve Gate 1; create the audit again");
     expect(alert).not.toHaveTextContent(ACCOUNT);
+  });
+
+  it("is asked for again when it was typed during a launch that then failed", async () => {
+    let fail!: (error: Error) => void;
+    mockedApi.sessions.create.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const { user } = await openForm();
+    await user.click(launchButton());
+    await user.type(account(), ACCOUNT);
+    await user.keyboard("{Escape}");
+    await act(async () => fail(new Error("no answer")));
+    await user.click(screen.getByRole("button", { name: "New" }));
+    expect(await screen.findByText(/The account ID is not kept after a launch/)).toBeVisible();
+    expect(launchButton()).toBeDisabled();
+  });
+
+  it("is not asked for again once its field was emptied", async () => {
+    const { user } = await openForm();
+    await user.type(account(), "12");
+    expect(launchButton()).toBeDisabled();
+    await user.clear(account());
+    expect(launchButton()).toBeEnabled();
+  });
+});
+
+describe("New Audit: the audit period", () => {
+  const period = () => screen.getByRole("textbox", { name: /Audit period/ });
+
+  it("is not cut when a long text is pasted, but blocks the launch", async () => {
+    const { user } = await openForm();
+    await user.click(period());
+    await user.paste("x".repeat(201));
+    expect(period()).toHaveValue("x".repeat(201));
+    expect(screen.getByRole("alert")).toHaveTextContent(/at most 200 characters/i);
+    expect(period()).toHaveAccessibleDescription(/at most 200 characters/i);
+    expect(launchButton()).toBeDisabled();
+    await user.type(period(), "{Backspace}");
+    expect(launchButton()).toBeEnabled();
+  });
+
+  it("warns when the server launched the audit without recording it", async () => {
+    mockedApi.sessions.create.mockResolvedValue({ session_id: "s1" } as never);
+    const { user } = await openForm();
+    await user.type(period(), "FY2026");
+    await user.click(launchButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "IAM: Setting the audit period failed"
+    );
+  });
+});
+
+describe("New Audit: the config changes while the form is open", () => {
+  const [s3, kms] = CONFIG.available_tools!;
+  /** As a refetch on window focus does. */
+  const change = (client: QueryClient, config: AppConfig) =>
+    act(async () => {
+      mockedApi.config.mockResolvedValue(config);
+      await client.refetchQueries({ queryKey: ["config"] });
+      await new Promise((resolve) => setTimeout(resolve)); // observers are told in a timeout
+    });
+
+  it("blocks the launch when the only ticked tool is no longer offered", async () => {
+    const { user, client } = await openForm();
+    await user.click(screen.getByRole("checkbox", { name: /KMS/ }));
+    await change(client, { ...CONFIG, available_tools: [s3] });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "No longer offered by this server: get_kms_key_rotation"
+    );
+    expect(launchButton()).toBeDisabled();
+    await user.click(section());
+    expect(screen.getByRole("alert")).toHaveTextContent(/No longer offered/);
+    await user.click(section());
+
+    await user.click(screen.getByRole("checkbox", { name: "get_kms_key_rotation" }));
+    expect(section()).toHaveFocus();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(launchButton());
+    expect(sent()).not.toHaveProperty("selected_tools");
+  });
+
+  it("does not send the rest of a selection that lost a tool", async () => {
+    const { user, client } = await openForm();
+    await user.click(screen.getByRole("checkbox", { name: /KMS/ }));
+    await user.click(screen.getByRole("checkbox", { name: /S3/ }));
+    await change(client, { ...CONFIG, available_tools: [s3] });
+    expect(launchButton()).toBeDisabled();
+    await change(client, { ...CONFIG, available_tools: [s3, kms] });
+    await user.click(launchButton());
+    expect(sent().selected_tools?.toSorted()).toEqual([kms.id, s3.id]);
+  });
+
+  it.each([
+    ["Terms to mask", "Zeus"],
+    ["AWS account ID", ACCOUNT],
+    ["AWS regions", "us-east-1"],
+  ])("blocks the launch when %s is no longer supported, until it is cleared", async (label, value) => {
+    const { user, client } = await openForm();
+    await user.type(screen.getByLabelText(label), value);
+    await change(client, { demo_mode: false });
+    expect(screen.getByRole("alert")).toHaveTextContent("This server does not support this limit.");
+    expect(screen.getByLabelText(label)).toHaveValue(value);
+    expect(launchButton()).toBeDisabled();
+
+    await user.clear(screen.getByLabelText(label));
+    expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    expect(section()).toHaveFocus();
+    await user.click(launchButton());
+    for (const field of LIMIT_FIELDS) expect(sent()).not.toHaveProperty(field);
   });
 });

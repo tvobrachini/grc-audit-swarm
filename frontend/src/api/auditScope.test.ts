@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   accountIdProblem,
+  auditPeriodProblem,
   availableTools,
   maskTermsProblem,
   parseMaskTerms,
@@ -12,6 +13,11 @@ const terms = (count: number) => Array.from({ length: count }, (_, i) => `term $
 const regions = (count: number) => Array.from({ length: count }, (_, i) => `eu-west-${i}`);
 
 describe("auditScope", () => {
+  it("limits the period, counted without the spaces around it", () => {
+    expect(auditPeriodProblem(` ${"😀".repeat(200)} `)).toBeNull();
+    expect(auditPeriodProblem("x".repeat(201))).toMatch(/at most 200 characters; there are 201/i);
+  });
+
   it("reads one term per line, without blanks and repeats", () => {
     expect(parseMaskTerms(" Acme, Inc. \n\nacme, inc.\r\nZeus")).toEqual(["Acme, Inc.", "Zeus"]);
   });
@@ -28,8 +34,11 @@ describe("auditScope", () => {
   });
 
   it("checks region names and their number", () => {
-    expect(regionsProblem(["us-gov-west-1", "cn-north-1"])).toBeNull();
+    expect(regionsProblem(["us-gov-west-1", "cn-north-1", "eusc-de-east-1"])).toBeNull();
     expect(regionsProblem(["us-east-1", "us-east"])).toMatch(/"us-east" is not an AWS region/);
+    for (const bad of ["euscx-de-east-1", "usa-east-1"]) {
+      expect(regionsProblem([bad])).toMatch(/is not an AWS region/);
+    }
     expect(regionsProblem(regions(20))).toBeNull();
     expect(regionsProblem(regions(21))).toMatch(/at most 20/i);
   });

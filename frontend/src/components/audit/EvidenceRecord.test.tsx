@@ -264,19 +264,6 @@ describe("evidence record", () => {
     expect(within(dialog).getAllByText("not recorded")).toHaveLength(5);
   });
 
-  it("lists the regions of a record that covers several", async () => {
-    getRecord.mockResolvedValue(record({ region: null, regions: ["us-east-1", "eu-west-1"] }));
-    const { dialog } = await open();
-    expect(await within(dialog).findByText("us-east-1, eu-west-1")).toBeVisible();
-    expect(within(dialog).queryByText("not recorded")).not.toBeInTheDocument();
-  });
-
-  it("does not crash on damaged regions", async () => {
-    getRecord.mockResolvedValue(record({ region: null, regions: "us-east-1" as never }));
-    const { dialog } = await open();
-    expect(await within(dialog).findByText("not recorded")).toBeVisible();
-  });
-
   it("tells a missing record from a failed request", async () => {
     getRecord.mockRejectedValue(new ApiError(404, "Evidence record not found"));
     const { user, dialog } = await open();

@@ -621,4 +621,26 @@ describe("MiddlePanel: audit settings", () => {
     }
     expect(setting("Masked terms")).toHaveTextContent("Not recorded");
   });
+
+  it("says that an expected account was looked for but not established", () => {
+    const check = {
+      gate: "AWS account check (Fieldwork)",
+      human: "",
+      timestamp: "2026-12-01T10:00:00Z",
+      action: "aws_account_checked",
+      result: "error",
+    };
+    const audit = (expected: string, trail: unknown[]) =>
+      makeSession({
+        expected_account_fingerprint: expected,
+        aws_account_fingerprint: "",
+        approval_trail: trail as never,
+      });
+    const show = renderPanel(audit("sha256:aaaaaaaaaaaaaaaa", [null, check]));
+    expect(setting("Observed AWS account")).toHaveTextContent("Not established");
+    show(audit("sha256:aaaaaaaaaaaaaaaa", []));
+    expect(setting("Observed AWS account")).toHaveTextContent("Not recorded");
+    show(audit("", [check]));
+    expect(setting("Observed AWS account")).toHaveTextContent("Not recorded");
+  });
 });
