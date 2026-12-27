@@ -269,9 +269,16 @@ def reporting_inputs(
     papers: WorkingPaperSchema | None,
     audit_period: str = "",
 ) -> dict[str, Any]:
+    # Planning assumes a period when none is recorded, and the working papers may
+    # repeat it without that word.
+    period = audit_period.strip() or (
+        "not recorded by the auditor — describe any audit period you state, "
+        "including one taken from the working papers, as assumed and not recorded "
+        "by the auditor"
+    )
     return {
         "theme": theme,
-        "scope_string": scope_string(theme, business_context, frameworks, audit_period),
+        "scope_string": scope_string(theme, business_context, frameworks, period),
         # Compact RACM (risks → controls, no test steps): the writer needs
         # the control universe, not the procedures, and the full RACM plus
         # the working papers would overflow low-TPM providers.

@@ -197,6 +197,44 @@ class TestAuditPeriodField:
         tasks["context_task"]["description"].format(**p_blank)
         tasks["racm_drafting_task"]["description"].format(**p_blank)
 
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_reporting_is_told_that_no_audit_period_was_recorded(self, blank):
+        inputs = reporting_inputs(
+            "S3", "ctx", ["CIS"], make_racm(), make_papers(), blank
+        )
+        tasks = yaml.safe_load((CONFIG_DIR / "reporting_tasks.yaml").read_text())
+        for name in ("deficiency_evaluation_task", "drafting_task"):
+            prompt = tasks[name]["description"].format(**inputs)
+            assert "Audit period: not recorded by the auditor" in prompt
+            assert "as assumed and not recorded by the auditor. Frameworks:" in prompt
+        assert (
+            "audit period as assumed" in tasks["executive_summary_task"]["description"]
+        )
+
+        recorded = reporting_inputs(
+            "S3", "ctx", ["CIS"], make_racm(), make_papers(), "Q1 2026"
+        )
+        assert "assumed" not in recorded["scope_string"]
+
+    def test_report_export_marks_unrecorded_period_as_assumed(self):
+        report = make_report()
+        report.detailed_report = "Audit period: 2026-01-01 to 2026-12-31 (assumed)."
+        note = "Treat any audit period stated in the report text as assumed."
+        gates = frozenset({1, 2, 3})
+        blank = report_markdown(
+            report, [], ExportContext("s-1", "S3", "COMPLETED", gates)
+        )
+        assert f"> Audit period: Not recorded. {note}" in blank
+        # The approved export keeps the word in the report text.
+        assert "\nAudit period: 2026-01-01 to 2026-12-31 (assumed)." in blank
+        recorded = report_markdown(
+            report,
+            [],
+            ExportContext("s-1", "S3", "COMPLETED", gates, audit_period="Q1 2026"),
+        )
+        assert "> Audit period: Q1 2026.\n" in recorded
+        assert note not in recorded
+
     def test_api_persists_and_returns_audit_period_for_json_and_upload(
         self, api_client
     ):
