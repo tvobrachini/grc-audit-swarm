@@ -929,6 +929,73 @@ class TestEvidenceCliAndHelpers:
         )
         assert proc.returncode != 0
 
+    def test_cli_delete_session_refuses_running_phase_1_without_force(self):
+        sid = str(uuid.uuid4())
+        vid = _register(sid)
+        _make_session(sid=sid, status="RUNNING_PHASE_1", approve_gates=(), vid=vid)
+
+        env = {
+            **os.environ,
+            "PYTHONPATH": "src",
+            "SESSIONS_PATH": session_manager.SESSIONS_PATH,
+        }
+        refused = subprocess.run(
+            [sys.executable, "-m", "swarm.evidence", "delete-session", sid],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert refused.returncode != 0
+        assert _vault_path(vid).exists()
+        assert "--force" in (refused.stdout + refused.stderr)
+
+    @pytest.mark.parametrize("bad_json", ["[]", '"x"', "123"])
+    def test_cli_delete_session_refuses_non_dict_sessions_file_without_force(
+        self, bad_json
+    ):
+        sid = str(uuid.uuid4())
+        vid = _register(sid)
+        Path(session_manager.SESSIONS_PATH).write_text(bad_json, encoding="utf-8")
+
+        env = {
+            **os.environ,
+            "PYTHONPATH": "src",
+            "SESSIONS_PATH": session_manager.SESSIONS_PATH,
+        }
+        refused = subprocess.run(
+            [sys.executable, "-m", "swarm.evidence", "delete-session", sid],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert refused.returncode != 0
+        assert _vault_path(vid).exists()
+        assert "--force" in (refused.stdout + refused.stderr)
+
+    def test_delete_record_opens_with_nonblock_and_refuses_fifo(self, monkeypatch):
+        sid = str(uuid.uuid4())
+        fifo_vid = str(uuid.uuid4())
+        fifo_path = _vault_path(fifo_vid)
+        fifo_path.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(fifo_path)
+        seen_flags: list[int] = []
+        real_open = os.open
+
+        def spy_open(path, flags, *args, **kwargs):
+            if path == f"{fifo_vid}.json":
+                seen_flags.append(flags)
+                if not (flags & getattr(os, "O_NONBLOCK", 0)):
+                    raise AssertionError("O_NONBLOCK missing on vault record open")
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr("swarm.evidence.os.open", spy_open)
+        assert EvidenceAssuranceProtocol.delete_record(fifo_vid, session_id=sid) is None
+        assert seen_flags
+        assert seen_flags[0] & os.O_NONBLOCK
+        assert fifo_path.exists()
+
 
 class TestExportTrailRendering:
     def test_trail_line_and_report_render_vault_events(self):
@@ -949,6 +1016,7 @@ class TestExportTrailRendering:
             "timestamp": "2026-01-03T00:00:00+00:00",
             "action": "evidence_purged",
             "deleted_count": "3",
+            "failed_count": "1",
             "vault_ids_sha256": "b" * 64,
             "reason": "Retention expired",
             "identity_source": "declared",
@@ -961,7 +1029,7 @@ class TestExportTrailRendering:
 
         pline = _trail_line(purged_entry)
         assert "(evidence_purged)" in pline
-        assert "3 vault record(s)" in pline
+        assert "3 vault record(s), 1 failed" in pline
         assert "b" * 12 in pline
         assert "reason: Retention expired" in pline
 
@@ -976,4 +1044,4 @@ class TestExportTrailRendering:
             ),
         )
         assert vid in md
-        assert "3 vault record(s)" in md
+        assert "3 vault record(s), 1 failed" in md

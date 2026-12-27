@@ -1033,6 +1033,10 @@ def _build_assessment_log(
                     e.get("deleted_count") if action == "evidence_purged" else None,
                 ),
                 (
+                    "failed-count",
+                    e.get("failed_count") if action == "evidence_purged" else None,
+                ),
+                (
                     "vault-ids-sha256",
                     e.get("vault_ids_sha256") if action == "evidence_purged" else None,
                 ),

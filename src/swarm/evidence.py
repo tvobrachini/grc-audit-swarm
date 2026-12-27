@@ -865,7 +865,9 @@ class EvidenceAssuranceProtocol:
         only when ``unlink`` itself fails (other than ``FileNotFoundError``).
         """
         name = f"{vault_id}.json"
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        )
         try:
             fd = os.open(name, flags, dir_fd=dir_fd)
         except FileNotFoundError:
@@ -1344,6 +1346,12 @@ def _cli_check_session_deletable(session_id: str, *, force: bool) -> None:
             )
         return
     if not isinstance(sessions, dict):
+        if not force:
+            sys.exit(
+                f"Could not read sessions file at {session_manager.SESSIONS_PATH} "
+                f"(expected JSON object, got {type(sessions).__name__}); "
+                "pass --force to override."
+            )
         return
     data = sessions.get(session_id)
     if not isinstance(data, dict):
@@ -1368,7 +1376,11 @@ def _cli_check_session_deletable(session_id: str, *, force: bool) -> None:
         if ("3" in status or status == "COMPLETED")
         else 0
     )
-    if status != "COMPLETED" and (bool(in_force) or phase > 1) and not force:
+    if (
+        status != "COMPLETED"
+        and (bool(in_force) or phase > 1 or status.startswith("RUNNING_PHASE"))
+        and not force
+    ):
         sys.exit(
             f"Refusing to delete evidence for active session {session_id} "
             f"(status={status or 'unknown'}, approvals_in_force={sorted(in_force)}). "

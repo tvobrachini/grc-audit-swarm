@@ -615,6 +615,7 @@ class TestMapping:
                 "timestamp": "2026-03-05T09:00:00+00:00",
                 "action": "evidence_purged",
                 "deleted_count": "2",
+                "failed_count": "1",
                 "vault_ids_sha256": ids_sha,
                 "reason": "Retention expired",
                 "identity_source": "declared",
@@ -629,6 +630,7 @@ class TestMapping:
         purge_props = {p["name"]: p["value"] for p in entries[1]["props"]}
         assert purge_props["trail-action"] == "evidence_purged"
         assert purge_props["deleted-count"] == "2"
+        assert purge_props["failed-count"] == "1"
         assert purge_props["vault-ids-sha256"] == ids_sha
 
     def test_llm_output_cannot_add_controls_or_evidence(self):
