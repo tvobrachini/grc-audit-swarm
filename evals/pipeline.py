@@ -617,6 +617,7 @@ def run_scenario(
         record["working_papers"] = _dump(state.working_papers)
         record["final_report"] = _dump(state.final_report)
         record["approval_trail"] = list(state.approval_trail)
+        record["approvals_in_force"] = sorted(flow.approvals_in_force())
         record["review_decisions"] = _dumps(state.review_decisions)
         # What the app's report export passes to report_markdown.
         record["unverified_controls"] = flow.unverified_evidence()
