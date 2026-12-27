@@ -11,6 +11,7 @@ dependencies.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from swarm.schema import (
@@ -250,13 +251,26 @@ def planning_inputs(
     }
 
 
-def fieldwork_inputs(theme: str, racm_plan: Any) -> dict[str, Any]:
+def fieldwork_inputs(
+    theme: str,
+    racm_plan: Any,
+    selected_tools: Sequence[str] = (),
+    aws_regions: Sequence[str] = (),
+) -> dict[str, Any]:
+    test_plan = racm_test_plan(racm_plan)
+    scope_notes: list[str] = []
+    if selected_tools:
+        scope_notes.append(f"Allowed fieldwork tools: {', '.join(selected_tools)}.")
+    if aws_regions:
+        scope_notes.append(f"Scoped AWS regions: {', '.join(aws_regions)}.")
+    if scope_notes:
+        test_plan = f"{test_plan}\n\nScope constraints: {' '.join(scope_notes)}"
     return {
         # The working papers' theme field.
         "theme": theme,
         # Compact per-control test plan (attributes, steps, population,
         # sample, period) shared by the collector, evaluator and QA.
-        "test_plan": racm_test_plan(racm_plan),
+        "test_plan": test_plan,
         "qa_feedback": "",
     }
 

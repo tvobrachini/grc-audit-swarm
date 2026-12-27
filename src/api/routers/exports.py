@@ -85,6 +85,8 @@ def _load(session_id: str) -> tuple[AuditFlow, ExportContext, dict[str, Any]]:
         status=flow.state.status,
         approvals=flow.approvals_in_force(),
         audit_period=flow.audit_period(),
+        selected_tools=tuple(flow.selected_tools()),
+        aws_regions=tuple(flow.aws_regions()),
         self_review=flow.self_review_enabled(),
         self_review_reason=flow.self_review_reason(),
     )

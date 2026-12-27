@@ -132,3 +132,8 @@ class AuditState(BaseModel):
     # and preparer confirmation that scope/documents hold no unmasked client data.
     mask_terms: list[str] = Field(default_factory=list)
     scope_no_client_data_confirmed: bool = False
+
+    # Per-audit fieldwork tool allowlist and AWS region scope (empty = default:
+    # all enabled tools / environment default region). Sealed in audit_created.
+    selected_tools: list[str] = Field(default_factory=list)
+    aws_regions: list[str] = Field(default_factory=list)

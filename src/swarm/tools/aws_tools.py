@@ -34,6 +34,27 @@ from swarm.tools.aws_checks import (
     region_of,
     to_payload,
 )
+from swarm.tools.scope import (
+    aws_regions_context,
+    boto_client_for_region,
+    current_aws_regions,
+)
+
+# Re-exported so callers can import region scoping directly from aws_tools.
+__all__ = [
+    "aws_regions_context",
+    "current_aws_regions",
+    "make_aws_tools",
+    "get_iam_password_policy",
+    "list_iam_users_with_mfa",
+    "list_public_s3_buckets",
+    "get_root_account_summary",
+    "get_access_key_age",
+    "get_cloudtrail_trails",
+    "get_kms_key_rotation",
+    "get_guardduty_detectors",
+    "get_iam_access_analyzer",
+]
 
 # Added to the tool output when only part of a result can be quoted, so the agent
 # does not cite a line that the quote check refuses.
@@ -50,6 +71,10 @@ def _boto_client(service: str):
     return boto3.client(service)
 
 
+def _boto_client_for_region(service: str, region: str | None = None):
+    return boto_client_for_region(_boto_client, service, region)
+
+
 _APP_VERSION = _app_version()
 
 
@@ -58,6 +83,7 @@ def _collection_metadata(
     operation: str,
     *,
     region: str | None = None,
+    regions: list[str] | None = None,
     caller_identity: str | None = None,
     parameters: dict | None = None,
 ) -> dict:
@@ -76,9 +102,39 @@ def _collection_metadata(
         "region": region,
         "caller_identity": caller_identity,
     }
+    if regions:
+        metadata["regions"] = list(regions)
     if parameters:
         metadata["parameters"] = parameters
     return metadata
+
+
+def _run_collector_once(
+    service: str,
+    collect: Callable[[Any], dict | str],
+    *,
+    failure: str,
+    target_region: str | None = None,
+) -> tuple[str, list[list[int]], bool, str | None, str | None]:
+    region: str | None = None
+    caller_identity: str | None = None
+    failed: list[list[int]] = []
+    try:
+        client = _boto_client_for_region(service, target_region)
+        region = region_of(client) or target_region
+        result = collect(client)
+    except (ClientError, BotoCoreError) as e:
+        raw_output = f"{failure}: {describe_error(e)}"
+        failed = [[1, 1 + raw_output.count("\n")]]
+        return raw_output, failed, True, region, caller_identity
+    if isinstance(result, dict):
+        raw_output = to_payload(result)
+        failed = failed_lines(result)
+        caller_identity = result.get("CallerIdentityArn")
+    else:
+        raw_output = result
+    nothing_usable = failed == [[1, 1 + raw_output.count("\n")]]
+    return raw_output, failed, nothing_usable, region, caller_identity
 
 
 def _collect_and_register(
@@ -90,6 +146,7 @@ def _collect_and_register(
     source: str,
     failure: str,
     session_id: str | None,
+    regional: bool = False,
 ) -> str:
     """Run one collector and register what it returned, including a failure.
 
@@ -97,28 +154,52 @@ def _collect_and_register(
     so that the quote check never accepts it as evidence. If nothing in the
     result is usable, the agent gets no "Vault ID:" line to cite.
     """
-    region = None
-    caller_identity = None
-    failed: list[list[int]] = []
-    try:
-        client = _boto_client(service)
-        region = region_of(client)
-        result = collect(client)
-    except (ClientError, BotoCoreError) as e:
-        raw_output = f"{failure}: {describe_error(e)}"
-        failed = [[1, 1 + raw_output.count("\n")]]
+    scoped_regions = current_aws_regions() if regional else ()
+    if not scoped_regions:
+        raw_output, failed, nothing_usable, region, caller_identity = (
+            _run_collector_once(service, collect, failure=failure)
+        )
+        regions_meta: list[str] | None = None
     else:
-        if isinstance(result, dict):
-            raw_output = to_payload(result)
-            failed = failed_lines(result)
-            caller_identity = result.get("CallerIdentityArn")
-        else:
-            raw_output = result
+        sections: list[str] = []
+        failed = []
+        resolved_regions: list[str] = []
+        caller_identity = None
+        all_failed = True
+        line_offset = 0
+        for target_region in scoped_regions:
+            body, body_failed, body_nothing_usable, sec_region, sec_caller = (
+                _run_collector_once(
+                    service, collect, failure=failure, target_region=target_region
+                )
+            )
+            body_height = body.count("\n") + 1
+            if sec_caller and caller_identity is None:
+                caller_identity = sec_caller
+            resolved_regions.append(sec_region or target_region)
+            if body_nothing_usable:
+                # Mark both the region header and error body as non-quotable.
+                failed.append([line_offset + 1, line_offset + 1 + body_height])
+            else:
+                all_failed = False
+                for first, last in body_failed:
+                    failed.append([line_offset + 1 + first, line_offset + 1 + last])
+            sections.append(f"=== Region: {target_region} ===\n{body}")
+            line_offset += 1 + body_height
+        raw_output = "\n".join(sections)
+        nothing_usable = all_failed
+        if all_failed:
+            failed = [[1, 1 + raw_output.count("\n")]]
+        region = resolved_regions[0] if len(resolved_regions) == 1 else None
+        regions_meta = list(scoped_regions)
 
     metadata = _collection_metadata(
-        tool_name, operation, region=region, caller_identity=caller_identity
+        tool_name,
+        operation,
+        region=region,
+        regions=regions_meta,
+        caller_identity=caller_identity,
     )
-    nothing_usable = failed == [[1, 1 + raw_output.count("\n")]]
     metadata["collection_status"] = "complete"
     if failed:
         metadata["collection_status"] = "failed" if nothing_usable else "partial"
@@ -228,6 +309,7 @@ def make_aws_tools(session_id: str | None):
             source="aws.cloudtrail.describe_trails",
             failure="Error checking CloudTrail trails",
             session_id=session_id,
+            regional=True,
         )
 
     @tool("Get KMS Key Rotation")
@@ -241,6 +323,7 @@ def make_aws_tools(session_id: str | None):
             source="aws.kms.get_key_rotation_status",
             failure="Error checking KMS key rotation",
             session_id=session_id,
+            regional=True,
         )
 
     @tool("Get GuardDuty Detectors")
@@ -254,6 +337,7 @@ def make_aws_tools(session_id: str | None):
             source="aws.guardduty.list_detectors",
             failure="Error checking GuardDuty detectors",
             session_id=session_id,
+            regional=True,
         )
 
     @tool("Get IAM Access Analyzer")
@@ -267,6 +351,7 @@ def make_aws_tools(session_id: str | None):
             source="aws.accessanalyzer.list_analyzers",
             failure="Error checking IAM Access Analyzer",
             session_id=session_id,
+            regional=True,
         )
 
     return [

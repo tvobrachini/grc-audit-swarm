@@ -372,6 +372,8 @@ def _drain(sid):
 
 
 def test_config_reports_demo_mode(client):
+    from swarm.tools.scope import available_fieldwork_tools
+
     r = client.get("/api/config", headers=AUTH)
     assert r.status_code == 200
     assert r.json() == {
@@ -380,6 +382,7 @@ def test_config_reports_demo_mode(client):
         "allow_client_evidence": False,
         "scope_confirmation_required": False,
         "mask_llm_prompts": "auto",
+        "available_tools": available_fieldwork_tools(),
     }
 
 
@@ -388,6 +391,8 @@ def test_config_requires_auth(client):
 
 
 def test_config_reports_off(client, monkeypatch):
+    from swarm.tools.scope import available_fieldwork_tools
+
     monkeypatch.setenv("DEMO_MODE", "0")
     assert client.get("/api/config", headers=AUTH).json() == {
         "demo_mode": False,
@@ -395,6 +400,7 @@ def test_config_reports_off(client, monkeypatch):
         "allow_client_evidence": False,
         "scope_confirmation_required": True,
         "mask_llm_prompts": "auto",
+        "available_tools": available_fieldwork_tools(),
     }
 
 
