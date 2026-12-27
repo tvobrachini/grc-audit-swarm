@@ -40,7 +40,7 @@ from swarm.evidence import (
     unverified_findings,
 )
 from swarm.schema import AuditFindingSchema, WorkingPaperSchema
-from swarm.tools import aws_tools, findings_tools
+from swarm.tools import aws_tools, findings_checks, findings_tools
 from swarm.tools.aws_checks import BPA_FLAGS
 from swarm.tools.findings_checks import _ASFF_STATUSES, _PROWLER_STATUSES
 from swarm.trail import verify_trail
@@ -1068,6 +1068,50 @@ class TestScannerLines:
         first = next(i for i, line in enumerate(lines) if "[PASS] severity" in line)
         last = lines.index("- [1 PASS] check c2 (c2)")
         assert _refusal(record, "\n".join(lines[first : last + 1])) == ""
+
+    def test_title_that_looks_like_a_total(self, tmp_path, monkeypatch):
+        """Only a header of an older record ends in its totals."""
+        record = _prowler_record(tmp_path, monkeypatch, [("c1", "PASS")])
+        text = record["raw_payload"].replace("c1 (c1)", "c1 (Rotate keys: 90 DAYS)")
+        lines = text.split("\n")
+        first = next(i for i, x in enumerate(lines) if "Rotate keys" in x)
+        quote = "\n".join(lines[first : first + 2])
+        assert "[PASS] severity" in quote
+        record = EvidenceAssuranceProtocol.register_evidence(
+            text, "scanner", metadata=record["metadata"]
+        )
+        assert _refusal(record, quote) == ""
+
+    # A FAIL is listed first, so it cannot be left out next to a listed pass.
+    @pytest.mark.parametrize("status", sorted(_PROWLER_STATUSES - {"FAIL"}))
+    def test_pass_beside_the_checks_not_listed(self, tmp_path, monkeypatch, status):
+        monkeypatch.setattr(findings_checks, "MAX_CHECKS", 1)
+        findings = [("c1", "PASS"), ("c2", "PASS"), ("c3", status)]
+        record = _prowler_record(tmp_path, monkeypatch, findings)
+        lines = record["raw_payload"].split("\n")
+        first = next(i for i, x in enumerate(lines) if "further check(s)" in x)
+        last = next(i for i, x in enumerate(lines) if "[PASS] severity" in x)
+        assert f" {status}" in lines[first]
+        refusal = _refusal(record, "\n".join(lines[first : last + 1]))
+        if status == "PASS":
+            assert refusal == ""
+        else:
+            assert f"a scanner finding with the status {status}." in refusal
+
+    @pytest.mark.parametrize("status", sorted(_ASFF_STATUSES - {"FAILED"}))
+    def test_pass_beside_the_generators_not_listed(self, monkeypatch, status):
+        monkeypatch.setattr(findings_checks, "MAX_CHECKS", 0)
+        monkeypatch.setattr(findings_checks, "MAX_DETAIL_LINES", 1)
+        record = _security_hub_record(["PASSED", status], [])
+        lines = record["raw_payload"].split("\n")
+        first = next(i for i, x in enumerate(lines) if "[PASSED] " in x)
+        last = next(i for i, x in enumerate(lines) if "further generator(s)" in x)
+        assert f"1 {status}" in lines[last]
+        refusal = _refusal(record, "\n".join(lines[first : last + 1]))
+        if status == "PASSED":
+            assert refusal == ""
+        else:
+            assert f"a scanner finding with the status {status}." in refusal
 
     @pytest.mark.parametrize(
         ("line", "status"),

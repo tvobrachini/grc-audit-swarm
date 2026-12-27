@@ -180,6 +180,12 @@ _SCANNER_SUMMARY_RE = re.compile(
     r"Summary: \d+ findings (?:parsed|read)(?: \([^)]*\))?, "
     r"(\d+ (?!unparseable ).+?)(?:, \d+ unparseable record\(s\) skipped)?$"
 )
+# What a long import does not list: "3 further check(s) are not listed below ...
+# Their findings by severity: high 1 MANUAL; low 2 PASS, 1 MUTED."
+_SCANNER_NOT_LISTED_RE = re.compile(
+    r"\s*\d+ further (?:check|generator)\(s\) are not listed.* findings by severity: "
+    r"(.+)\.$"
+)
 _PASSING_SCANNER_STATUSES = {"PASS", "PASSED"}
 
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
@@ -1454,15 +1460,18 @@ def _scanner_objection(quote: str, payload: str, record: dict[str, Any]) -> str 
     The lines it is on are read whole: in older records part of a line verifies.
     """
     lines = payload.split("\n")
+    patterns = [_SCANNER_LINE_RE, _SCANNER_SUMMARY_RE, _SCANNER_NOT_LISTED_RE]
+    # Later records have the totals first, and a title at the end that can look
+    # like totals.
+    if record["metadata"].get("quote_rule") != WHOLE_LINES:
+        patterns.append(_OLD_SCANNER_TOTALS_RE)
     for first, last in _quote_lines(quote, payload, record):
         passed = False
         for line in lines[first - 1 : last]:
             found = _SCANNER_LINE_RE.match(line)
-            totals = _OLD_SCANNER_TOTALS_RE.match(line)
-            summary = _SCANNER_SUMMARY_RE.match(line)
-            for part in (m[1] for m in (found, totals, summary) if m):
-                for counted in part.split(", "):
-                    status = re.sub(r"^\d+ ", "", counted).strip()
+            for part in (m[1] for p in patterns if (m := p.match(line))):
+                for counted in re.split("[,;] ", part):
+                    status = re.sub(r"^(?:[a-z]+ )?\d+ ", "", counted).strip()
                     if status not in _PASSING_SCANNER_STATUSES:
                         return f"quotes a scanner finding with the status {status}"
             if found and not found[2]:
