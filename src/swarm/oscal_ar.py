@@ -1020,6 +1020,26 @@ def _build_assessment_log(
                 ("supersedes-decision", e.get("supersedes")),
                 ("decisions-digest", e.get("decisions_digest")),
                 ("identity-source", e.get("identity_source")),
+                (
+                    "vault-id",
+                    e.get("vault_id") if action == "evidence_deleted" else None,
+                ),
+                (
+                    "digest",
+                    e.get("digest") if action == "evidence_deleted" else None,
+                ),
+                (
+                    "deleted-count",
+                    e.get("deleted_count") if action == "evidence_purged" else None,
+                ),
+                (
+                    "failed-count",
+                    e.get("failed_count") if action == "evidence_purged" else None,
+                ),
+                (
+                    "vault-ids-sha256",
+                    e.get("vault_ids_sha256") if action == "evidence_purged" else None,
+                ),
                 ("discarded-report-digest", e.get("discarded_report_digest")),
                 ("approval-cancelled", "true" if i in cancelled else None),
                 (

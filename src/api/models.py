@@ -288,6 +288,13 @@ class VerifyEvidenceRequest(BaseModel):
     session_id: str | None = None
 
 
+class DeleteEvidenceRequest(BaseModel):
+    deleted_by: str = _identity_field()
+    reason: str = Field(default="", max_length=1000)
+
+    _surrogates = field_validator("*", mode="before")(replace_surrogates)
+
+
 class EvidenceCitation(BaseModel):
     """A finding that cites the record. ``quote_lines``: the [first, last] lines
     of each place that supports its quote; empty if the quote does not verify."""
