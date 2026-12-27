@@ -94,6 +94,8 @@ def _load(session_id: str) -> tuple[AuditFlow, ExportContext, dict[str, Any]]:
             aws_identity.latest_account_check(flow.state.approval_trail).get("result")
             or ""
         ),
+        selected_tools=tuple(flow.selected_tools()),
+        aws_regions=tuple(flow.aws_regions()),
         self_review=flow.self_review_enabled(),
         self_review_reason=flow.self_review_reason(),
     )

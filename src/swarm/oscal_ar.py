@@ -307,6 +307,8 @@ class _OscalBuildContext:
     audit_period: str
     expected_account_fingerprint: str
     aws_account_fingerprint: str
+    selected_tools: Sequence[str]
+    aws_regions: Sequence[str]
     component_uuid: str
     platform_uuid: str
     keys: list[str]
@@ -1249,6 +1251,8 @@ def _build_metadata(
             ("audit-period", _line(ctx.audit_period) or "Not recorded"),
             ("expected-account-fingerprint", ctx.expected_account_fingerprint),
             ("aws-account-fingerprint", ctx.aws_account_fingerprint),
+            ("selected-tools", ", ".join(ctx.selected_tools) or "Default (all)"),
+            ("aws-regions", ", ".join(ctx.aws_regions) or "Default (environment)"),
             (
                 "self-review",
                 "true" if ctx.self_review else None,
@@ -1303,6 +1307,8 @@ def build_assessment_results(
     audit_period: str = "",
     expected_account_fingerprint: str = "",
     aws_account_fingerprint: str = "",
+    selected_tools: Sequence[str] = (),
+    aws_regions: Sequence[str] = (),
 ) -> dict:
     """Build the OSCAL AR document (a JSON-ready dict).
 
@@ -1367,6 +1373,8 @@ def build_assessment_results(
         audit_period=audit_period,
         expected_account_fingerprint=expected_account_fingerprint,
         aws_account_fingerprint=aws_account_fingerprint,
+        selected_tools=tuple(selected_tools),
+        aws_regions=tuple(aws_regions),
         parties=_Parties(session_id),
         trail_times=trail_times,
         known_times=known_times,

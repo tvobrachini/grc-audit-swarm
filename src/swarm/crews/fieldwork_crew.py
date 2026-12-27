@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 
 import yaml
@@ -7,13 +8,21 @@ from swarm.llm_factory import get_crew_llm, get_qa_llm
 from swarm.schema import QA_PushbackSchema, WorkingPaperSchema
 from swarm.tools.aws_tools import make_aws_tools
 from swarm.tools.findings_tools import make_findings_tools
+from swarm.tools.scope import filter_tools, normalize_selected_tools
 
 
 class FieldworkCrew:
-    def __init__(self, session_id: str, event_callback=None, skill_context=None):
+    def __init__(
+        self,
+        session_id: str,
+        event_callback=None,
+        skill_context=None,
+        selected_tools: Sequence[str] = (),
+    ):
         self.session_id = session_id
         self._event_callback = event_callback
         self._skill_context = skill_context or []
+        self._selected_tools = normalize_selected_tools(selected_tools)
         base_dir = Path(__file__).parent.parent
         with open(base_dir / "config" / "fieldwork_agents.yaml", "r") as f:
             self.agents_config = yaml.safe_load(f)
@@ -22,13 +31,15 @@ class FieldworkCrew:
 
     def crew(self) -> Crew:
         base_llm = get_crew_llm(temperature=0.1)
+        all_tools = make_aws_tools(self.session_id) + make_findings_tools(
+            self.session_id
+        )
         collector = Agent(
             **self.agents_config["evidence_collector"],
             verbose=True,
             llm=base_llm,
             max_iter=5,
-            tools=make_aws_tools(self.session_id)
-            + make_findings_tools(self.session_id),
+            tools=filter_tools(all_tools, self._selected_tools),
         )
 
         # Augment field auditor backstory with domain skill prompts if detected

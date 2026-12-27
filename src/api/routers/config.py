@@ -5,6 +5,7 @@ from api.auth import ReviewerIdentity, reviewer_identity
 from swarm.client_evidence import client_evidence_allowed
 from swarm.demo import demo_mode_enabled
 from swarm.masking import masking_mode
+from swarm.tools.scope import available_fieldwork_tools
 
 router = APIRouter()
 
@@ -24,6 +25,7 @@ def get_config() -> dict:
         "allow_client_evidence": allow_client,
         "scope_confirmation_required": not demo and not allow_client,
         "mask_llm_prompts": masking_mode(),
+        "available_tools": available_fieldwork_tools(),
     }
 
 

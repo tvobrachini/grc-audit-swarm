@@ -45,12 +45,13 @@ from swarm.tools.findings_checks import (
     parse_asff_records,
     read_prowler_file,
 )
+from swarm.tools.scope import current_aws_regions
 
 _APP_VERSION = _app_version()
 
 
-def _boto_client(service: str):
-    return boto3.client(service)
+def _boto_client(service: str, region_name: str | None = None):
+    return boto3.client(service, region_name=region_name)
 
 
 def _region_of(client) -> str | None:
@@ -80,6 +81,7 @@ def _collection_metadata(
     operation: str,
     *,
     region: str | None = None,
+    regions: list[str] | None = None,
     parameters: dict | None = None,
 ) -> dict:
     metadata: dict = {
@@ -89,6 +91,8 @@ def _collection_metadata(
         "region": region,
         "quote_rule": WHOLE_LINES,
     }
+    if regions:
+        metadata["regions"] = list(regions)
     if parameters:
         metadata["parameters"] = parameters
     return metadata
@@ -115,8 +119,14 @@ def _register_and_format(
     vault_record = EvidenceAssuranceProtocol.register_evidence(
         raw_output, source, metadata=metadata, session_id=session_id
     )
+    head = f"Vault ID: {vault_record['vault_id']}"
+    if metadata.get("collection_status") == "partial":
+        head += (
+            "\nNot quotable: lines from regions where collection failed. "
+            "Quote only whole lines from regions that succeeded."
+        )
     return (
-        f"Vault ID: {vault_record['vault_id']}\n"
+        f"{head}\n"
         f"Raw Output: {UNTRUSTED_BEGIN}\n"
         f"{_redact_account_ids(raw_output)}\n"
         f"{UNTRUSTED_END}"
@@ -183,26 +193,77 @@ def make_findings_tools(session_id: str):
             max_findings = int(os.environ.get("SECURITYHUB_MAX_FINDINGS", "1000"))
         except ValueError:
             max_findings = 1000
-        try:
-            client = _boto_client("securityhub")
-            region = _region_of(client)
-            raw_findings, truncated = collect_securityhub_findings(
-                client, filters, max_findings=max_findings
-            )
-            parsed = parse_asff_records(raw_findings)
-            raw_output = build_securityhub_summary(
-                parsed, filters=filters, truncated=truncated, region=region
-            )
-        except (ClientError, BotoCoreError) as e:
-            return f"Error fetching Security Hub findings: {describe_error(e)}"
+        scoped_regions = current_aws_regions()
+        if not scoped_regions:
+            try:
+                client = _boto_client("securityhub")
+                region = _region_of(client)
+                raw_findings, truncated = collect_securityhub_findings(
+                    client, filters, max_findings=max_findings
+                )
+                parsed = parse_asff_records(raw_findings)
+                raw_output = build_securityhub_summary(
+                    parsed, filters=filters, truncated=truncated, region=region
+                )
+            except (ClientError, BotoCoreError) as e:
+                return f"Error fetching Security Hub findings: {describe_error(e)}"
 
+            source = "aws.securityhub.get_findings"
+            metadata = _collection_metadata(
+                "get_securityhub_findings",
+                "securityhub:GetFindings",
+                region=region,
+                parameters={"filters": filters, "max_findings": max_findings},
+            )
+            return _register_and_format(
+                raw_output, source, metadata=metadata, session_id=session_id
+            )
+
+        sections: list[str] = []
+        failed: list[list[int]] = []
+        errors: list[str] = []
+        resolved_regions: list[str] = []
+        success_count = 0
+        line_offset = 0
+        for target_region in scoped_regions:
+            try:
+                client = _boto_client("securityhub", region_name=target_region)
+                sec_region = _region_of(client) or target_region
+                raw_findings, truncated = collect_securityhub_findings(
+                    client, filters, max_findings=max_findings
+                )
+                parsed = parse_asff_records(raw_findings)
+                body = build_securityhub_summary(
+                    parsed, filters=filters, truncated=truncated, region=sec_region
+                )
+                body_height = body.count("\n") + 1
+                success_count += 1
+            except (ClientError, BotoCoreError) as e:
+                err_text = describe_error(e)
+                errors.append(f"{target_region}: {err_text}")
+                sec_region = target_region
+                body = f"Error fetching Security Hub findings: {err_text}"
+                body_height = body.count("\n") + 1
+                failed.append([line_offset + 1, line_offset + 1 + body_height])
+            resolved_regions.append(sec_region)
+            sections.append(f"=== Region: {target_region} ===\n{body}")
+            line_offset += 1 + body_height
+
+        if success_count == 0:
+            return f"Error fetching Security Hub findings: {'; '.join(errors)}"
+
+        raw_output = "\n".join(sections)
         source = "aws.securityhub.get_findings"
         metadata = _collection_metadata(
             "get_securityhub_findings",
             "securityhub:GetFindings",
-            region=region,
+            region=resolved_regions[0] if len(resolved_regions) == 1 else None,
+            regions=list(scoped_regions),
             parameters={"filters": filters, "max_findings": max_findings},
         )
+        metadata["collection_status"] = "partial" if failed else "complete"
+        if failed:
+            metadata["failed_lines"] = failed
         return _register_and_format(
             raw_output, source, metadata=metadata, session_id=session_id
         )

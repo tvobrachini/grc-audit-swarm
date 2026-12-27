@@ -113,6 +113,10 @@ class ExportContext:
             )
         return self.aws_account_fingerprint
 
+    # Per-audit fieldwork tool allowlist and AWS region scope (empty = default).
+    selected_tools: tuple[str, ...] = ()
+    aws_regions: tuple[str, ...] = ()
+
     @property
     def report_approved(self) -> bool:
         return self.status == "COMPLETED" and 3 in self.approvals
@@ -150,12 +154,22 @@ def _write_sheet(wb: Workbook, title: str, headers: list[str], rows: Iterable[li
     return ws
 
 
+def _tools_label(selected_tools: Collection[str]) -> str:
+    return _one_line(", ".join(selected_tools)) or "Default (all)"
+
+
+def _regions_label(aws_regions: Collection[str]) -> str:
+    return _one_line(", ".join(aws_regions)) or "Default (environment)"
+
+
 def _info_rows(ctx: ExportContext, phase: int, notes: list[str]) -> list[list[str]]:
     rows = [
         ["Session", ctx.session_name],
         ["Session ID", ctx.session_id],
         ["Session status", ctx.status],
         ["Audit period", _one_line(ctx.audit_period) or "Not recorded"],
+        ["Selected tools", _tools_label(ctx.selected_tools)],
+        ["AWS regions", _regions_label(ctx.aws_regions)],
         [f"{_PHASE_LABELS[phase]} artifact", ctx.artifact_state(phase)],
         ["Exported at (UTC)", datetime.now(UTC).isoformat(timespec="seconds")],
     ]
@@ -998,6 +1012,10 @@ def _trail_line(
             " — expected AWS account fingerprint: "
             f"{_one_line(e['expected_account_fingerprint'])}"
         )
+    if e.get("action") == "audit_created" and _one_line(e.get("selected_tools")):
+        entry += f" — selected tools: {_one_line(e['selected_tools'])}"
+    if e.get("action") == "audit_created" and _one_line(e.get("aws_regions")):
+        entry += f" — AWS regions: {_one_line(e['aws_regions'])}"
     if e.get("action") == "review_decision":
         entry += (
             f" — {_one_line(e.get('decision_type'))} on {_one_line(e.get('subject'))}"
@@ -1192,6 +1210,8 @@ def report_markdown(
             if _one_line(ctx.observed_account_text)
             else []
         ),
+        sanitize_report(f"> Selected tools: {_tools_label(ctx.selected_tools)}."),
+        sanitize_report(f"> AWS regions: {_regions_label(ctx.aws_regions)}."),
         "",
         *_self_review_disclosure_section(ctx),
         *_conclusions_of_record_section(view, ctx),
@@ -1281,6 +1301,8 @@ def oscal_json(
         audit_period=ctx.audit_period,
         expected_account_fingerprint=ctx.expected_account_fingerprint,
         aws_account_fingerprint=ctx.aws_account_fingerprint,
+        selected_tools=ctx.selected_tools,
+        aws_regions=ctx.aws_regions,
         self_review=ctx.self_review,
         self_review_reason=ctx.self_review_reason,
         report=report,

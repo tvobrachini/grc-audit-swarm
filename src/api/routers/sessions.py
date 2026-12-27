@@ -78,6 +78,7 @@ from swarm.session_manager import (
     save_session,
 )
 from swarm.state.repository import FlowRepository
+from swarm.tools.scope import normalize_aws_regions, normalize_selected_tools
 from swarm.trail import SYSTEM_IDENTITY_SOURCE, verify_trail
 
 logger = logging.getLogger(__name__)
@@ -204,6 +205,21 @@ def _audit_period(data: dict[str, Any], flow: AuditFlow | None) -> str:
     if created and "audit_period" in created[0]:
         return str(created[0].get("audit_period") or "")
     return str(snapshot.get("audit_period") or "")
+
+
+def _sealed_list(
+    data: dict[str, Any], flow: AuditFlow | None, field_name: str
+) -> list[str]:
+    if flow is not None:
+        return getattr(flow, field_name)()
+    snapshot = data.get("state_snapshot") or {}
+    trail = snapshot.get("approval_trail") or []
+    created = [e for e in trail if e.get("action") == "audit_created"]
+    if created:  # without the key: from before the scope existed, so none
+        raw = str(created[0].get(field_name) or "")
+        return [item for item in (x.strip() for x in raw.split(",")) if item]
+    raw_list = snapshot.get(field_name)
+    return list(raw_list) if isinstance(raw_list, list) else []
 
 
 def _expected_account_fingerprint(data: dict[str, Any], flow: AuditFlow | None) -> str:
@@ -396,6 +412,8 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             mask_terms=list(s.mask_terms),
             expected_account_fingerprint=_expected_account_fingerprint(data, flow),
             aws_account_fingerprint=_aws_account_fingerprint(data, flow),
+            selected_tools=_sealed_list(data, flow, "selected_tools"),
+            aws_regions=_sealed_list(data, flow, "aws_regions"),
         )
     # flow not in memory — return stored snapshot
     snapshot = data.get("state_snapshot", {})
@@ -439,6 +457,8 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         mask_terms=list(snapshot.get("mask_terms") or []),
         expected_account_fingerprint=_expected_account_fingerprint(data, None),
         aws_account_fingerprint=_aws_account_fingerprint(data, None),
+        selected_tools=_sealed_list(data, None, "selected_tools"),
+        aws_regions=_sealed_list(data, None, "aws_regions"),
     )
 
 
@@ -661,6 +681,8 @@ def create_session(
         mask_terms=req.mask_terms,
         expected_account_id=req.expected_account_id,
         expected_account_fingerprint=req.expected_account_fingerprint,
+        selected_tools=req.selected_tools,
+        aws_regions=req.aws_regions,
     )
 
 
@@ -678,6 +700,8 @@ def create_session_with_document(
     mask_terms: list[str] = Form(default_factory=list),
     expected_account_id: str = Form("", max_length=64),
     expected_account_fingerprint: str = Form("", max_length=64),
+    selected_tools: list[str] = Form(default_factory=list),
+    aws_regions: list[str] = Form(default_factory=list),
     document: UploadFile = File(...),
     who: ReviewerIdentity = Depends(reviewer_identity),
 ) -> SessionSummary:
@@ -705,6 +729,8 @@ def create_session_with_document(
         )
     try:
         normalized_terms = normalize_mask_terms(replace_surrogates(mask_terms))
+        normalized_tools = normalize_selected_tools(replace_surrogates(selected_tools))
+        normalized_regions = normalize_aws_regions(replace_surrogates(aws_regions))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     data = document.file.read(MAX_UPLOAD_BYTES + 1)
@@ -726,6 +752,8 @@ def create_session_with_document(
         mask_terms=normalized_terms,
         expected_account_id=expected_account_id,
         expected_account_fingerprint=expected_account_fingerprint,
+        selected_tools=normalized_tools,
+        aws_regions=normalized_regions,
     )
 
 
@@ -743,6 +771,8 @@ def _create_and_launch(
     mask_terms: list[str] | None = None,
     expected_account_id: str = "",
     expected_account_fingerprint: str = "",
+    selected_tools: list[str] | None = None,
+    aws_regions: list[str] | None = None,
 ) -> SessionSummary:
     if _scope_confirmation_required() and not scope_no_client_data_confirmed:
         raise HTTPException(
@@ -777,6 +807,12 @@ def _create_and_launch(
     audit_period = audit_period.strip()
     try:
         normalized_terms = normalize_mask_terms(replace_surrogates(mask_terms or []))
+        normalized_tools = normalize_selected_tools(
+            replace_surrogates(selected_tools or [])
+        )
+        normalized_regions = normalize_aws_regions(
+            replace_surrogates(aws_regions or [])
+        )
         resolved_account_fp = aws_identity.resolve_expected_account_fingerprint(
             expected_account_id=replace_surrogates(expected_account_id),
             expected_account_fingerprint=replace_surrogates(
@@ -806,6 +842,8 @@ def _create_and_launch(
             scope_no_client_data_confirmed=scope_no_client_data_confirmed,
             mask_terms=normalized_terms,
             expected_account_fingerprint=resolved_account_fp,
+            selected_tools=normalized_tools,
+            aws_regions=normalized_regions,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

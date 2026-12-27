@@ -104,6 +104,14 @@ _LABEL_KEYS = RESOURCE_NAME_KEYS | {
 _FIELD_RE = re.compile(r'\s*"(\w+)": ')
 _PASSING_VERDICTS = {"PASS", "NOT_PUBLIC"}
 
+# A record read in the audit's AWS regions has one section per region: this
+# header, then what the tool returned there. No value can start a line, so none
+# can imitate a header or a section's own Verdict.
+_REGION_HEADER_RE = re.compile(r"^=== Region: \S+ ===$", re.MULTILINE)
+_REGION_VERDICT_RE = re.compile(r'^  "Verdict": "(\w+)"', re.MULTILINE)
+# The KMS result of a region that was read and has no key to test.
+_NO_KEYS_RE = re.compile(r'^    "evaluated_keys": 0\b', re.MULTILINE)
+
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -1224,13 +1232,17 @@ def read_evidence(
     def shown(value: Any) -> str | None:
         return _single_line(value) or None
 
+    # A record of several regions has no single ``region``.
+    regions = metadata.get("regions")
+    joined = ", ".join(map(str, regions)) if isinstance(regions, list) else None
+
     return EvidenceView(
         vault_id=vault_id,
         problem=None if verified else _why_unverified(record),
         text=text,
         source=shown(record.get("mcp_source")),
         operation=shown(metadata.get("operation")),
-        region=shown(metadata.get("region")),
+        region=shown(metadata.get("region")) or shown(joined),
         collected_at=_normalize_iso_utc(record.get("timestamp")),
         caller_identity=shown(metadata.get("caller_identity")),
         collection_status=shown(metadata.get("collection_status")),
@@ -1302,6 +1314,31 @@ def collection_status(vault_id: str, *, session_id: str | None = None) -> str | 
     return None if status is None else str(status)
 
 
+def _regions_objection(quote: str, payload: str) -> str | None:
+    """Why the verdicts of a record of several regions support no pass, or None.
+
+    A FAIL in any region counts, whatever is quoted. An UNKNOWN is accepted
+    beside a PASS only if the region had nothing to test, and never as the quote.
+    """
+    starts = [match.start() for match in _REGION_HEADER_RE.finditer(payload)]
+    not_tested = []
+    for start, end in zip(starts, [*starts[1:], len(payload)], strict=True):
+        section = payload[start:end]
+        found = _REGION_VERDICT_RE.search(section)
+        verdict = found[1] if found else "UNKNOWN"
+        if verdict in _PASSING_VERDICTS:
+            continue
+        if verdict != "UNKNOWN" or not _NO_KEYS_RE.search(section):
+            return f"cites a record with the Verdict {verdict} in a region"
+        not_tested.append((start, end))
+    for match in re.finditer(re.escape(quote), payload):
+        if any(
+            match.start() < end and start < match.end() for start, end in not_tested
+        ):
+            return "quotes a region whose Verdict is UNKNOWN"
+    return None
+
+
 def pass_objection(
     vault_id: str, quote: str, *, session_id: str | None = None
 ) -> str | None:
@@ -1313,7 +1350,11 @@ def pass_objection(
     * A record that is not complete supports no pass, whatever is quoted: code
       cannot tell whether the denied read is the one the control needed.
     * From a complete one, the quote has to show a tested value and no Verdict
-      other than a passing one.
+      other than a passing one. If it covers several regions, see
+      :func:`_regions_objection`. Its ``regions`` have to match the sections of
+      its text.
+    * From a complete record of scanner findings, which has no fields, any
+      whole line will do, as in one without a status, but no region header.
     """
     status = collection_status(vault_id, session_id=session_id)
     if status is None:
@@ -1323,7 +1364,24 @@ def pass_objection(
     verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
     if verified is None or not quote.strip():
         return None
-    places = list(_quoted_fields(quote, verified[0]))
+    payload, record = verified
+    metadata = record["metadata"]
+    regions = metadata.get("regions", [])
+    if (
+        not isinstance(regions, list)
+        or not all(isinstance(region, str) for region in regions)
+        or len(regions) != len(_REGION_HEADER_RE.findall(payload))
+    ):
+        return "cites a record whose AWS regions do not match its text"
+    if metadata.get("quote_rule") == WHOLE_LINES:
+        if any(_REGION_HEADER_RE.match(line.strip()) for line in quote.split("\n")):
+            return "quotes a region header, which shows no tested value"
+        return None
+    if len(regions) > 1:
+        objection = _regions_objection(quote, payload)
+        if objection:
+            return objection
+    places = list(_quoted_fields(quote, payload))
     for key, value, shown in (field for fields in places for field in fields):
         verdict = value.strip('", ')
         if key == "Verdict" and re.search(r"\w", shown):

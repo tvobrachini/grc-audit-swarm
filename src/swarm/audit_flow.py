@@ -3,6 +3,7 @@ import logging
 import os
 import traceback
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
@@ -101,6 +102,11 @@ from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat
     GenerationRun,
 )
 from swarm.tools.findings_checks import read_prowler_file
+from swarm.tools.scope import (
+    aws_regions_context,
+    normalize_aws_regions,
+    normalize_selected_tools,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -509,6 +515,8 @@ class AuditFlow:
         scope_no_client_data_confirmed: bool = False,
         mask_terms: Sequence[str] = (),
         expected_account_fingerprint: str = "",
+        selected_tools: Sequence[str] = (),
+        aws_regions: Sequence[str] = (),
     ) -> None:
         """Set the audit's preparer and record it as the trail's first entry.
 
@@ -553,6 +561,8 @@ class AuditFlow:
         expected_fp_clean = aws_identity.validate_account_fingerprint(
             expected_account_fingerprint
         )
+        normalized_tools = normalize_selected_tools(selected_tools)
+        normalized_regions = normalize_aws_regions(aws_regions)
         reason_clean = self_review_reason.strip() if self_review else ""
         period_clean = audit_period.strip()
         self.state.prepared_by = prepared_by
@@ -563,6 +573,8 @@ class AuditFlow:
         self.state.scope_no_client_data_confirmed = scope_no_client_data_confirmed
         self.state.mask_terms = normalized_terms
         self.state.expected_account_fingerprint = expected_fp_clean
+        self.state.selected_tools = normalized_tools
+        self.state.aws_regions = normalized_regions
         extra: dict[str, str] = (
             {"review_decisions_required": "true"} if require_review_decisions else {}
         )
@@ -570,6 +582,10 @@ class AuditFlow:
         extra["audit_period"] = period_clean
         # Always seal expected_account_fingerprint (even "") so editing state later cannot alter it.
         extra["expected_account_fingerprint"] = expected_fp_clean
+        # Always seal selected_tools and aws_regions (even "") so editing state
+        # later cannot alter or invent scope constraints.
+        extra["selected_tools"] = ",".join(normalized_tools)
+        extra["aws_regions"] = ",".join(normalized_regions)
         if self_review:
             extra["self_review"] = "true"
             extra["self_review_reason"] = reason_clean
@@ -661,6 +677,33 @@ class AuditFlow:
         if created and "expected_account_fingerprint" in created[0]:
             return str(created[0].get("expected_account_fingerprint") or "")
         return self.state.expected_account_fingerprint
+
+    def selected_tools(self) -> list[str]:
+        """Fieldwork tool allowlist sealed at creation (empty = all tools).
+
+        An ``audit_created`` entry without the key is from before the scope
+        existed: the audit had none, whatever the editable state says.
+        """
+        created = [
+            e for e in self.state.approval_trail if e.get("action") == "audit_created"
+        ]
+        if created:
+            raw = str(created[0].get("selected_tools") or "")
+            return [t for t in (x.strip() for x in raw.split(",")) if t]
+        return list(self.state.selected_tools)
+
+    def aws_regions(self) -> list[str]:
+        """AWS region scope sealed at creation (empty = environment default).
+
+        An entry without the key means none, as in :meth:`selected_tools`.
+        """
+        created = [
+            e for e in self.state.approval_trail if e.get("action") == "audit_created"
+        ]
+        if created:
+            raw = str(created[0].get("aws_regions") or "")
+            return [r for r in (x.strip() for x in raw.split(",")) if r]
+        return list(self.state.aws_regions)
 
     def decision_context(self) -> DecisionContext:
         return DecisionContext(
@@ -1654,7 +1697,12 @@ class AuditFlow:
                 gen_run.prompts_masked = (
                     mask_session is not None and not gen_run.demo_mode
                 )
-                with prompts_hold(source), masking_context(mask_session):
+                regions_ctx = (
+                    aws_regions_context(self.aws_regions())
+                    if phase == 2
+                    else nullcontext()
+                )
+                with prompts_hold(source), masking_context(mask_session), regions_ctx:
                     result = build_crew().kickoff(inputs=inputs)
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic
@@ -1795,7 +1843,14 @@ class AuditFlow:
                 reject=demo_reject_phase() == phase and not self._was_retried(phase),
                 session_id=self.session_id,
             )
-        crew_cls = {1: PlanningCrew, 2: FieldworkCrew, 3: ReportingCrew}[phase]
+        if phase == 2:
+            return FieldworkCrew(
+                self.session_id,
+                event_callback=event_callback,
+                skill_context=self._skill_context,
+                selected_tools=self.selected_tools(),
+            ).crew()
+        crew_cls = {1: PlanningCrew, 3: ReportingCrew}[phase]
         return crew_cls(
             self.session_id,
             event_callback=event_callback,
@@ -1823,7 +1878,12 @@ class AuditFlow:
         )
 
     def _fieldwork_inputs(self) -> dict[str, Any]:
-        return fieldwork_inputs(self.state.theme, self.state.racm_plan)
+        return fieldwork_inputs(
+            self.state.theme,
+            self.state.racm_plan,
+            selected_tools=self.selected_tools(),
+            aws_regions=self.aws_regions(),
+        )
 
     def effective_working_papers(self) -> WorkingPaperSchema | None:
         """Working papers overlaid with active Gate 2 reviewer decisions (`D5`),
