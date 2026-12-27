@@ -99,6 +99,7 @@ from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat
     AuditState,
     GenerationRun,
 )
+from swarm.tools.findings_checks import read_prowler_file
 
 logger = logging.getLogger(__name__)
 
@@ -1429,101 +1430,133 @@ class AuditFlow:
             self._masking_session = MaskingSession(mask_terms=terms)
         return self._masking_session
 
+    def _stamp_account_check(
+        self, result: str, observed: str = "", *, attempt: int
+    ) -> None:
+        """Record an account check, unless the automatic retry only repeats it."""
+        trail = self.state.approval_trail
+        last = aws_identity.latest_account_check(trail)
+        if attempt == 1 or (result, observed) != (
+            last.get("result"),
+            last.get("aws_account_fingerprint", ""),
+        ):
+            entry = {
+                "gate": "AWS account check (Fieldwork)",
+                "human": "",
+                "timestamp": _now(),
+                "action": "aws_account_checked",
+                "identity_source": audit_trail.SYSTEM_IDENTITY_SOURCE,
+                "result": result,
+            }
+            expected = self.expected_account_fingerprint()
+            if expected:
+                entry["expected_account_fingerprint"] = expected
+            if observed:
+                entry["aws_account_fingerprint"] = observed
+            audit_trail.append_entry(trail, entry)
+        self.state.aws_account_fingerprint = aws_identity.observed_account_fingerprint(
+            trail
+        )
+
     def _check_aws_account_identity(self, source: str, *, attempt: int) -> None:
         """Verify the caller AWS account fingerprint before Phase 2 fieldwork.
 
-        Skipped in ``DEMO_MODE``. When an expected fingerprint is sealed on the
-        audit, any STS error, missing ``VAULT_ENCRYPTION_KEY`` for
-        ``hmac-sha256:``, or mismatch raises ``AccountFingerprintError`` so the
-        phase fails closed into ``ERROR_PHASE_2`` before evidence collection or
-        any LLM call. Without an expected fingerprint, STS failures log a
-        warning and leave ``aws_account_fingerprint`` unchanged.
+        When an expected fingerprint is sealed on the audit, anything but a match
+        raises, so the phase fails closed into ``ERROR_PHASE_2`` before evidence
+        collection or any LLM call: an STS error, a missing
+        ``VAULT_ENCRYPTION_KEY`` for ``hmac-sha256:``, another account, or a
+        Prowler file that cannot be read or holds another account's findings. So
+        does a trail that was changed, because it holds the expected fingerprint.
+        Without an expected fingerprint, an STS failure logs a warning and the
+        run goes on.
+
+        Every outcome is stamped, so that an earlier run's account is never read
+        as this run's. ``DEMO_MODE`` calls nothing, and is stamped (``skipped``)
+        only if there is such an earlier check.
         """
+        previous = (
+            aws_identity.observed_account_fingerprint(self.state.approval_trail)
+            if attempt > 1
+            else ""
+        )
+        self.state.aws_account_fingerprint = ""
         if source == EvidenceSource.DEMO or demo_mode_enabled():
+            if aws_identity.latest_account_check(self.state.approval_trail):
+                self._stamp_account_check("skipped", attempt=attempt)
             return
-        expected = self.expected_account_fingerprint()
-        if (
-            expected.startswith("hmac-sha256:")
-            and derive_labelled_key(aws_identity.ACCOUNT_FINGERPRINT_KEY_LABEL) is None
-        ):
-            self._stamp_trail(
-                "AWS account check (Fieldwork)",
-                "",
-                "aws_account_checked",
-                expected_account_fingerprint=expected,
-                result="error",
-            )
+        chain = audit_trail.verify_trail(self.state.approval_trail)
+        if chain["status"] == audit_trail.STATUS_BROKEN:
+            self._stamp_account_check("error", attempt=attempt)
             raise aws_identity.AccountFingerprintError(
-                "Expected AWS account fingerprint uses hmac-sha256, but "
-                "VAULT_ENCRYPTION_KEY is not set so the caller account cannot "
-                "be verified."
+                "The approval trail does not verify, so the audit's expected AWS "
+                f"account cannot be relied on ({chain['detail']}) A changed "
+                "VAULT_ENCRYPTION_KEY also causes this."
             )
+        expected = self.expected_account_fingerprint()
+        prowler_path = os.environ.get("PROWLER_FINDINGS_PATH")
         if not expected and (
-            os.environ.get("PROWLER_FINDINGS_PATH")
+            prowler_path
             or (source == EvidenceSource.CLIENT and not may_go_to_a_model(source))
         ):
+            self._stamp_account_check("skipped", attempt=attempt)
             return
-        previous = self.state.aws_account_fingerprint
         try:
+            if (
+                expected.startswith("hmac-sha256:")
+                and derive_labelled_key(aws_identity.ACCOUNT_FINGERPRINT_KEY_LABEL)
+                is None
+            ):
+                raise aws_identity.AccountFingerprintError(
+                    "Expected AWS account fingerprint uses hmac-sha256, but "
+                    "VAULT_ENCRYPTION_KEY is not set so the caller account cannot "
+                    "be verified."
+                )
             observed = aws_identity.fetch_caller_account_fingerprint()
         except Exception as exc:
             redacted = redact_error_text(str(exc))
             if expected:
-                self._stamp_trail(
-                    "AWS account check (Fieldwork)",
-                    "",
-                    "aws_account_checked",
-                    expected_account_fingerprint=expected,
-                    result="error",
-                )
+                self._stamp_account_check("error", attempt=attempt)
                 raise aws_identity.AccountFingerprintError(
                     f"AWS account verification failed: {redacted}"
                 ) from exc
+            self._stamp_account_check("unavailable", attempt=attempt)
             logger.warning("AWS account fingerprint check skipped: %s", redacted)
             return
 
-        if expected:
+        if not expected:
+            if previous and observed != previous:
+                self._stamp_account_check("mismatch", observed, attempt=attempt)
+                raise aws_identity.AccountFingerprintError(
+                    f"AWS account fingerprint changed during Phase 2 retry: "
+                    f"expected {previous}, observed {observed}."
+                )
+            self._stamp_account_check("observed", observed, attempt=attempt)
+            return
+
+        try:
+            aws_identity.verify_account_fingerprint(expected, observed)
+        except Exception:
+            self._stamp_account_check("mismatch", observed, attempt=attempt)
+            raise
+        result = "matched"
+        if prowler_path:
             try:
-                aws_identity.verify_account_fingerprint(expected, observed)
+                scan = read_prowler_file(prowler_path)
+            except Exception as exc:
+                self._stamp_account_check("error", observed, attempt=attempt)
+                reason = getattr(exc, "strerror", None) or exc
+                raise aws_identity.AccountFingerprintError(
+                    "The account of the Prowler file (PROWLER_FINDINGS_PATH) cannot "
+                    f"be verified: {reason}"
+                ) from exc
+            try:
+                result = aws_identity.check_scanner_accounts(expected, scan)
             except Exception:
-                self._stamp_trail(
-                    "AWS account check (Fieldwork)",
-                    "",
-                    "aws_account_checked",
-                    expected_account_fingerprint=expected,
-                    aws_account_fingerprint=observed,
-                    result="mismatch",
+                self._stamp_account_check(
+                    "scanner_file_mismatch", observed, attempt=attempt
                 )
                 raise
-            result = "matched"
-        else:
-            result = "observed"
-
-        if attempt > 1 and previous and observed != previous:
-            self._stamp_trail(
-                "AWS account check (Fieldwork)",
-                "",
-                "aws_account_checked",
-                expected_account_fingerprint=expected,
-                aws_account_fingerprint=observed,
-                result="mismatch",
-            )
-            raise aws_identity.AccountFingerprintError(
-                f"AWS account fingerprint changed during Phase 2 retry: "
-                f"expected {previous}, observed {observed}."
-            )
-
-        self.state.aws_account_fingerprint = observed
-        if attempt == 1 or observed != previous:
-            extra = {"aws_account_fingerprint": observed, "result": result}
-            if expected:
-                extra["expected_account_fingerprint"] = expected
-            self._stamp_trail(
-                "AWS account check (Fieldwork)",
-                "",
-                "aws_account_checked",
-                **extra,
-            )
+        self._stamp_account_check(result, observed, attempt=attempt)
 
     def _run_crew_with_qa(
         self,

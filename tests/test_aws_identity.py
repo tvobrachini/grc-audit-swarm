@@ -8,6 +8,7 @@ import hmac
 import io
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -26,7 +27,7 @@ from api.exports import (
 from api.main import app
 from api.models import CreateSessionRequest, SessionDetail, SessionSummary
 from swarm.audit_flow import AuditFlow
-from swarm.evidence import derive_labelled_key
+from swarm.evidence import derive_labelled_key, redact_error_text
 from swarm.schema import (
     AuditFindingSchema,
     Control,
@@ -782,3 +783,447 @@ class TestApiAndExports:
         assert "aws_account_fingerprint" in SessionSummary.model_fields
         assert "expected_account_fingerprint" in SessionDetail.model_fields
         assert "aws_account_fingerprint" in SessionDetail.model_fields
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "findings"
+FIXTURE_ACCOUNT = "123456789012"
+
+
+@pytest.fixture
+def live(monkeypatch):
+    """Phase 2 against a (fake) real account, with client evidence allowed."""
+    monkeypatch.setenv("DEMO_MODE", "0")
+    monkeypatch.setenv("ALLOW_CLIENT_EVIDENCE_TO_LLM", "1")
+    monkeypatch.delenv("VAULT_ENCRYPTION_KEY", raising=False)
+    monkeypatch.delenv("PROWLER_FINDINGS_PATH", raising=False)
+
+
+def _run_phase_2(flow: AuditFlow, *accounts, qa=(True,), source="client") -> MagicMock:
+    """Run fieldwork. ``accounts``: what STS answers per attempt (ID or exception);
+    ``qa``: the QA verdict per attempt. Returns the crew builder."""
+    crews = [
+        MagicMock(
+            kickoff=MagicMock(
+                return_value=SimpleNamespace(
+                    tasks_output=[
+                        SimpleNamespace(
+                            name="eval_qa_gate_task",
+                            pydantic=SimpleNamespace(
+                                approved=ok, rejection_reason="Redo it"
+                            ),
+                        ),
+                        SimpleNamespace(
+                            name="execution_evaluation_task", pydantic=_sample_papers()
+                        ),
+                    ]
+                )
+            )
+        )
+        for ok in qa
+    ]
+    sts = MagicMock()
+    sts.get_caller_identity.side_effect = [
+        a if isinstance(a, Exception) else {"Account": a} for a in accounts
+    ]
+    build_crew = MagicMock(side_effect=crews)
+    with (
+        patch("swarm.audit_flow.collected_evidence_source", return_value=source),
+        patch("swarm.aws_identity.boto3.client", return_value=sts),
+        patch.object(flow, "_build_crew", build_crew),
+        patch.object(flow, "_evidence_rejection", return_value=None),
+        patch.object(flow, "_completeness_violations", return_value=[]),
+    ):
+        flow.generate_fieldwork()
+    return build_crew
+
+
+def _checks(flow: AuditFlow) -> list[dict[str, str]]:
+    return [
+        e for e in flow.state.approval_trail if e["action"] == "aws_account_checked"
+    ]
+
+
+def _results(flow: AuditFlow) -> list[str]:
+    return [e["result"] for e in _checks(flow)]
+
+
+def _observed(flow: AuditFlow) -> str:
+    from swarm.aws_identity import observed_account_fingerprint
+
+    return observed_account_fingerprint(flow.state.approval_trail)
+
+
+def _rework(flow: AuditFlow) -> None:
+    flow.return_for_rework(2, REVIEWER_1, "Again")
+    assert flow.state.status == AuditStatus.RUNNING_PHASE_2.value
+
+
+class TestValidationErrorsNeverEchoInput:
+    @pytest.mark.parametrize(
+        "path, kwargs, kind",
+        [
+            (
+                "",
+                {
+                    "json": {
+                        "theme": "T",
+                        "business_context": "C",
+                        "expected_account_id": int(TEST_ACCOUNT),
+                    }
+                },
+                "string_type",
+            ),
+            (
+                "",
+                {"json": {"theme": "T", "expected_account_id": TEST_ACCOUNT}},
+                "missing",
+            ),
+            (
+                "",
+                {
+                    "json": {
+                        "theme": "T",
+                        "business_context": "C",
+                        "expected_account_id": TEST_ACCOUNT + " " * 60,
+                    }
+                },
+                "string_too_long",
+            ),
+            (
+                "/with-document",
+                {
+                    "data": {
+                        "theme": "T",
+                        "business_context": "C",
+                        "expected_account_id": TEST_ACCOUNT + " " * 60,
+                    },
+                    "files": {"document": ("s.txt", b"text", "text/plain")},
+                },
+                "string_too_long",
+            ),
+            (
+                "/with-document",
+                {
+                    "data": {"expected_account_id": TEST_ACCOUNT},
+                    "files": {"document": ("s.txt", b"text", "text/plain")},
+                },
+                "missing",
+            ),
+            # A JSON body sent to the form endpoint.
+            (
+                "/with-document",
+                {"json": {"expected_account_id": int(TEST_ACCOUNT)}},
+                "missing",
+            ),
+        ],
+    )
+    def test_422_has_only_loc_msg_and_type(self, api_client, path, kwargs, kind):
+        resp = api_client.post(f"/api/sessions{path}", headers=AUTH_HEADERS, **kwargs)
+        assert resp.status_code == 422
+        assert TEST_ACCOUNT not in resp.text
+        detail = resp.json()["detail"]
+        assert kind in [e["type"] for e in detail]
+        assert all(set(e) == {"loc", "msg", "type"} for e in detail)
+
+    def test_client_chosen_key_is_redacted_in_the_message(self, api_client):
+        resp = api_client.post(
+            "/api/sessions/any/decisions",
+            headers=AUTH_HEADERS,
+            json={
+                "decision_type": "sign_off",
+                "subject_type": "finding",
+                "subject_id": "CTRL-01",
+                "rationale": "ok",
+                "values": {TEST_ACCOUNT: 1},
+            },
+        )
+        assert resp.status_code == 422
+        assert "values.[REDACTED] must be a string" in resp.text
+        assert TEST_ACCOUNT not in resp.text
+
+
+class TestObservedAccountComesFromTheTrail:
+    def test_edited_state_does_not_change_api_or_export(self, api_client):
+        from api.job_store import set_flow
+        from api.routers.sessions import _aws_account_fingerprint, _repo
+
+        body = api_client.post(
+            "/api/sessions",
+            headers=AUTH_HEADERS,
+            json={
+                "theme": "AWS",
+                "business_context": "Prod",
+                "prepared_by": PREPARER,
+            },
+        ).json()
+        sid = body["session_id"]
+        flow = _repo.load(sid).flow
+        flow.state.racm_plan = _sample_racm()
+        flow._stamp_account_check(
+            "observed", _expected_sha256_fp(TEST_ACCOUNT), attempt=1
+        )
+        flow.state.aws_account_fingerprint = _expected_sha256_fp(OTHER_ACCOUNT)
+        set_flow(sid, flow)
+
+        sealed = _expected_sha256_fp(TEST_ACCOUNT)
+        detail = api_client.get(f"/api/sessions/{sid}", headers=AUTH_HEADERS).json()
+        assert detail["aws_account_fingerprint"] == sealed
+        stored = {"state_snapshot": flow.state.model_dump(mode="json")}
+        assert _aws_account_fingerprint(stored, None) == sealed
+        xlsx = api_client.get(
+            f"/api/sessions/{sid}/export/racm.xlsx", headers=AUTH_HEADERS
+        )
+        assert xlsx.status_code == 200, xlsx.text
+        info = _xlsx_info_dict(xlsx.content)
+        assert info["Observed AWS account fingerprint"] == sealed
+
+    def test_later_run_that_cannot_check_hides_the_earlier_account(self, live):
+        flow = _flow_ready_for_phase_2()
+        _run_phase_2(flow, TEST_ACCOUNT)
+        assert _observed(flow) == _expected_sha256_fp(TEST_ACCOUNT)
+
+        _rework(flow)
+        _run_phase_2(flow, NoCredentialsError())
+        assert _results(flow) == ["observed", "unavailable"]
+        assert _observed(flow) == flow.state.aws_account_fingerprint == ""
+
+    def test_later_run_that_skips_the_check_hides_the_earlier_account(
+        self, live, monkeypatch
+    ):
+        flow = _flow_ready_for_phase_2()
+        _run_phase_2(flow, TEST_ACCOUNT)
+        _rework(flow)
+        monkeypatch.setenv(
+            "PROWLER_FINDINGS_PATH", str(FIXTURES / "prowler_ocsf_sample.json")
+        )
+        _run_phase_2(flow)
+        assert _results(flow) == ["observed", "skipped"]
+        assert _observed(flow) == ""
+
+    def test_later_demo_run_hides_the_earlier_account(self, live, monkeypatch):
+        flow = _flow_ready_for_phase_2()
+        _run_phase_2(flow, TEST_ACCOUNT)
+        _rework(flow)
+        monkeypatch.setenv("DEMO_MODE", "1")
+        _run_phase_2(flow)
+        assert _results(flow) == ["observed", "skipped"]
+        assert _observed(flow) == ""
+
+    def test_retry_is_not_compared_with_an_earlier_run(self, live):
+        flow = _flow_ready_for_phase_2()
+        _run_phase_2(flow, OTHER_ACCOUNT)
+        _rework(flow)
+        _run_phase_2(flow, NoCredentialsError(), TEST_ACCOUNT, qa=(False, True))
+        assert flow.state.status == AuditStatus.WAITING_HUMAN_GATE_2.value
+        assert _results(flow) == ["observed", "unavailable", "observed"]
+        assert _observed(flow) == _expected_sha256_fp(TEST_ACCOUNT)
+
+    def test_account_that_changes_within_a_run_stops_it(self, live):
+        flow = _flow_ready_for_phase_2()
+        crew = _run_phase_2(flow, TEST_ACCOUNT, OTHER_ACCOUNT, qa=(False, True))
+        assert flow.state.status == AuditStatus.ERROR_PHASE_2.value
+        assert crew.call_count == 1
+        assert _results(flow) == ["observed", "mismatch"]
+        assert _observed(flow) == ""
+
+    def test_retry_with_the_same_outcome_adds_no_entry(self, live):
+        flow = _flow_ready_for_phase_2(expected_fp=_expected_sha256_fp(TEST_ACCOUNT))
+        _run_phase_2(flow, TEST_ACCOUNT, TEST_ACCOUNT, qa=(False, True))
+        assert _results(flow) == ["matched"]
+
+
+class TestScannerFileAccount:
+    def _bound(self) -> AuditFlow:
+        return _flow_ready_for_phase_2(expected_fp=_expected_sha256_fp(FIXTURE_ACCOUNT))
+
+    @pytest.mark.parametrize(
+        "name", ["prowler_ocsf_sample.json", "prowler_legacy_sample.json"]
+    )
+    def test_file_from_the_expected_account_matches(self, live, monkeypatch, name):
+        monkeypatch.setenv("PROWLER_FINDINGS_PATH", str(FIXTURES / name))
+        flow = self._bound()
+        crew = _run_phase_2(flow, FIXTURE_ACCOUNT)
+        assert _results(flow) == ["matched"]
+        crew.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "name, path",
+        [
+            ("prowler_ocsf_sample.json", ("cloud", "account", "uid")),
+            ("prowler_legacy_sample.json", ("AccountId",)),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "account, result",
+        [
+            (OTHER_ACCOUNT, "scanner_file_mismatch"),
+            ("not-an-aws-account", "scanner_file_mismatch"),
+            (None, "credentials_only"),
+        ],
+    )
+    def test_one_finding_decides(
+        self, live, monkeypatch, tmp_path, caplog, name, path, account, result
+    ):
+        records = json.loads((FIXTURES / name).read_text())
+        target = records[1]
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = account
+        file = tmp_path / "scan.json"
+        file.write_text(json.dumps(records))
+        monkeypatch.setenv("PROWLER_FINDINGS_PATH", str(file))
+        flow = self._bound()
+        crew = _run_phase_2(flow, FIXTURE_ACCOUNT)
+
+        assert _results(flow) == [result]
+        assert _observed(flow) == ""
+        if account is None:
+            crew.assert_called_once()
+        else:
+            crew.assert_not_called()
+            assert flow.state.status == AuditStatus.ERROR_PHASE_2.value
+            assert "not from the expected AWS account" in (
+                flow.state.qa_rejection_reason or ""
+            )
+        text = json.dumps(flow.state.model_dump(mode="json")) + caplog.text
+        assert OTHER_ACCOUNT not in text
+        assert FIXTURE_ACCOUNT not in text
+
+    @pytest.mark.parametrize("name", ["missing.json", "prowler_malformed.json"])
+    def test_file_that_cannot_be_read_fails_closed(self, live, monkeypatch, name):
+        monkeypatch.setenv("PROWLER_FINDINGS_PATH", str(FIXTURES / name))
+        flow = self._bound()
+        crew = _run_phase_2(flow, FIXTURE_ACCOUNT)
+        crew.assert_not_called()
+        assert _results(flow) == ["error"]
+        assert flow.state.status == AuditStatus.ERROR_PHASE_2.value
+
+    def test_security_hub_summary_counts_accounts_without_naming_them(self):
+        from swarm.tools.findings_checks import (
+            build_securityhub_summary,
+            parse_asff_records,
+        )
+
+        records = json.loads((FIXTURES / "securityhub_asff_sample.json").read_text())
+        records[0]["AwsAccountId"] = OTHER_ACCOUNT
+        text = build_securityhub_summary(
+            parse_asff_records(records), filters={}, truncated=False
+        )
+        assert "Distinct AWS accounts named in these findings: 2" in text.split("\n")
+
+
+class TestAutomatedEntries:
+    def test_entry_is_marked_system_and_verifies(self, live):
+        fp = _expected_sha256_fp(TEST_ACCOUNT)
+        flow = _flow_ready_for_phase_2(expected_fp=fp)
+        _run_phase_2(flow, TEST_ACCOUNT)
+        entry = _checks(flow)[0]
+        assert set(entry) == {
+            "gate",
+            "human",
+            "timestamp",
+            "action",
+            "identity_source",
+            "result",
+            "expected_account_fingerprint",
+            "aws_account_fingerprint",
+            "hash_alg",
+            "prev_hash",
+            "entry_hash",
+        }
+        assert (entry["human"], entry["identity_source"]) == ("", "system")
+        assert flow.verify_trail()["ok"] is True
+
+        ctx = ExportContext(session_id="s", session_name="n", status="COMPLETED")
+        doc = oscal_json(
+            _sample_report(),
+            _sample_papers(),
+            _sample_racm(),
+            flow.state.approval_trail,
+            ctx,
+            theme="AWS IAM",
+        ).decode()
+        assert "aws_account_checked by system" in doc
+        assert "by unknown" not in doc
+
+    def test_no_reviewer_action_can_claim_to_be_the_system(self):
+        with pytest.raises(ValueError, match="identity_source"):
+            AuditFlow().record_preparer(PREPARER, identity_source="system")
+
+    def test_failed_save_after_a_check_still_ends_in_error(self, live):
+        from api.routers.sessions import _reviewer_entries, _stop_phase
+
+        flow = _flow_ready_for_phase_2()
+        entries = _reviewer_entries(flow)
+        _run_phase_2(flow, TEST_ACCOUNT)
+        with patch("api.routers.sessions._repo"):
+            _stop_phase("sid", flow, 2, "not saved", entries)
+        assert flow.state.status == AuditStatus.ERROR_PHASE_2.value
+
+
+class TestTrailAndKey:
+    @pytest.mark.parametrize("edit", ["remove", "blank"])
+    def test_changed_trail_cannot_unbind_an_audit(self, live, edit):
+        flow = _flow_ready_for_phase_2(expected_fp=_expected_sha256_fp(TEST_ACCOUNT))
+        assert flow.state.approval_trail[0]["action"] == "audit_created"
+        if edit == "remove":
+            del flow.state.approval_trail[0]
+        else:
+            flow.state.approval_trail[0]["expected_account_fingerprint"] = ""
+        flow.state.expected_account_fingerprint = ""
+        crew = _run_phase_2(flow, OTHER_ACCOUNT)
+        crew.assert_not_called()
+        assert flow.state.status == AuditStatus.ERROR_PHASE_2.value
+        assert _results(flow) == ["error"]
+        assert "does not verify" in (flow.state.qa_rejection_reason or "")
+
+    @pytest.mark.parametrize("new_key", [None, "x"])
+    def test_replaced_or_removed_key_stops_a_bound_audit(
+        self, live, monkeypatch, new_key
+    ):
+        monkeypatch.setenv("VAULT_ENCRYPTION_KEY", TEST_KEY_B64)
+        flow = _flow_ready_for_phase_2(expected_fp=_expected_hmac_fp(TEST_ACCOUNT))
+        if new_key:
+            other = base64.urlsafe_b64encode(new_key.encode() * 32).decode("ascii")
+            monkeypatch.setenv("VAULT_ENCRYPTION_KEY", other)
+        else:
+            monkeypatch.delenv("VAULT_ENCRYPTION_KEY")
+        crew = _run_phase_2(flow, TEST_ACCOUNT)
+        crew.assert_not_called()
+        assert _results(flow) == ["error"]
+        assert "VAULT_ENCRYPTION_KEY" in (flow.state.qa_rejection_reason or "")
+
+    def test_mismatch_mentions_a_changed_key(self):
+        from swarm.aws_identity import (
+            AccountFingerprintError,
+            verify_account_fingerprint,
+        )
+
+        with pytest.raises(AccountFingerprintError, match="KEY changed since"):
+            verify_account_fingerprint(
+                "hmac-sha256:" + "a" * 16, "hmac-sha256:" + "b" * 16
+            )
+        with pytest.raises(AccountFingerprintError) as plain:
+            verify_account_fingerprint("sha256:" + "a" * 16, "sha256:" + "b" * 16)
+        assert "KEY" not in str(plain.value)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("saw sha256:ab123456789012cd.", None),
+        ("saw hmac-sha256:123456789012abcd", None),
+        # Anything that is not exactly a fingerprint is still redacted.
+        ("sha256:123456789012", "sha256:[REDACTED]"),
+        ("sha256:123456789012ab", "sha256:[REDACTED]ab"),
+        ("sha256:ab123456789012cdef", "sha256:ab[REDACTED]cdef"),
+        ("ab123456789012cd", "ab[REDACTED]cd"),  # pragma: allowlist secret
+        ("sha256:1234-5678-9012ab", "sha256:[REDACTED]ab"),
+        (
+            "sha256:ab123456789012cd 123456789012",
+            "sha256:ab123456789012cd [REDACTED]",
+        ),
+    ],
+)
+def test_error_text_keeps_whole_fingerprints_only(text, expected):
+    assert redact_error_text(text) == (expected or text)

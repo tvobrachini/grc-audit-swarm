@@ -29,6 +29,7 @@ classification, not an audit deficiency rating.
 from __future__ import annotations
 
 import json
+import os
 import re
 import unicodedata
 from collections import Counter
@@ -39,6 +40,7 @@ from typing import Any
 # network input, but it is still untrusted (it may be edited, stale, or from
 # a compromised pipeline) and its size bounds the parsing and prompt work.
 MAX_PROWLER_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_PROWLER_PATH_LENGTH = 4096
 
 # How many individual findings are listed verbatim in the summary text before
 # it switches to "see counts above" — keeps the text the agent quotes from
@@ -200,6 +202,9 @@ class NormalizedFinding:
     status_detail: str
     compliance: list[str] = field(default_factory=list)
     extra_resources: int = 0  # resources beyond the first, if any
+    # Raw account ID, only to compare with an audit's expected account: never
+    # put it in a summary, log or error.
+    account_id: str | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -219,6 +224,7 @@ class NormalizedSecurityHubFinding:
     description: str
     related_requirements: list[str] = field(default_factory=list)
     extra_resources: int = 0
+    account_id: str | None = field(default=None, repr=False)  # raw: only counted
 
 
 # ─── Prowler ──────────────────────────────────────────────────────────────────
@@ -301,6 +307,10 @@ def _normalize_ocsf_record(rec: dict) -> NormalizedFinding:
         status_detail=status_detail,
         compliance=_flatten_compliance(unmapped.get("compliance")),
         extra_resources=max(0, len(resources) - 1),
+        account_id=_clean_optional(
+            _dict_field(_dict_field(rec, "cloud"), "account").get("uid"),
+            _TRUNCATE_SHORT,
+        ),
     )
 
 
@@ -320,6 +330,7 @@ def _normalize_legacy_record(rec: dict) -> NormalizedFinding:
         resource_uid=_clean_optional(resource_uid, _TRUNCATE_RESOURCE),
         status_detail=clean_field(rec.get("StatusExtended") or ""),
         compliance=_flatten_compliance(rec.get("Compliance")),
+        account_id=_clean_optional(rec.get("AccountId"), _TRUNCATE_SHORT),
     )
 
 
@@ -373,6 +384,23 @@ class ProwlerParseResult:
     errors: list[str]
     tool_version: str | None
     generated_at: str | None
+
+
+def read_prowler_file(path: str) -> ProwlerParseResult:
+    """Read and parse the findings file at ``path`` (``PROWLER_FINDINGS_PATH``).
+
+    Raises :class:`FindingsImportError`, or ``OSError`` if it cannot be read.
+    """
+    if len(path) > MAX_PROWLER_PATH_LENGTH:
+        raise FindingsImportError("configured path is implausibly long.")
+    if not path.lower().endswith(".json"):
+        raise FindingsImportError(
+            "PROWLER_FINDINGS_PATH must "
+            "point to a .json file (Prowler's JSON or OCSF-JSON output)."
+        )
+    check_prowler_file_size(os.path.getsize(path))
+    with open(path, "r", encoding="utf-8") as f:
+        return parse_prowler_findings(f.read())
 
 
 def parse_prowler_findings(raw_text: str) -> ProwlerParseResult:
@@ -669,6 +697,7 @@ def _normalize_asff_record(rec: dict) -> NormalizedSecurityHubFinding:
         description=clean_field(rec.get("Description") or ""),
         related_requirements=related_requirements,
         extra_resources=max(0, len(resources) - 1),
+        account_id=_clean_optional(rec.get("AwsAccountId"), _TRUNCATE_SHORT),
     )
 
 
@@ -727,6 +756,9 @@ def build_securityhub_summary(
             [f.compliance_status for f in result.findings],
             result.errors,
         ),
+        # An aggregator account also returns its member accounts' findings.
+        "Distinct AWS accounts named in these findings: "
+        f"{len({f.account_id for f in result.findings if f.account_id})}",
         "",
         "Findings:",
     ]

@@ -31,6 +31,7 @@ from api.exports import (
 )
 from api.job_store import get_flow, session_lock
 from api.routers.sessions import _repo, _require_session
+from swarm import aws_identity
 from swarm.audit_flow import AuditFlow
 from swarm.session_manager import get_trail_anchor
 from swarm.trail import TAMPER_STATUSES
@@ -86,7 +87,9 @@ def _load(session_id: str) -> tuple[AuditFlow, ExportContext, dict[str, Any]]:
         approvals=flow.approvals_in_force(),
         audit_period=flow.audit_period(),
         expected_account_fingerprint=flow.expected_account_fingerprint(),
-        aws_account_fingerprint=flow.state.aws_account_fingerprint,
+        aws_account_fingerprint=aws_identity.observed_account_fingerprint(
+            flow.state.approval_trail
+        ),
         self_review=flow.self_review_enabled(),
         self_review_reason=flow.self_review_reason(),
     )

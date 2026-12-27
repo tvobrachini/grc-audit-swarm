@@ -76,7 +76,7 @@ from swarm.schema import (
     RiskControlMatrixSchema,
     WorkingPaperSchema,
 )
-from swarm.trail import cancelled_approvals
+from swarm.trail import SYSTEM_IDENTITY_SOURCE, cancelled_approvals
 
 OSCAL_VERSION = "1.2.1"
 PROJECT_NS = "https://github.com/tvobrachini/grc-audit-swarm/ns/oscal"
@@ -1170,7 +1170,9 @@ def _build_assessment_log(
             prefixes.append("[SUPERSEDED]")
         if is_cancelled:
             prefixes.append("[WITHDRAWN / CANCELLED]")
-        header = f"{action or 'action'} by {human or 'unknown'}"
+        automated = e.get("identity_source") == SYSTEM_IDENTITY_SOURCE
+        actor = human or ("system" if automated else "unknown")
+        header = f"{action or 'action'} by {actor}"
         if prefixes:
             header = f"{' '.join(prefixes)} {header}"
         entry["description"] = ctx.markup("\n\n".join([header, *details]))

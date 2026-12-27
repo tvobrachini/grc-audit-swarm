@@ -78,7 +78,7 @@ from swarm.session_manager import (
     save_session,
 )
 from swarm.state.repository import FlowRepository
-from swarm.trail import verify_trail
+from swarm.trail import SYSTEM_IDENTITY_SOURCE, verify_trail
 
 logger = logging.getLogger(__name__)
 
@@ -223,11 +223,14 @@ def _expected_account_fingerprint(data: dict[str, Any], flow: AuditFlow | None) 
 
 
 def _aws_account_fingerprint(data: dict[str, Any], flow: AuditFlow | None) -> str:
-    """Observed AWS account fingerprint from the live flow or snapshot."""
+    """Observed AWS account fingerprint, from the trail and never from the
+    editable ``aws_account_fingerprint`` beside it."""
     if flow is not None:
-        return flow.state.aws_account_fingerprint
+        return aws_identity.observed_account_fingerprint(flow.state.approval_trail)
     snapshot = data.get("state_snapshot") or {}
-    return str(snapshot.get("aws_account_fingerprint") or "")
+    return aws_identity.observed_account_fingerprint(
+        snapshot.get("approval_trail") or []
+    )
 
 
 def _build_summary(session_id: str, data: dict[str, Any]) -> SessionSummary:
@@ -469,7 +472,7 @@ def _run_phase(session_id: str, job_id: str, phase: int) -> None:
         return
     running_status, method_name, artifact = _PHASE_SPEC[phase]
     started = flow.state.status == running_status
-    entries = len(flow.state.approval_trail)
+    entries = _reviewer_entries(flow)
     try:
         push_event(session_id, {"type": "status", "status": running_status})
         flow.save_running = lambda: _save_running(session_id, flow)
@@ -522,16 +525,24 @@ def _save_running(session_id: str, flow: AuditFlow) -> None:
             raise LookupError("the audit is no longer stored")
 
 
+def _reviewer_entries(flow: AuditFlow) -> int:
+    """Trail entries not written by the phase job itself."""
+    return sum(
+        e.get("identity_source") != SYSTEM_IDENTITY_SOURCE
+        for e in flow.state.approval_trail
+    )
+
+
 def _stop_phase(
     session_id: str, flow: AuditFlow, phase: int, reason: str, entries: int
 ) -> None:
     """Move a phase whose job failed to ERROR_PHASE_n and save it.
 
-    ``entries`` is the trail length when the job started. A longer trail means
+    ``entries`` is ``_reviewer_entries`` when the job started. More of them means
     a reviewer already acted on the result, which saved it: nothing to stop.
     """
     with session_lock(session_id):
-        if len(flow.state.approval_trail) != entries:
+        if _reviewer_entries(flow) != entries:
             return
         if flow.state.status != f"ERROR_PHASE_{phase}":
             # The run may have finished; unsaved, it counts as still running.
@@ -832,7 +843,7 @@ def _create_and_launch(
         self_review=flow.self_review_enabled(),
         self_review_reason=flow.self_review_reason(),
         expected_account_fingerprint=flow.expected_account_fingerprint(),
-        aws_account_fingerprint=flow.state.aws_account_fingerprint,
+        aws_account_fingerprint=_aws_account_fingerprint({}, flow),
     )
 
 

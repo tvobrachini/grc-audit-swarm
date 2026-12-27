@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import boto3
@@ -25,6 +26,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from swarm.evidence import derive_labelled_key
 from swarm.tools.aws_checks import describe_error
+from swarm.tools.findings_checks import ProwlerParseResult
 
 # Purpose-specific domain separation label for deriving the HMAC key from
 # VAULT_ENCRYPTION_KEY (same pattern as swarm.trail / swarm.evidence).
@@ -160,11 +162,18 @@ def verify_account_fingerprint(expected: str, observed: str) -> None:
             )
         raise AccountFingerprintError(
             f"AWS account fingerprint algorithm mismatch: expected {exp_alg} "
-            f"({exp}), observed {obs_alg} ({obs})."
+            f"({exp}), observed {obs_alg} ({obs}). The expected one was made "
+            "without VAULT_ENCRYPTION_KEY, which is set now."
         )
     if not hmac.compare_digest(obs, exp):
         raise AccountFingerprintError(
             f"AWS account fingerprint mismatch: expected {exp}, observed {obs}."
+            + (
+                " A VAULT_ENCRYPTION_KEY changed since the audit was created also "
+                "causes this."
+                if exp_alg == "hmac-sha256"
+                else ""
+            )
         )
 
 
@@ -193,3 +202,51 @@ def fetch_caller_account_fingerprint(sts_client: Any = None) -> str:
             "STS GetCallerIdentity returned no valid AWS account ID."
         )
     return account_fingerprint(account)
+
+
+def check_scanner_accounts(expected: str, scan: ProwlerParseResult) -> str:
+    """Result of comparing a Prowler file's findings with the expected account.
+
+    ``matched`` if every finding names that account, ``credentials_only`` if some
+    name none. The caller's credentials say nothing about whose file it is.
+
+    Raises:
+        AccountFingerprintError: if a finding names anything else.
+    """
+    accounts = [f.account_id for f in scan.findings]
+    others = 0
+    for account in accounts:
+        if account is None:
+            continue
+        if not _RAW_ACCOUNT_ID_RE.fullmatch(account) or not hmac.compare_digest(
+            account_fingerprint(account), expected
+        ):
+            others += 1
+    if others:
+        raise AccountFingerprintError(
+            f"{others} of {len(accounts)} findings in the Prowler file "
+            "(PROWLER_FINDINGS_PATH) are not from the expected AWS account."
+        )
+    return "matched" if accounts and None not in accounts else "credentials_only"
+
+
+def latest_account_check(trail: Iterable[Mapping[str, Any]]) -> Mapping[str, Any]:
+    """The newest ``aws_account_checked`` entry, or an empty mapping."""
+    latest: Mapping[str, Any] = {}
+    for e in trail:
+        if e.get("action") == "aws_account_checked":
+            latest = e
+    return latest
+
+
+def observed_account_fingerprint(trail: Iterable[Mapping[str, Any]]) -> str:
+    """The account the current fieldwork evidence came from ("" if not established).
+
+    Only the newest check counts, and only if it passed for all the evidence it
+    covers: after a mismatch, a check that could not run, or ``credentials_only``
+    this is empty, and the entry itself says why.
+    """
+    latest = latest_account_check(trail)
+    if latest.get("result") not in ("matched", "observed"):
+        return ""
+    return str(latest.get("aws_account_fingerprint") or "")
