@@ -99,11 +99,33 @@ _PASSING_VERDICTS = {"PASS", "NOT_PUBLIC"}
 
 # A record read in the audit's AWS regions has one section per region: this
 # header, then what the tool returned there. No value can start a line, so none
-# can imitate a header or a section's own Verdict.
+# can imitate a header or a top-level Verdict.
 _REGION_HEADER_RE = re.compile(r"^=== Region: \S+ ===$", re.MULTILINE)
-_REGION_VERDICT_RE = re.compile(r'^  "Verdict": "(\w+)"', re.MULTILINE)
+_TOP_VERDICT_RE = re.compile(r'^  "Verdict": "(\w+)"', re.MULTILINE)
 # The KMS result of a region that was read and has no key to test.
 _NO_KEYS_RE = re.compile(r'^    "evaluated_keys": 0\b', re.MULTILINE)
+# The root summary has one Verdict for two controls, root MFA and root access
+# keys: its values, and what each is when its control passes.
+_ROOT_SUMMARY_TOOL = "get_root_account_summary"
+_ROOT_PASSING_VALUES = {
+    "AccountMFAEnabled": "1",
+    "RootMFAStatus": "Enabled",
+    "AccountAccessKeysPresent": "0",
+}
+
+# Tools whose records hold scanner findings; older ones have no ``quote_rule``.
+_SCANNER_TOOLS = (
+    "import_prowler_findings",
+    "import_prowler_findings_file",
+    "get_securityhub_findings",
+)
+# A line of one finding starts with its status ("- " in older records). Totals
+# start with a count ("[1 FAIL]"). The second group marks a finding's extra line
+# of compliance mappings, which does not say what was checked.
+_SCANNER_LINE_RE = re.compile(
+    r"\s*(?:- )?\[([A-Z_]+)\] (compliance: |related requirements: )?"
+)
+_PASSING_SCANNER_STATUSES = {"PASS", "PASSED"}
 
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1314,7 +1336,7 @@ def _regions_objection(quote: str, payload: str) -> str | None:
     not_tested = []
     for start, end in zip(starts, [*starts[1:], len(payload)], strict=True):
         section = payload[start:end]
-        found = _REGION_VERDICT_RE.search(section)
+        found = _TOP_VERDICT_RE.search(section)
         verdict = found[1] if found else "UNKNOWN"
         if verdict in _PASSING_VERDICTS:
             continue
@@ -1329,33 +1351,62 @@ def _regions_objection(quote: str, payload: str) -> str | None:
     return None
 
 
+def _scanner_objection(quote: str, payload: str, record: dict[str, Any]) -> str | None:
+    """Why a quote of scanner findings supports no pass, or None: it needs a
+    finding that passed, and none with another status.
+
+    The lines it is on are read whole: in older records part of a line verifies.
+    """
+    lines = payload.split("\n")
+    for first, last in _quote_lines(quote, payload, record):
+        passed = False
+        for line in lines[first - 1 : last]:
+            found = _SCANNER_LINE_RE.match(line)
+            if found and found[1] not in _PASSING_SCANNER_STATUSES:
+                return f"quotes a scanner finding with the status {found[1]}"
+            passed = passed or (found is not None and not found[2])
+        if not passed:
+            return (
+                "quotes no scanner finding that passed, only a title, a total, "
+                "a note or a list of requirements"
+            )
+    return None
+
+
 def pass_objection(
     vault_id: str, quote: str, *, session_id: str | None = None
 ) -> str | None:
     """Why the record and quote cannot support a "No exception", or None.
 
     Whether the quote verifies is a separate check (:func:`unverified_findings`).
-    A record that does not say how complete its collection was is not judged.
+    A record that does not say how complete its collection was is not judged,
+    unless it holds scanner findings.
 
     * A record that is not complete supports no pass, whatever is quoted: code
       cannot tell whether the denied read is the one the control needed.
-    * From a complete one, the quote has to show a tested value and no Verdict
-      other than a passing one. If it covers several regions, see
-      :func:`_regions_objection`. Its ``regions`` have to match the sections of
-      its text.
-    * From a complete record of scanner findings, which has no fields, any
-      whole line will do, as in one without a status, but no region header.
+    * Nor does one with a top-level Verdict other than a passing one, except a
+      root summary: there the quote must not show the value that fails. If it
+      covers several regions, see :func:`_regions_objection`. Its ``regions``
+      have to match the sections of its text.
+    * The quote has to show a tested value and no Verdict other than a passing
+      one.
+    * From scanner findings, which have no fields, see :func:`_scanner_objection`.
+      A region header is refused.
     """
     status = collection_status(vault_id, session_id=session_id)
-    if status is None:
-        return None
-    if status != "complete":
+    if status not in (None, "complete"):
         return f"cites a record whose collection was {status}"
     verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
     if verified is None or not quote.strip():
         return None
     payload, record = verified
-    metadata = record["metadata"]
+    metadata = record.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    tool = metadata.get("tool")
+    scanner = metadata.get("quote_rule") == WHOLE_LINES or tool in _SCANNER_TOOLS
+    if status is None and not scanner:
+        return None
     regions = metadata.get("regions", [])
     if (
         not isinstance(regions, list)
@@ -1363,20 +1414,27 @@ def pass_objection(
         or len(regions) != len(_REGION_HEADER_RE.findall(payload))
     ):
         return "cites a record whose AWS regions do not match its text"
-    if metadata.get("quote_rule") == WHOLE_LINES:
+    if scanner:
         if any(_REGION_HEADER_RE.match(line.strip()) for line in quote.split("\n")):
             return "quotes a region header, which shows no tested value"
-        return None
+        return _scanner_objection(quote, payload, record)
     if len(regions) > 1:
         objection = _regions_objection(quote, payload)
         if objection:
             return objection
+    elif tool != _ROOT_SUMMARY_TOOL:
+        found = _TOP_VERDICT_RE.search(payload)
+        if found and found[1] not in _PASSING_VERDICTS:
+            return f"cites a record with the Verdict {found[1]}"
     places = list(_quoted_fields(quote, payload))
     for key, value, shown in (field for fields in places for field in fields):
         verdict = value.strip('", ')
         if key == "Verdict" and re.search(r"\w", shown):
             if verdict not in _PASSING_VERDICTS:
                 return f"quotes the Verdict {verdict}"
+        if tool == _ROOT_SUMMARY_TOOL and re.search(r"\w", shown):
+            if verdict != _ROOT_PASSING_VALUES.get(key, verdict):
+                return f"quotes {key} {verdict}, which does not pass"
     if not all(
         any(_shows_a_tested_value(key, shown) for key, _, shown in fields)
         for fields in places

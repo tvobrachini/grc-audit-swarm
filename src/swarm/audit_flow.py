@@ -200,7 +200,8 @@ _UNSUPPORTED_PASS_REJECTION = (
     "Deterministic evidence check failed: {reasons}. If part of the collection "
     "failed, no other quote from that record helps: conclude 'Not tested', or "
     "'Exception' if a value that was read shows one. From a complete record, "
-    "quote the value that was tested."
+    "quote a tested value or a scanner finding that passed; if what was read "
+    "fails the control, conclude 'Exception'."
 )
 
 

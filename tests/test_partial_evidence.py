@@ -9,7 +9,7 @@ import json
 import os
 import re
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -40,8 +40,9 @@ from swarm.evidence import (
     unverified_findings,
 )
 from swarm.schema import AuditFindingSchema, WorkingPaperSchema
-from swarm.tools import aws_tools
+from swarm.tools import aws_tools, findings_tools
 from swarm.tools.aws_checks import BPA_FLAGS
+from swarm.tools.findings_checks import _ASFF_STATUSES, _PROWLER_STATUSES
 from swarm.trail import verify_trail
 
 SID = "5f0c1c1e-0000-4000-8000-000000000001"
@@ -515,6 +516,246 @@ class TestQuoteOnACompleteRecord:
         assert BUCKET not in record["raw_payload"]
         assert "no tested value" in _refusal(record, NAME_ONLY)
         assert _refusal(record, '"Verdict": "NOT_PUBLIC"') == ""
+
+
+def _read(tool, reads):
+    """The complete record of a tool where the account answers with ``reads``."""
+    account = _Account()
+    account.READS = account.READS | reads
+    with patch.object(aws_tools, "_boto_client", return_value=account):
+        output = getattr(aws_tools, tool).run("")
+    record = json.loads(Path(_record_path({"vault_id": output[10:46]})).read_text())
+    assert record["metadata"]["collection_status"] == "complete"
+    return record
+
+
+def _accepted_lines(record):
+    """The lines of a record that support a "No exception", and the whole of it."""
+    payload = record["raw_payload"]
+    findings = {
+        quote: _papers(record, quote).findings
+        for quote in {payload, *payload.split("\n")}
+        if quote.strip()
+    }
+    return {
+        quote.strip()
+        for quote, found in findings.items()
+        if not unverified_findings(found) and not unsupported_passes(found)
+    }
+
+
+_OLD_KEY = {
+    "AccessKeyId": "AKIAEXAMPLE",
+    "Status": "Active",
+    "CreateDate": datetime.now(UTC) - timedelta(days=400),
+}
+
+
+class TestRecordWhoseVerdictDoesNotPass:
+    @pytest.mark.parametrize(
+        ("tool", "reads", "verdict"),
+        [
+            (
+                "get_access_key_age",
+                {"list_access_keys": {"AccessKeyMetadata": [_OLD_KEY]}},
+                "FAIL",
+            ),
+            (
+                "get_cloudtrail_trails",
+                {"get_trail_status": {"IsLogging": False}},
+                "FAIL",
+            ),
+            ("get_cloudtrail_trails", {"describe_trails": {}}, "FAIL"),
+            (
+                "get_kms_key_rotation",
+                {"get_key_rotation_status": {"KeyRotationEnabled": False}},
+                "FAIL",
+            ),
+            ("get_kms_key_rotation", {"list_keys": {"Keys": []}}, "UNKNOWN"),
+            (
+                "get_guardduty_detectors",
+                {"get_detector": {"Status": "DISABLED"}},
+                "FAIL",
+            ),
+            (
+                "get_guardduty_detectors",
+                {"get_detector": {"Status": "SUSPENDED"}},
+                "UNKNOWN",
+            ),
+            (
+                "get_iam_access_analyzer",
+                {"list_findings": {"findings": [{"id": "f"}]}},
+                "FAIL",
+            ),
+            ("get_iam_access_analyzer", {"list_analyzers": {}}, "FAIL"),
+        ],
+    )
+    def test_no_quote_supports_a_pass(self, tool, reads, verdict):
+        record = _read(tool, reads)
+        assert f'\n  "Verdict": "{verdict}"' in record["raw_payload"]
+        assert _accepted_lines(record) == set()
+
+    def test_gate_2_names_the_verdict(self):
+        reads = {"get_key_rotation_status": {"KeyRotationEnabled": False}}
+        record = _read("get_kms_key_rotation", reads)
+        refusal = _refusal(record, '"KeyRotationEnabled": false')
+        assert "CTRL-01: the 'No exception' cites a record with the Verdict" in refusal
+        assert _refusal(record, '"KeyRotationEnabled": false', tod="Ineffective") == ""
+
+    def test_one_scoped_region_is_judged_the_same(self):
+        account = _Account()
+        account.READS = account.READS | {"get_detector": {"Status": "DISABLED"}}
+        with (
+            patch.object(aws_tools, "_boto_client", return_value=account),
+            aws_tools.aws_regions_context(["sa-east-1"]),
+        ):
+            output = aws_tools.get_guardduty_detectors.run("")
+        path = Path(_record_path({"vault_id": output[10:46]}))
+        assert _accepted_lines(json.loads(path.read_text())) == set()
+
+    @pytest.mark.parametrize(
+        ("mfa", "keys", "accepted"),
+        [
+            (0, 0, {'"AccountAccessKeysPresent": 0,'}),
+            (1, 2, {'"AccountMFAEnabled": 1,', '"RootMFAStatus": "Enabled",'}),
+            (0, 1, set()),
+        ],
+    )
+    def test_root_summary_supports_only_the_control_that_passes(
+        self, mfa, keys, accepted
+    ):
+        """One Verdict over two controls: root MFA and root access keys."""
+        summary = {"AccountMFAEnabled": mfa, "AccountAccessKeysPresent": keys}
+        record = _read(
+            "get_root_account_summary", {"get_account_summary": {"SummaryMap": summary}}
+        )
+        assert '"Verdict": "FAIL"' in record["raw_payload"]
+        assert _accepted_lines(record) == accepted
+
+    def test_root_summary_quote_with_a_failing_value(self):
+        summary = {"AccountMFAEnabled": 0, "AccountAccessKeysPresent": 0}
+        record = _read(
+            "get_root_account_summary", {"get_account_summary": {"SummaryMap": summary}}
+        )
+        both = '"AccountAccessKeysPresent": 0,\n  "RootMFAStatus": "Disabled"'
+        assert "quotes RootMFAStatus Disabled" in _refusal(record, both)
+
+
+def _prowler_record(tmp_path, monkeypatch, findings, form="ocsf"):
+    """The record of a Prowler file with these (check, status) findings."""
+    if form == "ocsf":
+        data = [
+            {
+                "metadata": {"event_code": check},
+                "status_code": status,
+                "severity": "low",
+                "unmapped": {"compliance": {"CIS-1.4": ["2.1.1"]}},
+            }
+            for check, status in findings
+        ]
+    else:
+        data = [
+            {
+                "CheckID": check,
+                "Status": status,
+                "Severity": "low",
+                "Compliance": {"CIS-1.4": ["2.1.1"]},
+            }
+            for check, status in findings
+        ]
+    path = tmp_path / "prowler.json"
+    path.write_text(json.dumps(data))
+    monkeypatch.setenv("PROWLER_FINDINGS_PATH", str(path))
+    output = findings_tools.import_prowler_findings.run("")
+    return json.loads(Path(_record_path({"vault_id": output[10:46]})).read_text())
+
+
+def _security_hub_record(statuses, regions):
+    findings = [
+        {
+            "Id": f"finding-{i}",
+            "GeneratorId": "cis-1.1",
+            "Compliance": {
+                "Status": status,
+                "RelatedRequirements": ["CIS AWS Foundations 1.1"],
+            },
+        }
+        for i, status in enumerate(statuses)
+    ]
+    pages = SimpleNamespace(paginate=lambda **_: [{"Findings": findings}])
+    client = SimpleNamespace(
+        meta=SimpleNamespace(region_name="sa-east-1"), get_paginator=lambda _: pages
+    )
+    with (
+        patch.object(findings_tools, "_boto_client", return_value=client),
+        aws_tools.aws_regions_context(regions),
+    ):
+        output = findings_tools.get_securityhub_findings.run("")
+    return json.loads(Path(_record_path({"vault_id": output[10:46]})).read_text())
+
+
+class TestScannerLines:
+    @pytest.mark.parametrize("form", ["ocsf", "legacy"])
+    @pytest.mark.parametrize("status", sorted(_PROWLER_STATUSES))
+    def test_prowler(self, tmp_path, monkeypatch, status, form):
+        record = _prowler_record(tmp_path, monkeypatch, [("s3_check", status)], form)
+        assert f"[{status}] compliance: CIS-1.4" in record["raw_payload"]
+        accepted = _accepted_lines(record)
+        if status == "PASS":
+            # The finding, and the whole text that holds it.
+            assert len(accepted) == 2
+            assert any(line.startswith("[PASS] severity=low") for line in accepted)
+        else:
+            assert accepted == set()
+
+    @pytest.mark.parametrize("regions", [[], ["sa-east-1"]], ids=["unscoped", "scoped"])
+    @pytest.mark.parametrize("status", sorted(_ASFF_STATUSES))
+    def test_security_hub(self, status, regions):
+        record = _security_hub_record([status], regions)
+        assert f"[{status}] related requirements: CIS" in record["raw_payload"]
+        accepted = {line for line in _accepted_lines(record) if "\n" not in line}
+        if status == "PASSED":
+            (finding,) = accepted
+            assert finding.startswith("[PASSED] cis-1.1")
+        else:
+            assert accepted == set()
+
+    def test_pass_beside_a_failure(self, tmp_path, monkeypatch):
+        findings = [("s3_check", "FAIL"), ("s3_check", "PASS")]
+        record = _prowler_record(tmp_path, monkeypatch, findings)
+        lines = record["raw_payload"].split("\n")
+        passed = next(line for line in lines if "[PASS] severity" in line)
+        assert _refusal(record, passed) == ""
+        failed = lines.index(next(line for line in lines if "[FAIL] severity" in line))
+        both = "\n".join(lines[failed : lines.index(passed) + 1])
+        assert "a scanner finding with the status FAIL" in _refusal(record, both)
+        assert "no scanner finding that passed" in _refusal(record, lines[3])
+        assert _refusal(record, both, tod="Ineffective") == ""
+
+    @pytest.mark.parametrize(
+        "tool", ["import_prowler_findings", "get_securityhub_findings"]
+    )
+    def test_record_from_before_whole_lines(self, tool):
+        """v0.2.0 text: any part of a line verifies, so its line is judged."""
+        text = (
+            "Summary: 2 findings parsed, 1 FAIL, 1 PASS\n\n"
+            "- s3_check (Block Public Access): 1 FAIL, 1 PASS\n"
+            "    [FAIL] severity=high region=sa-east-1 resource=payroll\n"
+            "    [PASS] severity=high region=sa-east-1 resource=website\n"
+            "- [PASSED] cis-1.1 (Root MFA) severity=LOW product=x\n"
+            "- [FAILED] cis-1.2 (Root keys) severity=LOW product=x"
+        )
+        record = EvidenceAssuranceProtocol.register_evidence(
+            text, "scanner", metadata={"tool": tool}
+        )
+        assert _refusal(record, "sa-east-1 resource=website") == ""
+        assert _refusal(record, "cis-1.1 (Root MFA)") == ""
+        for quote in ("sa-east-1 resource=payroll", "cis-1.2 (Root keys)"):
+            assert "a scanner finding with the status FAIL" in _refusal(record, quote)
+        # The quote is on the line that failed too.
+        assert "status FAIL" in _refusal(record, "severity=high region=sa-east-1")
+        for quote in ("Summary: 2 findings parsed", "s3_check (Block Public Access)"):
+            assert "no scanner finding that passed" in _refusal(record, quote)
 
 
 @pytest.mark.parametrize("metadata", [None, {"tool": "list_public_s3_buckets"}])
