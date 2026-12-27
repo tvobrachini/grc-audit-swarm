@@ -64,6 +64,10 @@ class CreateSessionRequest(BaseModel):
     scope_no_client_data_confirmed: bool = False
     # Optional client/project terms to mask before outbound LLM calls.
     mask_terms: list[str] = Field(default_factory=list)
+    # Optional AWS account binding: raw 12-digit ID is converted immediately
+    # to a fingerprint and never stored, logged, or returned. Specify at most one.
+    expected_account_id: str = Field(default="", max_length=64)
+    expected_account_fingerprint: str = Field(default="", max_length=64)
 
     # Before the length check, which fails on such a character.
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
@@ -145,6 +149,8 @@ class SessionSummary(BaseModel):
     prepared_by: str = ""
     self_review: bool = False
     self_review_reason: str = ""
+    expected_account_fingerprint: str = ""
+    aws_account_fingerprint: str = ""
 
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
 
@@ -296,6 +302,8 @@ class SessionDetail(BaseModel):
     review_decisions_required: bool = False
     scope_no_client_data_confirmed: bool = False
     mask_terms: list[str] = Field(default_factory=list)
+    expected_account_fingerprint: str = ""
+    aws_account_fingerprint: str = ""
 
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
 
