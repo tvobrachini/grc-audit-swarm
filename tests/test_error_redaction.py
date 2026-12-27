@@ -34,6 +34,21 @@ _AIZA_KEY = "AIza" + "SyD1234567890abcdef123456"
 _BEARER_TOK = "eyJhbGciOiJIUzI1NiJ9." + "payload.signature"
 
 
+def _assert_linear(function, half, full):
+    """Twice the text takes about twice the time; quadratic code takes four times.
+
+    A ratio, because the time itself depends on the machine and its load. The
+    two sizes take turns, and the fastest run of each counts."""
+    times = {half: [], full: []}
+    for _ in range(5):
+        for text, runs in times.items():
+            start = time.process_time()
+            function(text)
+            runs.append(time.process_time() - start)
+    assert min(times[full]) < 1.0
+    assert min(times[full]) < 3 * min(times[half])
+
+
 class TestRedactErrorText:
     def test_aws_account_ids_standalone_and_in_arns(self):
         from swarm.evidence import redact_error_text
@@ -378,11 +393,9 @@ class TestReviewHardeningRegressions:
         from swarm.evidence import redact_error_text
 
         text = "https://" + "a:" * 20000 + "noatsign"
-        start = time.process_time()
-        out = redact_error_text(text)
-        elapsed = time.process_time() - start
-        assert elapsed < 0.1
-        assert out == text
+        half = "https://" + "a:" * 10000 + "noatsign"
+        assert redact_error_text(text) == text
+        _assert_linear(redact_error_text, half, text)
 
     def test_url_userinfo_literal_at_in_password_and_slashless_emails(self):
         from swarm.evidence import redact_error_text
@@ -587,11 +600,9 @@ class TestReviewHardeningRegressions:
     def test_url_userinfo_scheme_prefix_redos_is_linear(self, payload):
         from swarm.evidence import redact_error_text
 
-        start = time.process_time()
-        out = redact_error_text(payload)
-        elapsed = time.process_time() - start
-        assert elapsed < 0.1
-        assert out == payload
+        half = payload[len(payload) // 2 :]
+        assert redact_error_text(payload) == payload
+        _assert_linear(redact_error_text, half, payload)
 
     @pytest.mark.parametrize(
         "raw,expected",
