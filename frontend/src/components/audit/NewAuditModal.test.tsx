@@ -366,6 +366,12 @@ describe("NewAuditModal", () => {
 
   it("hides the scope confirmation checkbox when scope_confirmation_required is false or undefined", async () => {
     const user = userEvent.setup();
+    let resolveUndefined!: (value: { demo_mode: boolean }) => void;
+    mockedApi.config.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveUndefined = resolve;
+      })
+    );
     mockedApi.sessions.create.mockResolvedValue({
       session_id: "s1",
       name: "IAM review audit",
@@ -379,34 +385,133 @@ describe("NewAuditModal", () => {
     const { unmount } = renderWithClient(
       <NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />
     );
-    expect(
-      screen.queryByRole("checkbox", {
-        name: /I confirm the scope text and uploaded document contain no unmasked client data/i,
-      })
-    ).not.toBeInTheDocument();
     await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM review");
     await user.type(
       screen.getByPlaceholderText(/Describe the environment/i),
       "Production AWS account."
     );
     await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera");
-    await user.click(screen.getByRole("button", { name: /launch audit/i }));
+    await act(async () => resolveUndefined({ demo_mode: false }));
+
+    const launch = screen.getByRole("button", { name: /launch audit/i });
+    await vi.waitFor(() => expect(launch).toBeEnabled());
+    expect(
+      screen.queryByRole("checkbox", {
+        name: /I confirm the scope text and uploaded document contain no unmasked client data/i,
+      })
+    ).not.toBeInTheDocument();
+    await user.click(launch);
     expect(mockedApi.sessions.create).toHaveBeenCalledTimes(1);
     expect(
       mockedApi.sessions.create.mock.calls[0][0].scope_no_client_data_confirmed
     ).toBeUndefined();
     unmount();
 
-    mockedApi.config.mockResolvedValue({
-      demo_mode: false,
-      scope_confirmation_required: false,
-    });
+    let resolveFalse!: (value: {
+      demo_mode: boolean;
+      scope_confirmation_required: boolean;
+    }) => void;
+    mockedApi.config.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFalse = resolve;
+      })
+    );
     renderWithClient(<NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />);
+    await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM review");
+    await user.type(
+      screen.getByPlaceholderText(/Describe the environment/i),
+      "Production AWS account."
+    );
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera");
+    await act(async () =>
+      resolveFalse({ demo_mode: false, scope_confirmation_required: false })
+    );
+    await vi.waitFor(() =>
+      expect(screen.getByRole("button", { name: /launch audit/i })).toBeEnabled()
+    );
     expect(
       screen.queryByRole("checkbox", {
         name: /I confirm the scope text and uploaded document contain no unmasked client data/i,
       })
     ).not.toBeInTheDocument();
+  });
+
+  it("disables Launch Audit while app config is pending", async () => {
+    const user = userEvent.setup();
+    let resolveConfig!: (value: {
+      demo_mode: boolean;
+      scope_confirmation_required: boolean;
+    }) => void;
+    mockedApi.config.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveConfig = resolve;
+      })
+    );
+
+    renderWithClient(<NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />);
+    await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM review");
+    await user.type(
+      screen.getByPlaceholderText(/Describe the environment/i),
+      "Production AWS account."
+    );
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera");
+
+    const launch = screen.getByRole("button", { name: /launch audit/i });
+    expect(launch).toBeDisabled();
+
+    await act(async () =>
+      resolveConfig({ demo_mode: false, scope_confirmation_required: false })
+    );
+    await vi.waitFor(() => expect(launch).toBeEnabled());
+    expect(
+      screen.queryByRole("checkbox", {
+        name: /I confirm the scope text and uploaded document contain no unmasked client data/i,
+      })
+    ).not.toBeInTheDocument();
+  });
+
+  it("fails closed when app config fails to load", async () => {
+    const user = userEvent.setup();
+    mockedApi.config.mockRejectedValueOnce(new Error("Config unavailable"));
+    mockedApi.sessions.create.mockResolvedValue({
+      session_id: "s3",
+      name: "IAM review audit",
+      status: "RUNNING_PHASE_1",
+      phase: 1,
+      needs_input: false,
+      created_at: "",
+      prepared_by: "J. Rivera",
+    });
+
+    renderWithClient(<NewAuditModal onClose={vi.fn()} onCreated={vi.fn()} />);
+    const checkbox = await screen.findByRole("checkbox", {
+      name: "I confirm the scope text and uploaded document contain no unmasked client data",
+    });
+    expect(checkbox).not.toBeChecked();
+    expect(checkbox).toBeRequired();
+    expect(
+      screen.getByText(/configuration could not be loaded/i)
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText(/S3 Exposure Assessment/i), "IAM review");
+    await user.type(
+      screen.getByPlaceholderText(/Describe the environment/i),
+      "Production AWS account."
+    );
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/i), "J. Rivera");
+
+    const launch = screen.getByRole("button", { name: /launch audit/i });
+    expect(launch).toBeDisabled();
+
+    await user.click(checkbox);
+    expect(launch).toBeEnabled();
+    await user.click(launch);
+
+    expect(mockedApi.sessions.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope_no_client_data_confirmed: true,
+      })
+    );
   });
 
   it("shows the scope confirmation checkbox, blocks Launch until checked, and sends true on JSON create", async () => {

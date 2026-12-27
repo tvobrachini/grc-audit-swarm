@@ -50,8 +50,9 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   const selfReviewReasonId = useId();
   const selfReviewErrorId = useId();
   const scopeConfirmId = useId();
-  const { data: config } = useAppConfig();
-  const scopeConfirmationRequired = config?.scope_confirmation_required === true;
+  const { data: config, isPending: configPending, isError: configError } = useAppConfig();
+  const scopeConfirmationRequired =
+    configError || config?.scope_confirmation_required === true;
   const [scopeConfirmed, setScopeConfirmed] = useState(false);
   const scopeConfirmationMissing = scopeConfirmationRequired && !scopeConfirmed;
   const selfReviewProblem = selfReview ? selfReviewReasonProblem(selfReviewReason) : null;
@@ -333,9 +334,9 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
                     unmasked client data
                   </label>
                   <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">
-                    Required because demo mode and client-evidence sharing are
-                    off: scope text and uploaded documents are sent to the
-                    Planning model.
+                    {configError
+                      ? "Required because runtime configuration could not be loaded; scope text and uploaded documents may be sent to the Planning model."
+                      : "Required because demo mode and client-evidence sharing are off: scope text and uploaded documents are sent to the Planning model."}
                   </p>
                 </div>
               </div>
@@ -352,7 +353,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
           </button>
           <button
             onClick={() => {
-              if (scopeConfirmationMissing) return;
+              if (configPending || scopeConfirmationMissing) return;
               // Only while the dialog is still open: do not pull a reviewer who
               // left it away from what they are reading.
               mutation.mutate(undefined, {
@@ -369,6 +370,7 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
               (!context.trim() && !scopeFile) ||
               !preparedBy.trim() ||
               selfReviewProblem !== null ||
+              configPending ||
               scopeConfirmationMissing ||
               documentTooLarge ||
               launching
