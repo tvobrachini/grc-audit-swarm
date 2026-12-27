@@ -457,6 +457,7 @@ def build_decision(
     subject_type: str | None = None,
     supersedes: str | None = None,
     identity_source: str = policy.DEFAULT_IDENTITY_SOURCE,
+    self_review: bool = False,
     now: str | None = None,
 ) -> ReviewDecision:
     """Validate a decision request against policy and the current drafts.
@@ -482,6 +483,8 @@ def build_decision(
     decided_by = _text(decided_by)
     if not decided_by:
         raise DecisionValidationError("decided_by is required")
+    if not policy.has_identity_content(decided_by):
+        raise DecisionValidationError("decided_by must contain a letter or digit")
     rationale = _text(rationale)
     try:
         source = IdentitySource(identity_source)
@@ -495,7 +498,9 @@ def build_decision(
     if violation:
         raise DecisionConflictError(violation)
     for preparer in preparers:
-        violation = policy.decision_sod_violation(dtype.value, decided_by, preparer)
+        violation = policy.decision_sod_violation(
+            dtype.value, decided_by, preparer, self_review=self_review
+        )
         if violation:
             raise SegregationOfDutiesError(violation)
 

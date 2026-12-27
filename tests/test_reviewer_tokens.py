@@ -98,6 +98,29 @@ def test_registry_name_whitespace_is_normalised():
     )
     assert reg.authenticate(t) == "Ivan In-Charge"
     assert reg.find("ivan in-charge") is not None
+    assert reg.find("$") is None
+    assert reg.find("\u200b") is None
+
+
+def test_registry_keeps_distinct_kana_and_cyrillic_letters(tmp_path):
+    path = tmp_path / "tokens.json"
+    names = ("かとう", "がとう", "Улан", "Үлан", "Николай", "һиколай")
+    tokens = {name: rt.add_reviewer(path, name) for name in names}
+    reg = rt.read_registry(path)
+    assert len(reg.entries) == len(names)
+    for name, token in tokens.items():
+        assert reg.authenticate(token) == name
+        entry = reg.find(name)
+        assert entry is not None and entry.name == name
+
+
+def test_registry_rejects_symbol_only_names_on_edit(tmp_path):
+    path = tmp_path / "tokens.json"
+    with pytest.raises(rt.ReviewerTokensError, match="letter or digit"):
+        rt.add_reviewer(path, "$")
+    assert not path.exists()
+    assert rt.remove_reviewer(path, "$") is False
+    assert not path.exists()
 
 
 @pytest.mark.parametrize(
@@ -143,6 +166,84 @@ def test_registry_name_whitespace_is_normalised():
             },
             "duplicate name",
         ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
+                    {"name": "Alice", "token_hash": "sha256:" + "a" * 64},
+                    {"name": "Alice\u200b", "token_hash": "sha256:" + "b" * 64},
+                ],
+            },
+            "duplicate name",
+        ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
+                    {"name": "Alice", "token_hash": "sha256:" + "a" * 64},
+                    {"name": "\u0410lice", "token_hash": "sha256:" + "b" * 64},
+                ],
+            },
+            "duplicate name",
+        ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
+                    {"name": "Alice", "token_hash": "sha256:" + "a" * 64},
+                    {"name": "Alice.", "token_hash": "sha256:" + "b" * 64},
+                ],
+            },
+            "duplicate name",
+        ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
+                    {"name": "\u200b", "token_hash": "sha256:" + "a" * 64},
+                ],
+            },
+            "no name",
+        ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
+                    {"name": "$", "token_hash": "sha256:" + "a" * 64},
+                ],
+            },
+            "no name",
+        ),
+        (
+            {
+                "version": 1,
+                "reviewers": [
+                    {"name": "😀", "token_hash": "sha256:" + "a" * 64},
+                ],
+            },
+            "no name",
+        ),
+        *[
+            (
+                {
+                    "version": 1,
+                    "reviewers": [
+                        {"name": bad, "token_hash": "sha256:" + "a" * 64},
+                    ],
+                },
+                "no name",
+            )
+            for bad in (
+                "\u3164",
+                "\uffa0",
+                "\u115f",
+                "\u1160",
+                "\u2800",
+                "\ufe0f",
+                "\u0345",
+                "\u037a",
+            )
+        ],
         (
             {
                 "version": 1,
@@ -244,6 +345,7 @@ def test_cli_remove_and_list(tmp_path, capsys, monkeypatch):
 
 def test_cli_rejects_blank_name_and_missing_file_setting(tmp_path, capsys):
     assert rt.main(["--file", str(tmp_path / "t.json"), "add", "   "]) == 2
+    assert rt.main(["--file", str(tmp_path / "t.json"), "add", "$"]) == 2
     with pytest.raises(SystemExit):
         rt.main(["add", "Ivan"])  # no --file, no env var
 

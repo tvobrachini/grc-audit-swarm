@@ -15,6 +15,9 @@ export interface SessionSummary {
   needs_input: boolean;
   created_at: string;
   prepared_by: string;
+  /** Explicit self-review mode chosen at creation (ADR-015). */
+  self_review?: boolean;
+  self_review_reason?: string;
 }
 
 /** One approval-trail entry. `action` is audit_created | gate_approval | retry |
@@ -48,6 +51,11 @@ export interface TrailEntry {
   decision_type?: string;
   /** "<subject_type>:<subject_id>", e.g. "finding:CTRL-001". */
   subject?: string;
+  /** "true" when the preparer also acted as reviewer on this entry. */
+  self_reviewed?: string;
+  /** "true" on an audit_created entry for an audit in self-review mode. */
+  self_review?: string;
+  self_review_reason?: string;
   hash_alg?: string;
   prev_hash?: string;
   entry_hash?: string;
@@ -209,11 +217,6 @@ export interface ReviewDecisionRecord {
   decided_at: string;
   supersedes: string | null;
   state: string;
-}
-
-export interface ReviewDecisionsResponse {
-  decisions: ReviewDecisionRecord[];
-  effective: EffectiveView | null;
 }
 
 export interface RecordDecisionBody {
@@ -440,6 +443,9 @@ export interface CreateSessionBody {
   frameworks: string[];
   name?: string;
   prepared_by: string;
+  /** Explicit self-review mode (ADR-015); off by default. */
+  self_review?: boolean;
+  self_review_reason?: string;
 }
 
 export const api = {
@@ -460,6 +466,12 @@ export const api = {
       body.frameworks.forEach((f) => form.append("frameworks", f));
       if (body.name) form.append("name", body.name);
       form.append("prepared_by", body.prepared_by);
+      if (body.self_review !== undefined) {
+        form.append("self_review", body.self_review ? "true" : "false");
+      }
+      if (body.self_review_reason) {
+        form.append("self_review_reason", body.self_review_reason);
+      }
       form.append("document", document);
       // No Content-Type header: the browser sets the multipart boundary.
       const res = await raiseForStatus(
@@ -503,8 +515,6 @@ export const api = {
         { method: "POST", body: JSON.stringify({ phase, human_id, notes, gate }) },
         reviewerHeaders()
       ),
-    verifyTrail: (id: string) =>
-      request<TrailVerification>(`/api/sessions/${id}/trail/verify`),
     /** Delete an unapproved draft. The server requires who is deleting it:
      * `deletedBy`, or the reviewer token when REVIEWER_TOKENS_FILE is set. */
     delete: async (id: string, deletedBy: string) => {
@@ -519,8 +529,6 @@ export const api = {
     export: (id: string, kind: ExportKind) =>
       download(`/api/sessions/${id}/export/${kind}`, kind),
     decisions: {
-      list: (id: string) =>
-        request<ReviewDecisionsResponse>(`/api/sessions/${id}/decisions`),
       record: (id: string, body: RecordDecisionBody) =>
         request<ReviewDecisionRecord>(
           `/api/sessions/${id}/decisions`,

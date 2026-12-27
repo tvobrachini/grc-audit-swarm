@@ -25,7 +25,7 @@ vi.mock("@/api/client", async () => {
         ...actual.api.sessions,
         retry: vi.fn(),
         qaOverride: vi.fn(),
-        decisions: { record: vi.fn(), list: vi.fn() },
+        decisions: { record: vi.fn() },
       },
       evidence: { verify: vi.fn() },
     },
@@ -546,5 +546,15 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
     );
     expect(await screen.findByText(/Every evidence quote verifies/)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Weak evidence" })).not.toBeInTheDocument();
+  });
+
+  it("shows a Self-review mode badge in the session header only when enabled", () => {
+    const show = renderPanel(reviewed({ self_review: false }));
+    expect(screen.queryByText("Self-review mode")).not.toBeInTheDocument();
+
+    show(reviewed({ self_review: true, self_review_reason: "Sole practitioner." }));
+    const badge = screen.getByText("Self-review mode");
+    expect(badge).toBeInTheDocument();
+    expect(badge).toHaveAttribute("title", "Self-review mode: Sole practitioner.");
   });
 });

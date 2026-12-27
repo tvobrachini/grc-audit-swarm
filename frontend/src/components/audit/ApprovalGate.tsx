@@ -79,6 +79,14 @@ function ApprovalGateInner({ session }: Props) {
   const nameId = useId();
   const { name, setName, token, setToken } = useReviewerIdentity();
   const missing = gateInfo ? missingDecisions(session, gateInfo.gate) : undefined;
+  const selfReview = session.self_review === true;
+  const gateNote = !gateInfo
+    ? ""
+    : selfReview
+      ? gateInfo.gate === 3
+        ? "Self-review mode: the preparer may approve this gate and may also be the Gate 2 approver. The approval is recorded as self-reviewed and disclosed in the report (IIA 15.1)."
+        : "Self-review mode: the preparer may approve this gate. The approval is recorded as self-reviewed and disclosed in the report (IIA 15.1)."
+      : gateInfo.sodNote;
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["sessions"] });
@@ -162,7 +170,7 @@ function ApprovalGateInner({ session }: Props) {
       <p className="mb-2 text-xs text-[var(--color-text-secondary)]">
         {session.current_human_dossier || gateInfo.desc}
       </p>
-      <p className="mb-4 text-[11px] italic text-amber-200/80">{gateInfo.sodNote}</p>
+      <p className="mb-4 text-[11px] italic text-amber-200/80">{gateNote}</p>
 
       {missing && missing.length > 0 && (
         <div className="mb-4 rounded-lg border border-sky-700/40 bg-sky-900/10 p-3">
@@ -179,8 +187,9 @@ function ApprovalGateInner({ session }: Props) {
         htmlFor={nameId}
         className="mb-1 block text-[11px] font-medium text-[var(--color-text-secondary)]"
       >
-        Approver name / ID — a different person from the preparer (and, at Gate
-        3, from the Gate 2 approver)
+        {selfReview
+          ? "Approver name / ID — may be the preparer in self-review mode (and, at Gate 3, the Gate 2 approver)"
+          : "Approver name / ID — a different person from the preparer (and, at Gate 3, from the Gate 2 approver)"}
       </label>
       <div className="mb-2 flex gap-2">
         <input
