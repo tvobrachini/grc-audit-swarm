@@ -189,7 +189,7 @@ def delete_evidence_record(
         audit_trail.append_entry(flow.state.approval_trail, entry)
         try:
             _save_action(session_id, flow)
-        except Exception:
+        except Exception as exc:
             logger.error(
                 "Vault record %s (digest=%s) for session %s was unlinked by %r (%s), "
                 "but saving the approval trail failed",
@@ -199,7 +199,14 @@ def delete_evidence_record(
                 actor,
                 source,
             )
-            raise
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Vault record {deleted['vault_id']} was already deleted, "
+                    "but saving the approval trail failed. Do not retry expecting "
+                    "the trail to record it; check server logs."
+                ),
+            ) from exc
     logger.info(
         "Evidence record %s (digest=%s) for session %s deleted by %r (%s)",
         deleted["vault_id"],
@@ -243,6 +250,15 @@ def purge_session_evidence(
     with _action(session_id) as flow:
         status = flow.state.status
         in_force = flow.approvals_in_force()
+        if status == "COMPLETED" and 3 not in in_force:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Cannot purge a legacy COMPLETED audit without a recorded "
+                    "Gate 3 approval: appending a purge entry would invalidate "
+                    "its legacy trail."
+                ),
+            )
         if status != "COMPLETED" and (
             _phase_from_status(status) >= 2 or bool(in_force)
         ):
@@ -255,11 +271,15 @@ def purge_session_evidence(
                 ),
             )
         failed: list[dict[str, str]] = []
+        skipped_unreadable: list[str] = []
         deleted = EvidenceAssuranceProtocol.delete_session_records(
-            session_id, failed=failed
+            session_id, failed=failed, skipped_unreadable=skipped_unreadable
         )
         if not deleted and not failed:
-            return {"deleted_count": 0, "vault_ids": []}
+            empty_result: dict[str, object] = {"deleted_count": 0, "vault_ids": []}
+            if skipped_unreadable:
+                empty_result["skipped_unreadable_count"] = len(skipped_unreadable)
+            return empty_result
         if not deleted and failed:
             raise HTTPException(
                 status_code=500,
@@ -286,7 +306,7 @@ def purge_session_evidence(
         audit_trail.append_entry(flow.state.approval_trail, entry)
         try:
             _save_action(session_id, flow)
-        except Exception:
+        except Exception as exc:
             logger.error(
                 "Purged %d vault record(s) (ids_sha256=%s, failed=%d) for session %s "
                 "by %r (%s), but saving the approval trail failed; unlinked records: %s",
@@ -298,12 +318,21 @@ def purge_session_evidence(
                 source,
                 ", ".join(f"{d['vault_id']} (digest={d['digest']})" for d in deleted),
             )
-            raise
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"{len(deleted)} vault record(s) were already deleted, "
+                    "but saving the approval trail failed. Do not retry expecting "
+                    "the trail to record them; check server logs."
+                ),
+            ) from exc
     logger.info(
-        "Purged %d vault record(s) (ids_sha256=%s, failed=%d) for session %s by %r (%s)",
+        "Purged %d vault record(s) (ids_sha256=%s, failed=%d, skipped_unreadable=%d) "
+        "for session %s by %r (%s)",
         len(deleted),
         vault_ids_sha256,
         len(failed),
+        len(skipped_unreadable),
         session_id,
         actor,
         source,
@@ -311,4 +340,6 @@ def purge_session_evidence(
     result: dict[str, object] = {"deleted_count": len(deleted), "vault_ids": vault_ids}
     if failed:
         result["failed_count"] = len(failed)
+    if skipped_unreadable:
+        result["skipped_unreadable_count"] = len(skipped_unreadable)
     return result

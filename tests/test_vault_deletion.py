@@ -355,6 +355,8 @@ class TestSingleRecordDeletion:
                 json_body={"deleted_by": "bob"},
             )
         assert resp.status_code == 503
+        assert "already deleted" in resp.json()["detail"].lower()
+        assert "do not retry" in resp.json()["detail"].lower()
         assert not _vault_path(vid).exists()
         assert vid in caplog.text and digest in caplog.text and sid in caplog.text
 
@@ -543,10 +545,49 @@ class TestBulkRetentionPurge:
                 json_body={"deleted_by": "carol", "reason": "Retention expired"},
             )
         assert resp.status_code == 503
+        assert "already deleted" in resp.json()["detail"].lower()
+        assert "do not retry" in resp.json()["detail"].lower()
         assert not _vault_path(v1).exists()
         assert not _vault_path(v2).exists()
         for token in (v1, d1, v2, d2):
             assert token in caplog.text
+
+    def test_purge_refuses_legacy_completed_without_gate_3_approval(self, client):
+        sid = str(uuid.uuid4())
+        vid = _register(sid)
+        _make_session(sid=sid, status="COMPLETED", approve_gates=(1, 2), vid=vid)
+
+        resp = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence",
+            json_body={"deleted_by": "carol", "reason": "Retention expired"},
+        )
+        assert resp.status_code == 409
+        assert "gate 3" in resp.json()["detail"].lower()
+        assert _vault_path(vid).exists()
+
+    def test_purge_reports_skipped_unreadable_records(self, client):
+        sid = str(uuid.uuid4())
+        good_vid = _register(sid)
+        broken_vid = _register(sid)
+        _vault_path(broken_vid).write_text("{", encoding="utf-8")
+        _make_session(
+            sid=sid, status="COMPLETED", approve_gates=(1, 2, 3), vid=good_vid
+        )
+
+        resp = _delete(
+            client,
+            f"/api/sessions/{sid}/evidence",
+            json_body={"deleted_by": "carol", "reason": "Retention expired"},
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "deleted_count": 1,
+            "vault_ids": [good_vid],
+            "skipped_unreadable_count": 1,
+        }
+        assert not _vault_path(good_vid).exists()
+        assert _vault_path(broken_vid).exists()
 
     def test_delete_session_records_continues_past_oserror(self, monkeypatch):
         sid = str(uuid.uuid4())
@@ -829,6 +870,7 @@ class TestEvidenceCliAndHelpers:
         v2 = _register(sid)
         other_vid = _register(other)
         unbound_vid = _register(None)
+        Path(session_manager.SESSIONS_PATH).write_text("{}", encoding="utf-8")
 
         env = {
             **os.environ,
@@ -848,6 +890,7 @@ class TestEvidenceCliAndHelpers:
             "deleted_count": 2,
             "vault_ids": sorted([v1, v2]),
             "failed_count": 0,
+            "skipped_unreadable_count": 0,
         }
         assert "not recorded in the approval trail" in proc.stderr.lower()
         assert not _vault_path(v1).exists()
@@ -914,6 +957,7 @@ class TestEvidenceCliAndHelpers:
             "deleted_count": 1,
             "vault_ids": [vid],
             "failed_count": 0,
+            "skipped_unreadable_count": 0,
         }
         assert "not recorded in the approval trail" in forced.stderr.lower()
         assert not _vault_path(vid).exists()
@@ -973,6 +1017,81 @@ class TestEvidenceCliAndHelpers:
         assert refused.returncode != 0
         assert _vault_path(vid).exists()
         assert "--force" in (refused.stdout + refused.stderr)
+
+    def test_cli_delete_session_refuses_missing_sessions_file_without_force(
+        self, tmp_path
+    ):
+        sid = str(uuid.uuid4())
+        vid = _register(sid)
+        missing = tmp_path / "does_not_exist.json"
+
+        env = {
+            **os.environ,
+            "PYTHONPATH": "src",
+            "SESSIONS_PATH": str(missing),
+        }
+        refused = subprocess.run(
+            [sys.executable, "-m", "swarm.evidence", "delete-session", sid],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert refused.returncode != 0
+        assert _vault_path(vid).exists()
+        assert "--force" in (refused.stdout + refused.stderr)
+
+    def test_cli_delete_session_refuses_malformed_entry_without_force(self):
+        sid = str(uuid.uuid4())
+        vid = _register(sid)
+        Path(session_manager.SESSIONS_PATH).write_text(
+            json.dumps({sid: "not-an-object"}), encoding="utf-8"
+        )
+
+        env = {
+            **os.environ,
+            "PYTHONPATH": "src",
+            "SESSIONS_PATH": session_manager.SESSIONS_PATH,
+        }
+        refused = subprocess.run(
+            [sys.executable, "-m", "swarm.evidence", "delete-session", sid],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert refused.returncode != 0
+        assert _vault_path(vid).exists()
+        assert "--force" in (refused.stdout + refused.stderr)
+
+    def test_cli_delete_session_exits_nonzero_on_skipped_unreadable(self):
+        sid = str(uuid.uuid4())
+        good_vid = _register(sid)
+        broken_vid = _register(sid)
+        _vault_path(broken_vid).write_text("{", encoding="utf-8")
+        Path(session_manager.SESSIONS_PATH).write_text("{}", encoding="utf-8")
+
+        env = {
+            **os.environ,
+            "PYTHONPATH": "src",
+            "SESSIONS_PATH": session_manager.SESSIONS_PATH,
+        }
+        proc = subprocess.run(
+            [sys.executable, "-m", "swarm.evidence", "delete-session", sid],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 1
+        assert json.loads(proc.stdout) == {
+            "deleted_count": 1,
+            "vault_ids": [good_vid],
+            "failed_count": 0,
+            "skipped_unreadable_count": 1,
+        }
+        assert not _vault_path(good_vid).exists()
+        assert _vault_path(broken_vid).exists()
 
     def test_delete_record_opens_with_nonblock_and_refuses_fifo(self, monkeypatch):
         sid = str(uuid.uuid4())

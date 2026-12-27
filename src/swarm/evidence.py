@@ -855,14 +855,21 @@ class EvidenceAssuranceProtocol:
 
     @staticmethod
     def _delete_record_in_dir(
-        dir_fd: int, vault_id: str, *, session_id: str
+        dir_fd: int,
+        vault_id: str,
+        *,
+        session_id: str,
+        skipped_unreadable: list[str] | None = None,
     ) -> dict[str, str] | None:
         """Delete one vault record relative to an open vault ``dir_fd``.
 
-        Uses ``O_NOFOLLOW``, verifies the open fd is a regular file, reads its
-        binding from that exact fd without decrypting, and confirms ``lstat``
-        matches ``(st_dev, st_ino)`` before unlinking. Propagates ``OSError``
-        only when ``unlink`` itself fails (other than ``FileNotFoundError``).
+        Uses ``O_NOFOLLOW`` and ``O_NONBLOCK``, verifies the open fd is a
+        regular file, reads its binding from that exact fd without decrypting,
+        and confirms ``lstat`` matches ``(st_dev, st_ino)`` before unlinking.
+        Propagates ``OSError`` only when ``unlink`` itself fails (other than
+        ``FileNotFoundError``). Records UUID filenames whose ownership could not
+        be determined (open/fstat/read/parse failure other than ``ELOOP``, or
+        replaced inode during inspection) into ``skipped_unreadable``.
         """
         name = f"{vault_id}.json"
         flags = (
@@ -877,9 +884,17 @@ class EvidenceAssuranceProtocol:
                 logger.warning("Refusing to delete symlinked vault entry %s", vault_id)
                 return None
             logger.warning("Vault record %s could not be opened: %s", vault_id, exc)
+            if skipped_unreadable is not None:
+                skipped_unreadable.append(vault_id)
             return None
         try:
-            st_open = os.fstat(fd)
+            try:
+                st_open = os.fstat(fd)
+            except OSError as exc:
+                logger.warning("Vault record %s could not be stated: %s", vault_id, exc)
+                if skipped_unreadable is not None:
+                    skipped_unreadable.append(vault_id)
+                return None
             if not stat.S_ISREG(st_open.st_mode):
                 logger.warning(
                     "Refusing to delete non-regular vault entry %s", vault_id
@@ -890,8 +905,12 @@ class EvidenceAssuranceProtocol:
                     record = json.load(f)
             except (OSError, ValueError, RecursionError) as exc:
                 logger.warning("Vault record %s could not be read: %s", vault_id, exc)
+                if skipped_unreadable is not None:
+                    skipped_unreadable.append(vault_id)
                 return None
             if not isinstance(record, dict):
+                if skipped_unreadable is not None:
+                    skipped_unreadable.append(vault_id)
                 return None
             bound = record_session_id(record)
             if bound is None or bound != session_id or "[REDACTED]" in bound:
@@ -906,6 +925,8 @@ class EvidenceAssuranceProtocol:
                     "Refusing to delete vault entry %s: replaced during inspection",
                     vault_id,
                 )
+                if skipped_unreadable is not None:
+                    skipped_unreadable.append(vault_id)
                 return None
             try:
                 os.unlink(name, dir_fd=dir_fd)
@@ -950,15 +971,17 @@ class EvidenceAssuranceProtocol:
         session_id: str,
         *,
         failed: list[dict[str, str]] | None = None,
+        skipped_unreadable: list[str] | None = None,
     ) -> list[dict[str, str]]:
         """Delete every UUID vault record explicitly bound to ``session_id``.
 
         Unbound legacy records, redacted session bindings, and records bound to
         other sessions are never deleted. Continues past per-file ``OSError``s,
         logging each unlink and failure; when ``failed`` is provided, each
-        failed record is appended as ``{"vault_id": ..., "error": ...}``.
-        Returns a list of ``{"vault_id": ..., "digest": ...}`` sorted by
-        ``vault_id``.
+        failed record is appended as ``{"vault_id": ..., "error": ...}``. When
+        ``skipped_unreadable`` is provided, UUID entries whose ownership could
+        not be determined are appended to it. Returns a list of
+        ``{"vault_id": ..., "digest": ...}`` sorted by ``vault_id``.
         """
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("session_id must be a non-empty string")
@@ -976,7 +999,10 @@ class EvidenceAssuranceProtocol:
                 vault_id = name[:-5]
                 try:
                     removed = EvidenceAssuranceProtocol._delete_record_in_dir(
-                        dir_fd, vault_id, session_id=session_id
+                        dir_fd,
+                        vault_id,
+                        session_id=session_id,
+                        skipped_unreadable=skipped_unreadable,
                     )
                 except OSError as exc:
                     logger.warning(
@@ -1337,6 +1363,11 @@ def _cli_check_session_deletable(session_id: str, *, force: bool) -> None:
         with open(session_manager.SESSIONS_PATH, "r", encoding="utf-8") as f:
             sessions = json.load(f)
     except FileNotFoundError:
+        if not force:
+            sys.exit(
+                f"Sessions file not found at {session_manager.SESSIONS_PATH}; "
+                "pass --force to override."
+            )
         return
     except (OSError, ValueError) as exc:
         if not force:
@@ -1353,8 +1384,16 @@ def _cli_check_session_deletable(session_id: str, *, force: bool) -> None:
                 "pass --force to override."
             )
         return
-    data = sessions.get(session_id)
+    if session_id not in sessions:
+        return
+    data = sessions[session_id]
     if not isinstance(data, dict):
+        if not force:
+            sys.exit(
+                f"Malformed session entry for {session_id} in "
+                f"{session_manager.SESSIONS_PATH} (expected JSON object, got "
+                f"{type(data).__name__}); pass --force to override."
+            )
         return
     snapshot = data.get("state_snapshot") or {}
     if not isinstance(snapshot, dict):
@@ -1428,8 +1467,9 @@ if __name__ == "__main__":
         )
         logging.basicConfig(level=logging.INFO)
         failed: list[dict[str, str]] = []
+        skipped_unreadable: list[str] = []
         deleted = EvidenceAssuranceProtocol.delete_session_records(
-            target_session, failed=failed
+            target_session, failed=failed, skipped_unreadable=skipped_unreadable
         )
         print(
             json.dumps(
@@ -1437,8 +1477,9 @@ if __name__ == "__main__":
                     "deleted_count": len(deleted),
                     "vault_ids": [d["vault_id"] for d in deleted],
                     "failed_count": len(failed),
+                    "skipped_unreadable_count": len(skipped_unreadable),
                 }
             )
         )
-        sys.exit(1 if failed else 0)
+        sys.exit(1 if (failed or skipped_unreadable) else 0)
     sys.exit(usage)
