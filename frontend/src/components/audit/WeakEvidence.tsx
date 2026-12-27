@@ -192,7 +192,7 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
     const passes = splitIds(entry.unsupported_passes);
     if (passes.length > 0) {
       rows.push({
-        label: `${entry.human} also accepted "No exception" without supporting evidence:`,
+        label: `${entry.human} also accepted "No exception" where the evidence check does not accept it:`,
         ids: passes,
       });
     }

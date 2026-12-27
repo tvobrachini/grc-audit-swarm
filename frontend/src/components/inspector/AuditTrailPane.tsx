@@ -190,7 +190,7 @@ function Entry({ entry, decision }: { entry: TrailEntry; decision?: ReviewDecisi
       <Detail label="Self-review reason" value={entry.self_review_reason} />
       <Detail label="Unverified controls accepted" value={idList(entry.unverified_controls)} />
       <Detail
-        label="Passes accepted without supporting evidence"
+        label="Passes accepted that the evidence check does not accept"
         value={idList(entry.unsupported_passes)}
       />
       <Detail

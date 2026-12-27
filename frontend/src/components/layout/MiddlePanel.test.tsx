@@ -416,7 +416,7 @@ describe("MiddlePanel: fieldwork and plan behind the report", () => {
     );
     expect(region.getByText(/^Fieldwork accepted by/)).toHaveTextContent(/Controls: CTRL-002$/);
     expect(region.getByText(/^T\. Lead also accepted/)).toHaveTextContent(
-      /"No exception" without supporting evidence: CTRL-001$/
+      /"No exception" where the evidence check does not accept it: CTRL-001$/
     );
   });
 

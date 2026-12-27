@@ -313,7 +313,7 @@ describe("AuditTrailPane", () => {
     for (const label of [
       "Controls without a working paper accepted:",
       "Unverified controls accepted:",
-      "Passes accepted without supporting evidence:",
+      "Passes accepted that the evidence check does not accept:",
     ]) {
       expect(screen.getByText(label).parentElement).toHaveTextContent(`${label} ${shown}`);
     }

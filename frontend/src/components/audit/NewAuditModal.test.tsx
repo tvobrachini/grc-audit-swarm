@@ -633,4 +633,44 @@ describe("NewAuditModal", () => {
     });
     expect(reopened).not.toBeChecked();
   });
+
+  it("clears the scope confirmation of a form open again when the launch succeeds", async () => {
+    const user = userEvent.setup();
+    mockedApi.config.mockResolvedValue({
+      demo_mode: false,
+      scope_confirmation_required: true,
+    });
+    let succeed!: () => void;
+    mockedApi.sessions.create.mockReturnValue(
+      new Promise((resolve) => {
+        succeed = () => resolve({ session_id: "s9" } as never);
+      })
+    );
+    const confirmation = () => screen.findByRole("checkbox", { name: /no unmasked client data/ });
+
+    renderWithClient(<Launcher onCreated={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "New" }));
+    await user.type(screen.getByPlaceholderText(/S3 Exposure/), "IAM");
+    await user.type(screen.getByPlaceholderText(/Describe the environment/), "Production.");
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/), "J. Rivera");
+    await user.click(await confirmation());
+    await user.click(screen.getByRole("button", { name: /launch audit/i }));
+    expect(mockedApi.sessions.create).toHaveBeenCalledOnce();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "New" }));
+    expect(await confirmation()).not.toBeChecked();
+    await user.click(await confirmation());
+    expect(await confirmation()).toBeChecked();
+
+    await act(async () => succeed());
+    expect(screen.getByPlaceholderText(/S3 Exposure/)).toHaveValue("");
+    expect(await confirmation()).not.toBeChecked();
+    await user.type(screen.getByPlaceholderText(/S3 Exposure/), "KMS");
+    await user.type(screen.getByPlaceholderText(/Describe the environment/), "Keys.");
+    await user.type(screen.getByPlaceholderText(/J\. Rivera/), "J. Rivera");
+    expect(screen.getByRole("button", { name: /launch audit/i })).toBeDisabled();
+    await user.click(await confirmation());
+    expect(await confirmation()).toBeChecked();
+    expect(screen.getByRole("button", { name: /launch audit/i })).toBeEnabled();
+  });
 });

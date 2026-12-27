@@ -59,7 +59,11 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
   const { data: config, isPending: configPending, isError: configError } = useAppConfig();
   const scopeConfirmationRequired =
     configError || config?.scope_confirmation_required === true;
-  const [scopeConfirmed, setScopeConfirmed] = useState(false);
+  // About the text in the form, so it ends with it: ticked in this dialog, and
+  // not yet cleared with the drafts by a launch that succeeded.
+  const [ticked, setTicked] = useState(false);
+  const [tickCounts, setTickCounts] = useDraft(`${DRAFT_KEY}scopeConfirmed`, false);
+  const scopeConfirmed = ticked && tickCounts;
   const scopeConfirmationMissing = scopeConfirmationRequired && !scopeConfirmed;
   const selfReviewProblem = selfReview ? selfReviewReasonProblem(selfReviewReason) : null;
   const reportFailure = useReportFailure({ name: theme }, "Open + New to try again.");
@@ -130,7 +134,6 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
       // With any edits made during the launch: left in the form, they would
       // invite a second audit like this one.
       clearDrafts(DRAFT_KEY);
-      setScopeConfirmed(false);
     },
     onError: (error) => reportFailure("Launching the audit", error),
   });
@@ -392,7 +395,10 @@ export function NewAuditModal({ onClose, onCreated }: Props) {
                   type="checkbox"
                   required
                   checked={scopeConfirmed}
-                  onChange={(e) => setScopeConfirmed(e.target.checked)}
+                  onChange={(e) => {
+                    setTicked(e.target.checked);
+                    setTickCounts(e.target.checked);
+                  }}
                   className="mt-0.5 accent-violet-600"
                 />
                 <div>

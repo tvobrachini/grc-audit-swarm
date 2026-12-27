@@ -47,7 +47,7 @@ export interface TrailEntry {
   artifact_digest?: string;
   /** Control IDs, comma-joined, or a JSON list when an ID is blank or holds a comma. */
   unverified_controls?: string;
-  /** "No exception" findings accepted though the evidence does not support
+  /** "No exception" findings accepted though the evidence check does not accept
    * them; same format. */
   unsupported_passes?: string;
   /** RACM controls accepted without a working paper; same format. */
