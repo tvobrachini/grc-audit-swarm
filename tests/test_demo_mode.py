@@ -374,7 +374,13 @@ def _drain(sid):
 def test_config_reports_demo_mode(client):
     r = client.get("/api/config", headers=AUTH)
     assert r.status_code == 200
-    assert r.json() == {"demo_mode": True, "reviewer_tokens": False}
+    assert r.json() == {
+        "demo_mode": True,
+        "reviewer_tokens": False,
+        "allow_client_evidence": False,
+        "scope_confirmation_required": False,
+        "mask_llm_prompts": "auto",
+    }
 
 
 def test_config_requires_auth(client):
@@ -386,6 +392,9 @@ def test_config_reports_off(client, monkeypatch):
     assert client.get("/api/config", headers=AUTH).json() == {
         "demo_mode": False,
         "reviewer_tokens": False,
+        "allow_client_evidence": False,
+        "scope_confirmation_required": True,
+        "mask_llm_prompts": "auto",
     }
 
 

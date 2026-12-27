@@ -275,8 +275,10 @@ class TestGateway:
         assert len(model_server.seen) == 1
 
     def test_setting_allows_client_evidence(self, monkeypatch, model_server):
+        from swarm.masking import MaskingSession, masking_context
+
         monkeypatch.setenv(SETTING, "1")
-        with prompts_hold("client"):
+        with prompts_hold("client"), masking_context(MaskingSession()):
             assert _ask_model(model_server.url).approved is True
         assert len(model_server.seen) == 1
 

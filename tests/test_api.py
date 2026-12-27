@@ -281,6 +281,7 @@ class TestSessionsCreate:
                     "business_context": "AWS IAM posture review",
                     "frameworks": ["SOC2"],
                     "prepared_by": "preparer",
+                    "scope_no_client_data_confirmed": True,
                 },
             )
         assert resp.status_code == 201

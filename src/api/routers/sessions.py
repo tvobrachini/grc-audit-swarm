@@ -52,7 +52,10 @@ from swarm.audit_flow import (
     PhaseArtifactMissingError,
     ReviewBlockedError,
 )
+from swarm.client_evidence import client_evidence_allowed
+from swarm.demo import demo_mode_enabled
 from swarm.evidence import EvidenceAssuranceProtocol, redact_error_text
+from swarm.masking import normalize_mask_terms
 from swarm.review_decisions import (
     DecisionContext,
     EffectiveView,
@@ -340,6 +343,8 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             review_decisions=records,
             effective=view,
             review_decisions_required=flow.review_decisions_required(),
+            scope_no_client_data_confirmed=s.scope_no_client_data_confirmed,
+            mask_terms=list(s.mask_terms),
         )
     # flow not in memory — return stored snapshot
     snapshot = data.get("state_snapshot", {})
@@ -376,6 +381,10 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         review_decisions=records,
         effective=view,
         review_decisions_required=required,
+        scope_no_client_data_confirmed=bool(
+            snapshot.get("scope_no_client_data_confirmed", False)
+        ),
+        mask_terms=list(snapshot.get("mask_terms") or []),
     )
 
 
@@ -555,6 +564,14 @@ def _run_phase_3(session_id: str, job_id: str) -> None:
     _run_phase(session_id, job_id, 3)
 
 
+def _scope_confirmation_required() -> bool:
+    try:
+        is_demo = demo_mode_enabled()
+    except Exception:
+        is_demo = False
+    return not is_demo and not client_evidence_allowed()
+
+
 @router.post("", response_model=SessionSummary, status_code=201)
 def create_session(
     req: CreateSessionRequest,
@@ -570,6 +587,8 @@ def create_session(
         source,
         self_review=req.self_review,
         self_review_reason=req.self_review_reason,
+        scope_no_client_data_confirmed=req.scope_no_client_data_confirmed,
+        mask_terms=req.mask_terms,
     )
 
 
@@ -582,6 +601,8 @@ def create_session_with_document(
     prepared_by: str = Form("", max_length=200),
     self_review: bool = Form(False),
     self_review_reason: str = Form("", max_length=MAX_SELF_REVIEW_REASON),
+    scope_no_client_data_confirmed: bool = Form(False),
+    mask_terms: list[str] = Form(default_factory=list),
     document: UploadFile = File(...),
     who: ReviewerIdentity = Depends(reviewer_identity),
 ) -> SessionSummary:
@@ -598,6 +619,19 @@ def create_session_with_document(
             status_code=422,
             detail="prepared_by must contain a letter or digit",
         )
+    if _scope_confirmation_required() and not scope_no_client_data_confirmed:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Confirm scope_no_client_data_confirmed=true before creating an "
+                "audit when DEMO_MODE and ALLOW_CLIENT_EVIDENCE_TO_LLM are off: "
+                "scope text and uploaded documents are sent to the Planning model."
+            ),
+        )
+    try:
+        normalized_terms = normalize_mask_terms(replace_surrogates(mask_terms))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     data = document.file.read(MAX_UPLOAD_BYTES + 1)
     try:
         doc = extract_scope_document(document.filename, data)
@@ -612,6 +646,8 @@ def create_session_with_document(
         source,
         self_review=self_review,
         self_review_reason=self_review_reason,
+        scope_no_client_data_confirmed=scope_no_client_data_confirmed,
+        mask_terms=normalized_terms,
     )
 
 
@@ -624,7 +660,18 @@ def _create_and_launch(
     identity_source: str = "declared",
     self_review: bool = False,
     self_review_reason: str = "",
+    scope_no_client_data_confirmed: bool = False,
+    mask_terms: list[str] | None = None,
 ) -> SessionSummary:
+    if _scope_confirmation_required() and not scope_no_client_data_confirmed:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Confirm scope_no_client_data_confirmed=true before creating an "
+                "audit when DEMO_MODE and ALLOW_CLIENT_EVIDENCE_TO_LLM are off: "
+                "scope text and uploaded documents are sent to the Planning model."
+            ),
+        )
     session_id = str(uuid.uuid4())
     theme, business_context, frameworks, name, prepared_by, self_review_reason = map(
         replace_surrogates,
@@ -637,6 +684,10 @@ def _create_and_launch(
             self_review_reason,
         ),
     )
+    try:
+        normalized_terms = normalize_mask_terms(replace_surrogates(mask_terms or []))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     name = name or f"{theme[:40]} audit"
     created_at = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec="seconds")
 
@@ -653,6 +704,8 @@ def _create_and_launch(
             identity_source=identity_source,
             self_review=self_review,
             self_review_reason=self_review_reason,
+            scope_no_client_data_confirmed=scope_no_client_data_confirmed,
+            mask_terms=normalized_terms,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

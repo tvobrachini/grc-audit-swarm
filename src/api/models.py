@@ -3,6 +3,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from swarm.masking import normalize_mask_terms
 from swarm.review_decisions import EffectiveView
 from swarm.review_policy import MAX_SELF_REVIEW_REASON
 
@@ -57,11 +58,17 @@ class CreateSessionRequest(BaseModel):
     # when on, a written reason is required. Never toggled after creation.
     self_review: bool = False
     self_review_reason: str = Field(default="", max_length=MAX_SELF_REVIEW_REASON)
+    # Preparer confirmation that scope/document text carries no unmasked client
+    # data (required when DEMO_MODE and ALLOW_CLIENT_EVIDENCE_TO_LLM are off).
+    scope_no_client_data_confirmed: bool = False
+    # Optional client/project terms to mask before outbound LLM calls.
+    mask_terms: list[str] = Field(default_factory=list)
 
     # Before the length check, which fails on such a character.
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
     _prepared_by_strip = field_validator("prepared_by")(_strip)
     _self_review_reason_strip = field_validator("self_review_reason")(_strip)
+    _mask_terms_norm = field_validator("mask_terms")(normalize_mask_terms)
 
 
 class ApproveGateRequest(BaseModel):
@@ -160,6 +167,7 @@ class GenerationRunSummary(BaseModel):
     # Empty / None: the run was recorded before these fields existed.
     evidence_source: str = ""
     client_evidence_allowed: bool | None = None
+    prompts_masked: bool = False
     outcome: str = "running"
     drafter_family: str = ""
     qa_family: str = ""
@@ -277,6 +285,8 @@ class SessionDetail(BaseModel):
     review_decisions: list[ReviewDecisionRecord] = Field(default_factory=list)
     effective: EffectiveView | None = None
     review_decisions_required: bool = False
+    scope_no_client_data_confirmed: bool = False
+    mask_terms: list[str] = Field(default_factory=list)
 
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
 

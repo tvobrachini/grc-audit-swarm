@@ -284,7 +284,12 @@ def test_error_after_an_approval_is_saved_does_not_undo_it(client, executor):
 
 
 def test_failed_save_on_create_and_delete(client, executor, disk):
-    body = {"theme": "S3", "business_context": "x", "prepared_by": "Pat"}
+    body = {
+        "theme": "S3",
+        "business_context": "x",
+        "prepared_by": "Pat",
+        "scope_no_client_data_confirmed": True,
+    }
     sid = _audit(1)
     disk.full = True
     assert client.post("/api/sessions", headers=AUTH, json=body).status_code == 503
@@ -570,7 +575,12 @@ def test_half_finished_create_is_recovered(app, executor, monkeypatch):
         real(data, path)
 
     monkeypatch.setattr(session_manager, "_save", save)
-    body = {"theme": "S3", "business_context": "x", "prepared_by": "Pat"}
+    body = {
+        "theme": "S3",
+        "business_context": "x",
+        "prepared_by": "Pat",
+        "scope_no_client_data_confirmed": True,
+    }
     client = TestClient(app, raise_server_exceptions=False)
     assert client.post("/api/sessions", headers=AUTH, json=body).status_code == 503
     monkeypatch.setattr(session_manager, "_save", real)
@@ -583,7 +593,12 @@ def test_half_finished_create_is_recovered(app, executor, monkeypatch):
 
 def test_create_fails_when_the_audit_is_not_stored(client, executor, monkeypatch):
     monkeypatch.setattr(repository.FlowRepository, "save", lambda *args: False)
-    body = {"theme": "S3", "business_context": "x", "prepared_by": "Pat"}
+    body = {
+        "theme": "S3",
+        "business_context": "x",
+        "prepared_by": "Pat",
+        "scope_no_client_data_confirmed": True,
+    }
     assert client.post("/api/sessions", headers=AUTH, json=body).status_code == 503
     executor.submit.assert_not_called()
 

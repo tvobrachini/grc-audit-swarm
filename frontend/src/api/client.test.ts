@@ -129,4 +129,57 @@ describe("reviewer token header", () => {
     expect(form.get("self_review")).toBe("true");
     expect(form.get("self_review_reason")).toBe("Sole practitioner.");
   });
+
+  it("omits scope_no_client_data_confirmed from createWithDocument FormData when unset", async () => {
+    const file = new File(["scope text"], "scope.txt", { type: "text/plain" });
+    await api.sessions.createWithDocument(
+      {
+        theme: "IAM",
+        business_context: "ctx",
+        frameworks: ["COSO 2013"],
+        prepared_by: "J. Rivera",
+      },
+      file
+    );
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const form = init.body as FormData;
+    expect(form.has("scope_no_client_data_confirmed")).toBe(false);
+  });
+
+  it("appends scope_no_client_data_confirmed=true to createWithDocument FormData when true", async () => {
+    const file = new File(["scope text"], "scope.txt", { type: "text/plain" });
+    await api.sessions.createWithDocument(
+      {
+        theme: "IAM",
+        business_context: "ctx",
+        frameworks: ["COSO 2013"],
+        prepared_by: "J. Rivera",
+        scope_no_client_data_confirmed: true,
+      },
+      file
+    );
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const form = init.body as FormData;
+    expect(form.get("scope_no_client_data_confirmed")).toBe("true");
+  });
+
+  it("appends scope_no_client_data_confirmed=false to createWithDocument FormData when false", async () => {
+    const file = new File(["scope text"], "scope.txt", { type: "text/plain" });
+    await api.sessions.createWithDocument(
+      {
+        theme: "IAM",
+        business_context: "ctx",
+        frameworks: ["COSO 2013"],
+        prepared_by: "J. Rivera",
+        scope_no_client_data_confirmed: false,
+      },
+      file
+    );
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const form = init.body as FormData;
+    expect(form.get("scope_no_client_data_confirmed")).toBe("false");
+  });
 });
