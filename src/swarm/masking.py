@@ -24,6 +24,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from swarm.client_evidence import (
+    client_evidence_allowed,
     current_prompt_source,
     is_free_of_client_data,
 )
@@ -52,10 +53,19 @@ _PLACEHOLDER_PREFIXES = (
     "TERM",
     "LIT",
 )
-_PLACEHOLDER_TOKEN_NC = r"\[(?:" + "|".join(_PLACEHOLDER_PREFIXES) + r")_\d{1,12}\]"
 _PLACEHOLDER_RE = re.compile(
     r"\[(" + "|".join(_PLACEHOLDER_PREFIXES) + r")_(\d{1,12})\]"
 )
+# ARN slots also accept 13+-digit placeholder-shaped tokens so they never break
+# matching or leak trailing resource names; int() is only called for _PLACEHOLDER_RE.
+_ARN_PLACEHOLDER_TOKEN_NC = r"\[(?:" + "|".join(_PLACEHOLDER_PREFIXES) + r")_\d+\]"
+_ARN_PLACEHOLDER_RE = re.compile(_ARN_PLACEHOLDER_TOKEN_NC)
+_ESCAPED_PLACEHOLDER_OPEN_RE = re.compile(
+    r"\\[uU]005[bB](?=(?:" + "|".join(_PLACEHOLDER_PREFIXES) + r")_\d{1,12}\])"
+)
+
+# Fixed-width lookbehinds treating JSON-escaped whitespace as left word boundaries.
+_JSON_ESC_WS_LB = r"(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<=\\u000a)|(?<=\\u000d)|(?<=\\u0009)"
 
 _JSON_FIELD_PREFIXES: dict[str, str] = {
     "UserName": "USER",
@@ -73,30 +83,80 @@ _JSON_FIELD_HEAD_RE = re.compile(
 )
 
 # Linear ARN matcher: partition, service, region, account (digits/hyphens, [REDACTED],
-# or placeholder token), resource (excluding backslash so escaped JSON \" is not swallowed).
-_ARN_RESOURCE = rf"(?:{_PLACEHOLDER_TOKEN_NC}|[^\s\"'<>(),;{{}}\[\]\\])+"
+# or placeholder token), resource (excluding backslash so escaped JSON \" is not swallowed;
+# allows ',' for IAM names like user/alice,smith while _mask_arn_parts strips trailing ',').
+_ARN_RESOURCE = rf"(?:{_ARN_PLACEHOLDER_TOKEN_NC}|[^\s\"'<>(){{}}\[\]\\;])+"
 _ARN_RE = re.compile(
-    r"(?<![0-9A-Za-z_])arn:([a-z0-9-]+):([a-z0-9-]+):([a-z0-9-]*):"
-    rf"([0-9-]*|\[REDACTED\]|{_PLACEHOLDER_TOKEN_NC}):"
+    rf"(?:(?<![0-9A-Za-z_])|{_JSON_ESC_WS_LB})arn:([a-z0-9-]+):([a-z0-9-]+):([a-z0-9-]*):"
+    rf"([0-9-]*|\[REDACTED\]|{_ARN_PLACEHOLDER_TOKEN_NC}):"
     rf"({_ARN_RESOURCE})"
 )
 
+# Scanner plain-text resource=<value> fields (Prowler / Security Hub summaries).
+_RESOURCE_KV_RE = re.compile(
+    rf"(?:(?<![0-9A-Za-z_])|{_JSON_ESC_WS_LB})resource=([^\s\"'<>\\]+)"
+)
+
 # Linear label-based email matcher (disjoint labels prevent backtracking).
-# Rejects trailing .<alnum> (e.g. partial domain) while allowing trailing sentence punctuation or -prod.
+# Rejects trailing .<alnum> (e.g. partial domain) while allowing trailing sentence punctuation
+# or -prod. Avoids consuming the escape letter of JSON-escaped \n, \r, \t before an email.
 _EMAIL_RE = re.compile(
-    r"(?<![0-9A-Za-z._%+-])[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24}"
+    rf"(?:(?<![0-9A-Za-z._%+-])(?<!\\)|(?<=\\\\)|{_JSON_ESC_WS_LB})"
+    r"[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24}"
     r"(?![0-9A-Za-z]|\.[0-9A-Za-z])"
 )
 
 _IPV4_CANDIDATE_RE = re.compile(
-    r"(?<![0-9A-Za-z.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9A-Za-z]|\.[0-9A-Za-z])"
+    rf"(?:(?<![0-9A-Za-z.])|{_JSON_ESC_WS_LB})(?:\d{{1,3}}\.){{3}}\d{{1,3}}(?![0-9A-Za-z]|\.[0-9A-Za-z])"
 )
 _IPV6_RUN_RE = re.compile(r"[0-9A-Fa-f:.]+")
 _IPV6_SINGLE_HEXTET_PREFIX_RE = re.compile(r"[0-9A-Fa-f]{1,4}::")
 
-# Trivial literals extracted from JSON resource fields are not propagated to free prose.
+# Trivial literals and common audit/AWS words are not propagated to free prose.
 _SKIP_LITERAL_LOWER = frozenset(
-    {"true", "false", "null", "none", "unknown", "pass", "fail", "n/a", "[redacted]"}
+    {
+        "true",
+        "false",
+        "null",
+        "none",
+        "unknown",
+        "pass",
+        "fail",
+        "n/a",
+        "[redacted]",
+        "admin",
+        "audit",
+        "root",
+        "user",
+        "role",
+        "policy",
+        "bucket",
+        "key",
+        "group",
+        "default",
+        "system",
+        "enabled",
+        "disabled",
+        "active",
+        "inactive",
+        "public",
+        "private",
+        "error",
+        "warning",
+        "info",
+        "debug",
+        "status",
+        "result",
+        "summary",
+        "name",
+        "value",
+        "type",
+        "data",
+        "test",
+        "prod",
+        "staging",
+        "dev",
+    }
 )
 
 _Segment = tuple[str, bool]  # (text, is_protected)
@@ -148,7 +208,8 @@ def masking_mode() -> str:
     if raw in _FALSY:
         return "off"
     if raw and raw != "auto":
-        logger.warning("Unrecognized MASK_LLM_PROMPTS=%r; defaulting to 'auto'", raw)
+        logger.warning("Unrecognized MASK_LLM_PROMPTS=%r; failing closed to 'on'", raw)
+        return "on"
     return "auto"
 
 
@@ -160,7 +221,11 @@ def should_mask(*, source: str | None = None, mask_terms: Sequence[str] = ()) ->
     if mode == "off":
         return False
     active_source = source if source is not None else current_prompt_source()
-    return (not is_free_of_client_data(active_source)) or bool(mask_terms)
+    return (
+        (not is_free_of_client_data(active_source))
+        or client_evidence_allowed()
+        or bool(mask_terms)
+    )
 
 
 def current_masking_session() -> MaskingSession | None:
@@ -182,10 +247,12 @@ def _term_pattern(terms: Sequence[str]) -> re.Pattern[str] | None:
     if not terms:
         return None
     parts: list[str] = []
+    ws_pat = r"(?:\s+|\\[ntr])+"
     for term in sorted(terms, key=len, reverse=True):
-        left = r"(?<![0-9A-Za-z])" if term[0].isalnum() else ""
+        left = rf"(?:(?<![0-9A-Za-z])|{_JSON_ESC_WS_LB})" if term[0].isalnum() else ""
         right = r"(?![0-9A-Za-z])" if term[-1].isalnum() else ""
-        parts.append(f"{left}{re.escape(term)}{right}")
+        body = ws_pat.join(re.escape(piece) for piece in re.split(r"\s+", term))
+        parts.append(f"{left}{body}{right}")
     return re.compile("(?:" + "|".join(parts) + ")", re.IGNORECASE)
 
 
@@ -194,7 +261,11 @@ def _literal_pattern(literals: Sequence[str]) -> re.Pattern[str] | None:
         return None
     parts: list[str] = []
     for lit in sorted(literals, key=len, reverse=True):
-        left = r"(?<![0-9A-Za-z_])" if (lit[0].isalnum() or lit[0] == "_") else ""
+        left = (
+            rf"(?:(?<![0-9A-Za-z_])|{_JSON_ESC_WS_LB})"
+            if (lit[0].isalnum() or lit[0] == "_")
+            else ""
+        )
         right = r"(?![0-9A-Za-z_])" if (lit[-1].isalnum() or lit[-1] == "_") else ""
         parts.append(f"{left}{re.escape(lit)}{right}")
     return re.compile("(?:" + "|".join(parts) + ")")
@@ -225,6 +296,9 @@ class MaskingSession:
         self._reserved: dict[str, set[int]] = {p: set() for p in _PLACEHOLDER_PREFIXES}
         self._forward: dict[tuple[str, str], str] = {}
         self._reverse: dict[str, str] = {}
+        # One-level JSON-decoded originals for placeholders captured from escaped JSON fields,
+        # so unmask_json() does not double-escape after json.loads() strips one level.
+        self._reverse_decoded: dict[str, str] = {}
         self._known_literals: dict[str, str] = {}
         self._literal_re: re.Pattern[str] | None = None
         self._literals_dirty: bool = False
@@ -261,13 +335,16 @@ class MaskingSession:
             if account in self._reverse:
                 return self._allocate("LIT", account)
             self._reserved[ph_match.group(1)].add(int(ph_match.group(2)))
+        elif _ARN_PLACEHOLDER_RE.fullmatch(account):
+            # 13+-digit placeholder-shaped token: leave intact without calling int().
+            return account
         return account
 
     def _mask_arn_parts(
         self, partition: str, service: str, region: str, account: str, resource: str
     ) -> str:
         trailing = ""
-        stripped = resource.rstrip(".:")
+        stripped = resource.rstrip(".:,")
         if stripped and stripped != resource:
             trailing = resource[len(stripped) :]
             resource = stripped
@@ -419,10 +496,10 @@ class MaskingSession:
                     placeholder = self._allocate(_JSON_FIELD_PREFIXES[key], val)
                     self._record_literal(val, placeholder)
                     if escaped and "\\" in val:
-                        # Unescape up to 2 JSON string levels so prose mentions
-                        # (e.g. `acme "west"`) and 1-level escaped quotes match too.
+                        # Record 1-level-decoded form for unmask_json() so json.loads() +
+                        # json.dumps() preserves exact escaping without double-escaping.
                         inner = val
-                        for _ in range(2):
+                        for level in range(2):
                             if "\\" not in inner:
                                 break
                             try:
@@ -431,6 +508,8 @@ class MaskingSession:
                                 break
                             if not isinstance(decoded, str) or decoded == inner:
                                 break
+                            if level == 0:
+                                self._reverse_decoded[placeholder] = decoded
                             inner = decoded
                             inner_ph = self._allocate(_JSON_FIELD_PREFIXES[key], inner)
                             self._record_literal(inner, inner_ph)
@@ -450,6 +529,29 @@ class MaskingSession:
                 out.append((text[cursor : match.start()], False))
             out.append((self._mask_arn_parts(*match.groups()), True))
             cursor = match.end()
+        if cursor < len(text):
+            out.append((text[cursor:], False))
+        return out
+
+    def _mask_resource_kv(self, text: str) -> list[_Segment]:
+        out: list[_Segment] = []
+        cursor = 0
+        for match in _RESOURCE_KV_RE.finditer(text):
+            val = match.group(1)
+            if (
+                val == "[REDACTED]"
+                or val.lower() == "unknown"
+                or val.startswith("arn:")
+                or _PLACEHOLDER_RE.fullmatch(val)
+            ):
+                continue
+            val_start = match.start(1)
+            if val_start > cursor:
+                out.append((text[cursor:val_start], False))
+            placeholder = self._allocate("RESOURCE", val)
+            self._record_literal(val, placeholder)
+            out.append((placeholder, True))
+            cursor = match.end(1)
         if cursor < len(text):
             out.append((text[cursor:], False))
         return out
@@ -502,8 +604,14 @@ class MaskingSession:
             candidate = raw
             # If preceded by a word char (e.g. ip:2001:db8::1, src:fe80::1),
             # split cleanly at the label's colon instead of swallowing the last
-            # hex char of the label (e.g. "c" in "src:").
-            if start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+            # hex char of the label (e.g. "c" in "src:"). Treat JSON-escaped
+            # whitespace (\n, \r, \t) as a clean boundary rather than a word char.
+            is_esc_ws = start >= 2 and text[start - 2 : start] in (r"\n", r"\r", r"\t")
+            if (
+                not is_esc_ws
+                and start > 0
+                and (text[start - 1].isalnum() or text[start - 1] == "_")
+            ):
                 colon_idx = candidate.find(":")
                 if colon_idx < 0:
                     continue
@@ -579,6 +687,7 @@ class MaskingSession:
             # or ARNs cannot break matching and leak real identifiers.
             segments = _apply_to_unprotected(segments, self._mask_json_fields)
             segments = _apply_to_unprotected(segments, self._mask_arns)
+            segments = _apply_to_unprotected(segments, self._mask_resource_kv)
             segments = _apply_to_unprotected(
                 segments, self._protect_existing_placeholders
             )
@@ -611,6 +720,26 @@ class MaskingSession:
                 lambda m: reverse.get(m.group(0), m.group(0)), text
             )
 
+    def _unmask_decoded(self, text: str) -> str:
+        if not text or "[" not in text:
+            return text
+        with self._lock:
+            if not self._reverse:
+                return text
+            reverse = self._reverse
+            reverse_decoded = self._reverse_decoded
+            return _PLACEHOLDER_RE.sub(
+                lambda m: reverse_decoded.get(
+                    m.group(0), reverse.get(m.group(0), m.group(0))
+                ),
+                text,
+            )
+
+    def _unmask_fallback(self, raw_json: str) -> str:
+        if "\\u005b" in raw_json.lower():
+            raw_json = _ESCAPED_PLACEHOLDER_OPEN_RE.sub("[", raw_json)
+        return self.unmask(raw_json)
+
     def unmask_json(self, raw_json: str) -> str:
         """Unmask every string inside a JSON document so quotes/escapes stay valid JSON.
 
@@ -621,18 +750,18 @@ class MaskingSession:
         try:
             parsed: Any = json.loads(raw_json)
         except (ValueError, RecursionError):
-            return self.unmask(raw_json)
+            return self._unmask_fallback(raw_json)
 
         def _walk(node: Any) -> Any:
             if isinstance(node, str):
-                return self.unmask(node)
+                return self._unmask_decoded(node)
             if isinstance(node, list):
                 return [_walk(item) for item in node]
             if isinstance(node, dict):
-                return {self.unmask(k): _walk(v) for k, v in node.items()}
+                return {self._unmask_decoded(k): _walk(v) for k, v in node.items()}
             return node
 
         try:
             return json.dumps(_walk(parsed), ensure_ascii=False)
         except RecursionError:
-            return self.unmask(raw_json)
+            return self._unmask_fallback(raw_json)

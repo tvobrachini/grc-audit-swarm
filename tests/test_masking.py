@@ -338,6 +338,144 @@ class TestMaskingSessionUnit:
                 should_mask(source=EvidenceSource.CLIENT, mask_terms=("Acme",)) is False
             )
 
+        # Unrecognized MASK_LLM_PROMPTS fails closed to "on"
+        monkeypatch.setenv("MASK_LLM_PROMPTS", "enabled")
+        assert masking_mode() == "on"
+        assert should_mask(source=EvidenceSource.NONE, mask_terms=()) is True
+
+        # ALLOW_CLIENT_EVIDENCE_TO_LLM=1 enables masking in auto mode (even for Planning)
+        monkeypatch.delenv("MASK_LLM_PROMPTS", raising=False)
+        monkeypatch.setenv("ALLOW_CLIENT_EVIDENCE_TO_LLM", "1")
+        assert masking_mode() == "auto"
+        assert should_mask(source=EvidenceSource.NONE, mask_terms=()) is True
+
+    def test_json_escaped_whitespace_boundaries(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession(mask_terms=["Acme Corp"])
+        cases = [
+            (r'{"rationale": "x\nAcme Corp policy"}', ("Acme Corp",)),
+            (r'{"msg": "hi\nalice@acme.com"}', ("alice@acme.com",)),
+            (r'{"msg": "hi\talice@acme.com"}', ("alice@acme.com",)),
+            (r'{"msg": "hi\ralice@acme.com"}', ("alice@acme.com",)),
+            (
+                r'{"arn": "x\narn:aws:iam::123456789012:user/bob"}',
+                ("123456789012", "bob"),
+            ),
+            (r'{"ip": "x\n203.0.113.42"}', ("203.0.113.42",)),
+            (r'{"ip6": "x\n2001:db8::1"}', ("2001:db8::1",)),
+        ]
+        for raw, secrets in cases:
+            masked = s.mask(raw)
+            for secret in secrets:
+                assert secret not in masked, f"{secret!r} leaked in {masked!r}"
+            assert s.unmask(masked) == raw
+
+        # Ensure \n was NOT consumed into [EMAIL_1]
+        email_masked = s.mask(r'{"msg": "hi\nalice@acme.com"}')
+        assert r"\n[EMAIL_" in email_masked
+
+    def test_scanner_resource_kv_masked_and_propagated(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        text = (
+            '    [FAIL] severity=high region=us-east-1 resource=my-secret-bucket (+3 more resource(s)) status_detail="check"\n'
+            '    [FAIL] severity=low region=us-east-1 resource=unknown resource status_detail="none"\n'
+            '    [FAIL] severity=low region=us-east-1 resource=[REDACTED] status_detail="r"\n'
+            '    [FAIL] severity=high region=us-east-1 resource=arn:aws:iam::123456789012:user/bob status_detail="a"\n'
+            '    [FAIL] severity=high region=us-east-1 resource=alice-[USER_1]-prod status_detail="p"\n'
+            "    Note: my-secret-bucket needs review."
+        )
+        masked = s.mask(text)
+        assert "my-secret-bucket" not in masked
+        assert "123456789012" not in masked
+        assert "bob" not in masked
+        assert "alice-[USER_1]-prod" not in masked
+        assert "resource=unknown resource" in masked
+        assert "resource=[REDACTED]" in masked
+        assert "(+3 more resource(s))" in masked
+        assert "resource=arn:aws:iam::" in masked
+        assert s.unmask(masked) == text
+
+    def test_arn_13_digit_placeholders_and_iam_commas(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        s.mask("Account 123456789012")
+        arn_text = (
+            "arn:aws:iam::[AWS_ACCOUNT_9999999999999]:user/dave-secret "
+            "arn:aws:iam::[AWS_ACCOUNT_1]:user/bob-secret "
+            "arn:aws:s3:::acme-[BUCKET_9999999999999]-secret "
+            "arn:aws:iam::123456789012:user/alice,smith, next"
+        )
+        masked = s.mask(arn_text)
+        for leak in ("dave-secret", "bob-secret", "acme-", "alice,smith"):
+            assert leak not in masked
+        assert "[IP_" not in masked
+        assert ", next" in masked
+        assert s.unmask(masked) == arn_text
+
+    def test_escaped_json_unmask_json_round_trip(self):
+        from swarm.masking import MaskingSession
+
+        for value in ('acme "west"', "acme\nwest", "dir\\sub"):
+            s = MaskingSession()
+            inner = json.dumps({"Name": value})
+            outer = json.dumps({"exact_quote_from_evidence": inner})
+            masked = s.mask(outer)
+            assert "acme" not in masked and "dir" not in masked
+            assert s.unmask(masked) == outer
+            assert s.unmask_json(masked) == outer
+            assert (
+                json.loads(s.unmask_json(masked))["exact_quote_from_evidence"] == inner
+            )
+
+    def test_skip_common_audit_words_in_literal_propagation(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession()
+        payload = json.dumps(
+            [
+                {"Name": "admin"},
+                {"Name": "default"},
+                {"Name": "alice-prod"},
+            ]
+        )
+        tail = " Check admin default policy and alice-prod."
+        masked = s.mask(payload + tail)
+        assert "alice-prod" not in masked
+        assert "Check admin default policy" in masked
+        assert s.unmask(masked) == payload + tail
+
+    def test_mask_terms_collapse_whitespace_and_json_escapes(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession(mask_terms=["Acme Corp"])
+        for variant in (
+            "Acme Corp",
+            "Acme  Corp",
+            "Acme\nCorp",
+            r"Acme\nCorp",
+            r"Acme\tCorp",
+            r"Acme\rCorp",
+        ):
+            masked = s.mask(f"Audit for {variant} done.")
+            assert "Acme" not in masked, f"leaked for {variant!r}: {masked!r}"
+            assert "Corp" not in masked, f"leaked for {variant!r}: {masked!r}"
+            assert s.unmask(masked) == f"Audit for {variant} done."
+
+    def test_unmask_json_recursion_fallback_decodes_u005b(self):
+        from swarm.masking import MaskingSession
+
+        s = MaskingSession(mask_terms=["Acme Corp"])
+        s.mask("Acme Corp")
+        deep = "[" * 2000 + r'"\u005bTERM_1] \u005BTERM_1]"' + "]" * 2000
+        restored = s.unmask_json(deep)
+        assert "Acme Corp Acme Corp" in restored
+        assert r"\u005b" not in restored
+        assert r"\u005B" not in restored
+
     def test_should_mask_fails_closed_for_unknown_source(self, monkeypatch):
         from swarm.masking import should_mask
 
@@ -717,6 +855,97 @@ class TestGatewayMasking:
         assert "alice@acme.com" not in msg
         assert exc_info.value.__cause__ is None
         assert exc_info.value.__suppress_context__ is True
+
+    def test_gateway_validation_error_with_value_error_validators(self):
+        from pydantic import field_validator
+
+        from swarm.llm_gateway import LLMResponseError
+        from swarm.masking import MaskingSession, masking_context
+        from swarm.schema import AuditFindingSchema
+
+        class _CustomValidated(BaseModel):
+            owner: str
+
+            @field_validator("owner")
+            @classmethod
+            def _check_owner(cls, v: str) -> str:
+                raise ValueError(f"bad owner {v} on acme-secret-bucket")
+
+        gateway = ZeroFrameworkLLMGateway(
+            completion_fn=lambda **_: '{"owner": "alice@acme.com"}'
+        )
+        with masking_context(MaskingSession(mask_terms=["acme-secret-bucket"])):
+            with pytest.raises(LLMResponseError) as exc_info:
+                gateway.invoke_structured(
+                    phase=2,
+                    role="tester",
+                    spec=_test_spec(),
+                    system_prompt="sys",
+                    user_prompt='{"Bucket": "acme-secret-bucket"}',
+                    response_model=_CustomValidated,
+                )
+        msg = str(exc_info.value)
+        assert "alice@acme.com" not in msg
+        assert "acme-secret-bucket" not in msg
+        assert exc_info.value.__cause__ is None
+
+        # Real AuditFindingSchema contradiction (model_validator raising ValueError)
+        contradictory = json.dumps(
+            {
+                "control_id": "IAM-1",
+                "title": "MFA check",
+                "tod_conclusion": "Effective",
+                "toe_conclusion": "Effective",
+                "exceptions_noted": 2,
+                "exact_quote_from_evidence": "alice@acme.com",
+            }
+        )
+        gateway2 = ZeroFrameworkLLMGateway(completion_fn=lambda **_: contradictory)
+        with masking_context(MaskingSession()):
+            with pytest.raises(LLMResponseError) as exc_info2:
+                gateway2.invoke_structured(
+                    phase=2,
+                    role="tester",
+                    spec=_test_spec(),
+                    system_prompt="sys",
+                    user_prompt="user",
+                    response_model=AuditFindingSchema,
+                )
+        assert "alice@acme.com" not in str(exc_info2.value)
+        assert exc_info2.value.__cause__ is None
+
+    def test_gateway_fails_closed_when_masking_required_without_context(
+        self, monkeypatch
+    ):
+        from swarm.llm_gateway import MaskingRequiredError
+
+        monkeypatch.setenv("MASK_LLM_PROMPTS", "1")
+        gateway = ZeroFrameworkLLMGateway(
+            completion_fn=lambda **_: _QuoteReply(exact_quote="ok", summary="ok")
+        )
+        with pytest.raises(MaskingRequiredError):
+            gateway.invoke_structured(
+                phase=1,
+                role="planner",
+                spec=_test_spec(),
+                system_prompt="sys",
+                user_prompt="user",
+                response_model=_QuoteReply,
+            )
+
+        # Also triggers on httpx path when ALLOW_CLIENT_EVIDENCE_TO_LLM=1 and no context.
+        monkeypatch.delenv("MASK_LLM_PROMPTS", raising=False)
+        monkeypatch.setenv("ALLOW_CLIENT_EVIDENCE_TO_LLM", "1")
+        http_gateway = ZeroFrameworkLLMGateway()
+        with pytest.raises(MaskingRequiredError):
+            http_gateway.invoke_structured(
+                phase=1,
+                role="planner",
+                spec=_test_spec(),
+                system_prompt="sys",
+                user_prompt="user",
+                response_model=_QuoteReply,
+            )
 
 
 class TestAuditFlowMasking:

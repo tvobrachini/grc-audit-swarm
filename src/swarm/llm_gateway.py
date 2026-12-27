@@ -25,7 +25,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from swarm.client_evidence import refuse_client_evidence
-from swarm.masking import MaskingSession, current_masking_session
+from swarm.masking import MaskingSession, current_masking_session, should_mask
 from swarm.model_routing import (
     ModelSpec,
     accepts_temperature,
@@ -241,6 +241,10 @@ def _http_error_text(response: httpx.Response, api_key: str | None, url: str) ->
     )
 
 
+class MaskingRequiredError(RuntimeError):
+    """Raised instead of sending an unmasked prompt when masking is required."""
+
+
 def _validate_json_reply(
     response_model: type[T],
     validation_json: str,
@@ -251,7 +255,7 @@ def _validate_json_reply(
     except ValidationError as exc:
         if mask_session is not None:
             safe_errors = mask_session.mask(
-                json.dumps(exc.errors(include_input=False, include_url=False))
+                exc.json(include_input=False, include_url=False, include_context=False)
             )
             raise LLMResponseError(
                 f"Model reply failed schema validation for {response_model.__name__}: "
@@ -295,7 +299,14 @@ class ZeroFrameworkLLMGateway:
     ) -> T:
         """Call ``spec.model_id`` enforcing ``response_model`` JSON schema and record an LLMCallReceipt."""
         t0 = time.monotonic()
+        if self._completion_fn is None:
+            refuse_client_evidence()
         mask_session = current_masking_session()
+        if mask_session is None and should_mask():
+            raise MaskingRequiredError(
+                "Outbound prompt masking is required for the active evidence source "
+                "or MASK_LLM_PROMPTS setting, but no masking_context is active."
+            )
         # Mask user_prompt first so JSON resource names extracted from it propagate to system_prompt.
         sent_user = mask_session.mask(user_prompt) if mask_session else user_prompt
         sent_system = (
