@@ -243,8 +243,14 @@ def planning_inputs(
     return {
         "theme": theme,
         "business_context": business_context,
+        # An empty field does not mean that the auditor gave no period: it may be
+        # in the free text or in the scope document merged into it.
         "audit_period": audit_period.strip()
-        or "not specified — state an assumed period",
+        or (
+            "the audit period field is empty — use a period stated in the theme or "
+            "business context as the auditor's own; only if there is none, state an "
+            "assumed period and label it as assumed"
+        ),
         "frameworks": ", ".join(frameworks),
         "qa_feedback": "",
     }
@@ -269,12 +275,12 @@ def reporting_inputs(
     papers: WorkingPaperSchema | None,
     audit_period: str = "",
 ) -> dict[str, Any]:
-    # Planning assumes a period when none is recorded, and the working papers may
-    # repeat it without that word.
+    # Planning assumes a period when the auditor gave none, and the working papers
+    # may repeat it without that word.
     period = audit_period.strip() or (
-        "not recorded by the auditor — describe any audit period you state, "
-        "including one taken from the working papers, as assumed and not recorded "
-        "by the auditor"
+        "the audit period field is empty — report a period stated in the theme or "
+        "business context as the auditor's own; describe a period that comes only "
+        "from the plan or the working papers as assumed"
     )
     return {
         "theme": theme,

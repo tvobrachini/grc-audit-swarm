@@ -183,7 +183,10 @@ class TestAuditPeriodField:
         p_set = planning_inputs("S3", "ctx", ["CIS"], "Q1 2026")
         assert p_set["audit_period"] == "Q1 2026"
         p_blank = planning_inputs("S3", "ctx", ["CIS"])
-        assert p_blank["audit_period"] == "not specified — state an assumed period"
+        assert p_blank["audit_period"].startswith("the audit period field is empty")
+        assert p_blank["audit_period"].endswith(
+            "only if there is none, state an assumed period and label it as assumed"
+        )
 
         r_set = reporting_inputs(
             "S3", "ctx", ["CIS"], make_racm(), make_papers(), "Q1 2026"
@@ -198,28 +201,52 @@ class TestAuditPeriodField:
         tasks["racm_drafting_task"]["description"].format(**p_blank)
 
     @pytest.mark.parametrize("blank", ["", "   "])
-    def test_reporting_is_told_that_no_audit_period_was_recorded(self, blank):
+    def test_reporting_is_told_that_the_audit_period_field_is_empty(self, blank):
         inputs = reporting_inputs(
             "S3", "ctx", ["CIS"], make_racm(), make_papers(), blank
         )
         tasks = yaml.safe_load((CONFIG_DIR / "reporting_tasks.yaml").read_text())
         for name in ("deficiency_evaluation_task", "drafting_task"):
             prompt = tasks[name]["description"].format(**inputs)
-            assert "Audit period: not recorded by the auditor" in prompt
-            assert "as assumed and not recorded by the auditor. Frameworks:" in prompt
-        assert (
-            "audit period as assumed" in tasks["executive_summary_task"]["description"]
-        )
+            assert "Audit period: the audit period field is empty" in prompt
+            assert (
+                "a period that comes only from the plan or the working papers "
+                "as assumed. Frameworks:"
+            ) in prompt
+        summary_task = tasks["executive_summary_task"]["description"]
+        assert "audit period as assumed" in summary_task
 
         recorded = reporting_inputs(
             "S3", "ctx", ["CIS"], make_racm(), make_papers(), "Q1 2026"
         )
         assert "assumed" not in recorded["scope_string"]
 
-    def test_report_export_marks_unrecorded_period_as_assumed(self):
+    def test_period_in_the_business_context_is_the_auditors_own(self):
+        context = "Billing on AWS. The audit covers 2025-07-01 to 2026-06-30."
+        planning = yaml.safe_load((CONFIG_DIR / "planning_tasks.yaml").read_text())
+        reporting = yaml.safe_load((CONFIG_DIR / "reporting_tasks.yaml").read_text())
+        plan_inputs = planning_inputs("ITGC", context, ["COSO"])
+        report_inputs = reporting_inputs(
+            "ITGC", context, ["COSO"], make_racm(), make_papers()
+        )
+        own = "a period stated in the theme or business context as the auditor's own"
+        for tasks, name, inputs in (
+            (planning, "context_task", plan_inputs),
+            (planning, "racm_drafting_task", plan_inputs),
+            (reporting, "deficiency_evaluation_task", report_inputs),
+            (reporting, "drafting_task", report_inputs),
+        ):
+            prompt = tasks[name]["description"].format(**inputs)
+            assert context in prompt, name
+            assert own in prompt, name
+
+    def test_report_export_asks_to_confirm_an_unrecorded_period(self):
         report = make_report()
         report.detailed_report = "Audit period: 2026-01-01 to 2026-12-31 (assumed)."
-        note = "Treat any audit period stated in the report text as assumed."
+        note = (
+            "The audit period field is empty; confirm any audit period stated in "
+            "the report text, because Planning may have assumed it."
+        )
         gates = frozenset({1, 2, 3})
         blank = report_markdown(
             report, [], ExportContext("s-1", "S3", "COMPLETED", gates)

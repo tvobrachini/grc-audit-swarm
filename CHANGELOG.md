@@ -16,7 +16,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **Statements in evidence and reports**
 - The first line of a Security Hub evidence record states how each filter compares, such as `WorkflowStatus NOT_EQUALS 'SUPPRESSED'`. It showed only the value, so a report could say that the import held suppressed findings only. Records stored before this version keep the old line.
-- When no audit period was recorded, Reporting is told so and asked to describe any period it states as assumed, and `report.md` says after "Not recorded" to treat any audit period in the report text as assumed. Before, a report could state the period that Planning had assumed as if the auditor had recorded it.
+- When the audit period field is empty, Planning and Reporting are told to use a period stated in the theme or business context as the auditor's own, and to describe any other period as assumed. `report.md` says after "Not recorded" to confirm any audit period stated in the report text, because Planning may have assumed it. Before, a report could state the period that Planning had assumed as if the auditor had recorded it.
 
 **Client evidence and models**
 - Evidence from a real AWS account or a scanner file goes to a model only with `ALLOW_CLIENT_EVIDENCE_TO_LLM=1`. Without it, Fieldwork stops in `ERROR_PHASE_2` before AWS or the file is read, and Reporting on such evidence stops too. The gateway checks again before every request. This applies to local models as well.

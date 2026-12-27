@@ -1123,7 +1123,8 @@ def report_markdown(
     exec_body = sanitize_report(exec_body)
     detailed_body = sanitize_report(detailed_body)
     audit_period = _one_line(ctx.audit_period) or (
-        "Not recorded. Treat any audit period stated in the report text as assumed"
+        "Not recorded. The audit period field is empty; confirm any audit period "
+        "stated in the report text, because Planning may have assumed it"
     )
     lines = [
         sanitize_report(f"# GRC Audit Report — {_one_line(ctx.session_name)}"),
