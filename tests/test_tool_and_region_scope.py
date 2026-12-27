@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from flow_builders import (  # type: ignore[import-not-found]
     make_papers,
@@ -22,6 +23,7 @@ from flow_builders import (  # type: ignore[import-not-found]
     make_report,
 )
 
+from api.evidence_export import _record_section
 from api.exports import (
     ExportContext,
     _trail_line,
@@ -30,13 +32,20 @@ from api.exports import (
     report_markdown,
     working_papers_xlsx,
 )
+from api.routers.sessions import _sealed_list
+from evals.aws_sim import simulated_account
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow
 from swarm.crews import fieldwork_crew
-from swarm.evidence import EvidenceAssuranceProtocol
+from swarm.evidence import (
+    EvidenceAssuranceProtocol,
+    read_evidence,
+    unsupported_passes,
+    unverified_findings,
+)
 from swarm.oscal_ar import PROJECT_NS
 from swarm.prompt_inputs import fieldwork_inputs
-from swarm.schema import QA_PushbackSchema
+from swarm.schema import AuditFindingSchema, QA_PushbackSchema
 from swarm.state.schema import AuditState
 from swarm.tools import aws_checks, aws_tools, findings_tools
 
@@ -201,6 +210,7 @@ class TestScopeCatalogAndNormalization:
                 "ap-southeast-2",
             ]
         ) == ["us-east-1", "eu-west-1", "us-gov-west-1", "cn-north-1", "ap-southeast-2"]
+        assert normalize_aws_regions(["eusc-de-east-1"]) == ["eusc-de-east-1"]
 
         with pytest.raises(ValueError, match="not a string"):
             normalize_aws_regions("us-east-1")
@@ -208,6 +218,17 @@ class TestScopeCatalogAndNormalization:
             normalize_aws_regions(b"us-east-1")  # type: ignore[arg-type]
         for bad in ("", "   ", "us-east", "east-1", "us-1", "us-east-1;rm", "global"):
             with pytest.raises(ValueError):
+                normalize_aws_regions([bad])
+
+        for bad in (
+            "us-east-\u0661",  # a digit, but not an ASCII one
+            "us-east-1,eu-west-1",
+            "us-east-1\neu-west-1",
+            "us east-1",
+            "us-east-1\x00",
+            "abcd-de-east-1",
+        ):
+            with pytest.raises(ValueError, match="Invalid AWS region"):
                 normalize_aws_regions([bad])
 
         twenty = [f"us-east-{i}" for i in range(1, 21)]
@@ -402,6 +423,198 @@ class TestFieldworkCrewAndRegionContext:
         ) == ["aa_client"]
 
 
+def _kms_client(region: str, state: str):
+    """A region whose one KMS key rotates (pass) or not (fail), whose key cannot
+    be read (denied), or that has no key (empty)."""
+    client = MagicMock()
+    client.meta.region_name = region
+    keys = [] if state == "empty" else [{"KeyId": f"key-{region}"}]
+    client.get_paginator.return_value.paginate.return_value = [{"Keys": keys}]
+    client.describe_key.return_value = {
+        "KeyMetadata": {"KeyManager": "CUSTOMER", "KeyState": "Enabled"}
+    }
+    client.get_key_rotation_status.return_value = {
+        "KeyRotationEnabled": state == "pass"
+    }
+    if state == "denied":
+        client.get_key_rotation_status.side_effect = ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "denied"}},
+            "GetKeyRotationStatus",
+        )
+    return client
+
+
+def _guardduty_client(region: str, status: str):
+    client = _make_regional_client(region)
+    client.get_detector.return_value = {"Status": status}
+    return client
+
+
+def _read_regions(module, tool_name: str, clients: dict) -> str:
+    """Vault ID of what the tool registers when it reads these regions."""
+    make = getattr(module, "make_aws_tools", None) or module.make_findings_tools
+    with (
+        patch.object(
+            module,
+            "_boto_client",
+            side_effect=lambda _, region_name: clients[region_name],
+        ),
+        aws_tools.aws_regions_context(list(clients)),
+    ):
+        tool = next(t for t in make("sess-1") if t.func.__name__ == tool_name)
+        return _split_tool_output(tool.run(""))[0]
+
+
+def _payload(vault_id: str) -> str:
+    view = read_evidence(vault_id, session_id="sess-1", cited=True)
+    assert view and view.text
+    return view.text
+
+
+def _accepts_pass(vault_id: str, quote: str) -> bool:
+    finding = AuditFindingSchema(
+        control_id="CTRL-01",
+        vault_id_reference=vault_id,
+        exact_quote_from_evidence=quote,
+        tod_conclusion="Effective",
+        toe_conclusion="Effective",
+        test_conclusion="Tested.",
+    )
+    assert finding.result == "No exception"
+    return not (
+        unverified_findings([finding], session_id="sess-1")
+        or unsupported_passes([finding], session_id="sess-1")
+    )
+
+
+class TestNoExceptionOverSeveralRegions:
+    @pytest.fixture(autouse=True)
+    def _vault(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
+        monkeypatch.delenv("VAULT_ENCRYPTION_KEY", raising=False)
+
+    def _kms(self, *states: str) -> str:
+        names = ["us-east-1", "eu-west-1", "ap-south-1"]
+        clients = {n: _kms_client(n, s) for n, s in zip(names, states, strict=False)}
+        return _read_regions(aws_tools, "get_kms_key_rotation", clients)
+
+    @pytest.mark.parametrize(
+        "states",
+        [
+            ("fail", "pass"),
+            ("pass", "fail"),
+            ("pass", "fail", "pass"),
+            ("empty", "empty"),
+            ("pass", "denied"),
+            ("denied", "pass"),
+        ],
+    )
+    def test_no_quote_supports_a_pass(self, states):
+        vault_id = self._kms(*states)
+        payload = _payload(vault_id)
+        accepted = [
+            quote
+            for quote in {payload, *payload.split("\n")}
+            if _accepts_pass(vault_id, quote)
+        ]
+        assert accepted == []
+
+    def test_every_region_passes(self):
+        vault_id = self._kms("pass", "pass")
+        assert _accepts_pass(vault_id, '"Verdict": "PASS"')
+        assert _accepts_pass(vault_id, _payload(vault_id))
+        assert not _accepts_pass(vault_id, "=== Region: us-east-1 ===")
+
+    @pytest.mark.parametrize("states", [("pass", "empty"), ("empty", "pass")])
+    def test_region_with_nothing_to_test_beside_a_pass(self, states):
+        vault_id = self._kms(*states)
+        assert _accepts_pass(vault_id, '"Verdict": "PASS"')
+        assert not _accepts_pass(vault_id, '"Verdict": "UNKNOWN"')
+        # From the region that was not tested, and from both.
+        assert not _accepts_pass(vault_id, '"evaluated_keys": 0,')
+        assert not _accepts_pass(vault_id, '"rotation_disabled": 0,')
+        assert not _accepts_pass(vault_id, _payload(vault_id))
+
+    def test_unknown_for_another_reason_beside_a_pass(self):
+        # A status the check does not know: read, so the record is complete.
+        clients = {
+            "us-east-1": _guardduty_client("us-east-1", "ENABLED"),
+            "eu-west-1": _guardduty_client("eu-west-1", "SUSPENDED"),
+        }
+        vault_id = _read_regions(aws_tools, "get_guardduty_detectors", clients)
+        assert '"Verdict": "UNKNOWN"' in _payload(vault_id)
+        assert not _accepts_pass(vault_id, '"Verdict": "PASS"')
+
+    def test_simulated_account_is_read_per_region(self):
+        with (
+            simulated_account({"guardduty": True}),
+            aws_tools.aws_regions_context(["us-east-1", "eu-west-1"]),
+        ):
+            tool = next(
+                t
+                for t in aws_tools.make_aws_tools("sess-1")
+                if t.func.__name__ == "get_guardduty_detectors"
+            )
+            vault_id, _ = _split_tool_output(tool.run(""))
+        assert "No enabled GuardDuty detector found in eu-west-1" in _payload(vault_id)
+        assert not _accepts_pass(vault_id, '"Verdict": "PASS"')
+
+    @pytest.mark.parametrize("regions", [["us-east-1"], ["us-east-1", "eu-west-1"]])
+    def test_healthy_security_hub_record(self, regions):
+        clients = {r: _make_securityhub_client(r) for r in regions}
+        vault_id = _read_regions(findings_tools, "get_securityhub_findings", clients)
+        lines = _payload(vault_id).split("\n")
+        finding = next(line for line in lines if "[PASSED]" in line)
+        assert _accepts_pass(vault_id, finding)
+        header = f"=== Region: {regions[-1]} ==="
+        assert header in lines
+        for quote in (header, f"  {header}\n", f"{header}\n{lines[1]}"):
+            assert not _accepts_pass(vault_id, quote)
+
+    def test_security_hub_record_with_a_failed_region(self):
+        clients = {
+            "us-east-1": _make_securityhub_client("us-east-1"),
+            "eu-west-1": _make_securityhub_client("eu-west-1", fail=True),
+        }
+        vault_id = _read_regions(findings_tools, "get_securityhub_findings", clients)
+        lines = _payload(vault_id).split("\n")
+        assert not any(_accepts_pass(vault_id, line) for line in lines if line)
+
+    @pytest.mark.parametrize(
+        ("regions", "shown"),
+        [
+            (["us-east-1"], "us-east-1"),
+            (["us-east-1", "eu-west-1"], "us-east-1, eu-west-1"),
+        ],
+    )
+    def test_evidence_views_name_the_regions(self, regions, shown):
+        clients = {r: _kms_client(r, "pass") for r in regions}
+        vault_id = _read_regions(aws_tools, "get_kms_key_rotation", clients)
+        view = read_evidence(vault_id, session_id="sess-1", cited=True)
+        assert view and view.region == shown
+        assert f"| Region | {shown} |" in _record_section(vault_id, view, [])
+
+    @pytest.mark.parametrize(
+        ("module", "tool_name"),
+        [
+            (aws_tools, "get_kms_key_rotation"),
+            (findings_tools, "get_securityhub_findings"),
+        ],
+    )
+    def test_test_double_without_a_region_is_never_bypassed(
+        self, module, tool_name, monkeypatch
+    ):
+        real = MagicMock()
+        monkeypatch.setattr("boto3.client", real)
+        monkeypatch.setattr(module, "_boto_client", lambda service: MagicMock())
+        make = getattr(module, "make_aws_tools", None) or module.make_findings_tools
+        tool = next(t for t in make("sess-1") if t.func.__name__ == tool_name)
+        with aws_tools.aws_regions_context(["us-east-1"]):
+            with pytest.raises(TypeError, match="region_name"):
+                tool.func("")
+        real.assert_not_called()
+
+
 class TestFlowTrailAndPromptInputs:
     def test_state_and_authoritative_trail_resist_tampering(self):
         state = AuditState()
@@ -437,15 +650,20 @@ class TestFlowTrailAndPromptInputs:
         assert blank.selected_tools() == []
         assert blank.aws_regions() == []
 
-        # Legacy audit whose audit_created entry lacks those keys falls back to state.
+        # An audit_created entry without those keys is from before the scope
+        # existed, so values in the editable state were never sealed.
         legacy = AuditFlow()
         legacy.record_preparer("Pat")
         legacy.state.approval_trail[0].pop("selected_tools", None)
         legacy.state.approval_trail[0].pop("aws_regions", None)
         legacy.state.selected_tools = ["get_kms_key_rotation"]
         legacy.state.aws_regions = ["us-west-2"]
-        assert legacy.selected_tools() == ["get_kms_key_rotation"]
-        assert legacy.aws_regions() == ["us-west-2"]
+        assert legacy.selected_tools() == []
+        assert legacy.aws_regions() == []
+        stored = {"state_snapshot": legacy.state.model_dump(mode="json")}
+        assert stored["state_snapshot"]["aws_regions"] == ["us-west-2"]
+        assert _sealed_list(stored, None, "selected_tools") == []
+        assert _sealed_list(stored, None, "aws_regions") == []
 
     def test_fieldwork_phase_uses_selected_tools_and_regions_context(self, monkeypatch):
         monkeypatch.delenv("DEMO_MODE", raising=False)

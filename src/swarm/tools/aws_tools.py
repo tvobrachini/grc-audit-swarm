@@ -36,7 +36,6 @@ from swarm.tools.aws_checks import (
 )
 from swarm.tools.scope import (
     aws_regions_context,
-    boto_client_for_region,
     current_aws_regions,
 )
 
@@ -67,12 +66,8 @@ _PARTIAL_NOTICE = (
 )
 
 
-def _boto_client(service: str):
-    return boto3.client(service)
-
-
-def _boto_client_for_region(service: str, region: str | None = None):
-    return boto_client_for_region(_boto_client, service, region)
+def _boto_client(service: str, region_name: str | None = None):
+    return boto3.client(service, region_name=region_name)
 
 
 _APP_VERSION = _app_version()
@@ -120,7 +115,11 @@ def _run_collector_once(
     caller_identity: str | None = None
     failed: list[list[int]] = []
     try:
-        client = _boto_client_for_region(service, target_region)
+        client = (
+            _boto_client(service, region_name=target_region)
+            if target_region
+            else _boto_client(service)
+        )
         region = region_of(client) or target_region
         result = collect(client)
     except (ClientError, BotoCoreError) as e:

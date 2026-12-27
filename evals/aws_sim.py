@@ -239,8 +239,8 @@ def simulated_account(aws: dict[str, Any]) -> Iterator[dict[str, Any]]:
             env["account_id"] = env["sts"].get_caller_identity()["Account"]
             declared = plant(env, aws)
 
-            def client_for(service: str) -> Any:
-                client = boto3.client(service)
+            def client_for(service: str, region_name: str | None = None) -> Any:
+                client = boto3.client(service, region_name=region_name)
                 if service == "s3":
                     return PolicyStatusProxy(client, declared)
                 if service == "iam" and aws.get("root_mfa"):

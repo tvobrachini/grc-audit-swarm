@@ -214,7 +214,7 @@ def _sealed_list(
     snapshot = data.get("state_snapshot") or {}
     trail = snapshot.get("approval_trail") or []
     created = [e for e in trail if e.get("action") == "audit_created"]
-    if created and field_name in created[0]:
+    if created:  # without the key: from before the scope existed, so none
         raw = str(created[0].get(field_name) or "")
         return [item for item in (x.strip() for x in raw.split(",")) if item]
     raw_list = snapshot.get(field_name)

@@ -46,19 +46,15 @@ from swarm.tools.findings_checks import (
     parse_asff_records,
     parse_prowler_findings,
 )
-from swarm.tools.scope import boto_client_for_region, current_aws_regions
+from swarm.tools.scope import current_aws_regions
 
 _APP_VERSION = _app_version()
 
 MAX_PROWLER_PATH_LENGTH = 4096
 
 
-def _boto_client(service: str):
-    return boto3.client(service)
-
-
-def _boto_client_for_region(service: str, region: str | None = None):
-    return boto_client_for_region(_boto_client, service, region)
+def _boto_client(service: str, region_name: str | None = None):
+    return boto3.client(service, region_name=region_name)
 
 
 def _region_of(client) -> str | None:
@@ -248,7 +244,7 @@ def make_findings_tools(session_id: str):
         line_offset = 0
         for target_region in scoped_regions:
             try:
-                client = _boto_client_for_region("securityhub", target_region)
+                client = _boto_client("securityhub", region_name=target_region)
                 sec_region = _region_of(client) or target_region
                 raw_findings, truncated = collect_securityhub_findings(
                     client, filters, max_findings=max_findings

@@ -618,21 +618,28 @@ class AuditFlow:
         return self.state.audit_period
 
     def selected_tools(self) -> list[str]:
-        """Fieldwork tool allowlist sealed at creation (empty = all tools)."""
+        """Fieldwork tool allowlist sealed at creation (empty = all tools).
+
+        An ``audit_created`` entry without the key is from before the scope
+        existed: the audit had none, whatever the editable state says.
+        """
         created = [
             e for e in self.state.approval_trail if e.get("action") == "audit_created"
         ]
-        if created and "selected_tools" in created[0]:
+        if created:
             raw = str(created[0].get("selected_tools") or "")
             return [t for t in (x.strip() for x in raw.split(",")) if t]
         return list(self.state.selected_tools)
 
     def aws_regions(self) -> list[str]:
-        """AWS region scope sealed at creation (empty = environment default)."""
+        """AWS region scope sealed at creation (empty = environment default).
+
+        An entry without the key means none, as in :meth:`selected_tools`.
+        """
         created = [
             e for e in self.state.approval_trail if e.get("action") == "audit_created"
         ]
-        if created and "aws_regions" in created[0]:
+        if created:
             raw = str(created[0].get("aws_regions") or "")
             return [r for r in (x.strip() for x in raw.split(",")) if r]
         return list(self.state.aws_regions)

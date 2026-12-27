@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import inspect
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -12,8 +11,9 @@ from typing import Any
 MAX_AWS_REGIONS = 20
 
 # Strict AWS region name format (commercial, GovCloud, China, ISO-like partitions
-# using standard ``<cc>-<dir>(-<dir>)*-<num>`` syntax).
-_AWS_REGION_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d+$")
+# using standard ``<cc>-<dir>(-<dir>)*-<num>`` syntax, and the European Sovereign
+# Cloud's ``eusc-de-east-1``).
+_AWS_REGION_RE = re.compile(r"^(?:[a-z]{2}|eusc)(?:-[a-z]+)+-[0-9]+$")
 
 AVAILABLE_FIELDWORK_TOOLS: tuple[dict[str, Any], ...] = (
     {
@@ -174,36 +174,6 @@ def aws_regions_context(regions: Sequence[str] | None) -> Iterator[None]:
         yield
     finally:
         _CURRENT_AWS_REGIONS.reset(token)
-
-
-def accepts_region_name(factory: Callable[..., Any]) -> bool:
-    """True when ``factory`` accepts a ``region_name`` keyword argument."""
-    try:
-        sig = inspect.signature(factory)
-    except (TypeError, ValueError):
-        return False
-    for name, param in sig.parameters.items():
-        if param.kind == inspect.Parameter.VAR_KEYWORD:
-            return True
-        if name == "region_name" and param.kind in (
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            inspect.Parameter.KEYWORD_ONLY,
-        ):
-            return True
-    return False
-
-
-def boto_client_for_region(
-    factory: Callable[..., Any], service: str, region: str | None = None
-) -> Any:
-    """Call ``factory`` for ``service``, passing ``region_name`` when supported."""
-    if region is None:
-        return factory(service)
-    if accepts_region_name(factory):
-        return factory(service, region_name=region)
-    import boto3
-
-    return boto3.client(service, region_name=region)
 
 
 def filter_tools(
