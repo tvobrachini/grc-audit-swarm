@@ -1,6 +1,6 @@
 # Answer key v1.2.0: sign-off sheet
 
-**DRAFT. Not signed off yet.** v1.1.0 stays the default until the owner signs this.
+**SIGNED OFF by the owner on 2026-12-27.** The owner answered on a summary in the working session. This sheet is the full record. The answer does not say that the owner checked each wording.
 
 **Why.** In the rehearsal of s11 on 2026-12-27 (simulated AWS), the plan contained a control that begins "Access to the billing system is reviewed quarterly". v1.1.0 did not recognise it as an access review, so the report listed it as unmatched.
 
@@ -38,4 +38,8 @@ No other text changed. "Access to source code is restricted, and changes are rev
 
 ## Question for the owner
 
-1. Sign off v1.2.0 with this keyword and make it the default? *Recommended: yes. Alternative: keep v1.1.0 and check such controls by hand.*
+1. Sign off v1.2.0 with this keyword and make it the default? *Recommended: yes. Alternative: keep v1.1.0 and check such controls by hand.* **Answer (owner, 2026-12-27): yes to both.**
+
+The summary showed the table of the 30 wordings, that the false-pass count can go down (with the MFA example), a wording that is still missed, and the one wrong match.
+
+To change an outcome, edit the key, bump `version` and sign off again.

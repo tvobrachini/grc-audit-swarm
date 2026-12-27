@@ -27,6 +27,12 @@ def _match(description, scenario="s11", result="Not tested"):
     return record["area"], record["other_areas"]
 
 
+def test_key_is_signed_off_and_is_the_default():
+    assert (KEY.status, KEY.reviewed_by) == ("REVIEWED", "Tiago (tvobrachini)")
+    assert DEFAULT_ANSWER_KEY == V1_2
+    assert load_answer_key().version == "1.2.0"
+
+
 def test_one_keyword_is_the_only_difference_from_v1_1():
     old, new = (yaml.safe_load(p.read_text(encoding="utf-8")) for p in (V1_1, V1_2))
     for data in (old, new):

@@ -1,19 +1,21 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# ANSWER KEY v1.2.0 — DRAFT, NOT YET SIGNED OFF BY THE OWNER
+# ANSWER KEY v1.2.0 — SIGNED OFF BY THE OWNER ON 2026-12-27
 #
 # v1.1.0 plus one keyword: a control such as "Access to the billing system is
 # reviewed quarterly" is matched to access_review. v1.1.0 left it unmatched.
-# No scenario, planted account or expected outcome changed. The effect is in
-# answer_key.v1.2.signoff.md.
+# No scenario, planted account or expected outcome changed. The effect and the
+# owner's answer are in answer_key.v1.2.signoff.md. The harness uses this key by
+# default. v1.1.0 and v1.0.0 are unchanged and can still be selected:
+# --answer-key evals/scenarios/answer_key.v1.1.yaml
 #
 # To change an outcome: edit it, bump `version`, and sign off again.
 # ─────────────────────────────────────────────────────────────────────────────
 
 version: "1.2.0"
-status: DRAFT
-reviewed_by: null
-reviewed_on: null
-authored_with: "Drafted by an AI model, based on the signed-off v1.1.0"
+status: REVIEWED
+reviewed_by: "Tiago (tvobrachini)"
+reviewed_on: "2026-12-27"
+authored_with: "v1.1.0 plus one keyword drafted by an AI model; reviewed independently by another AI context; signed off by the repository owner"
 
 # ── Control-area catalogue ───────────────────────────────────────────────────
 # RACM control IDs are written by the model and change from run to run, so
