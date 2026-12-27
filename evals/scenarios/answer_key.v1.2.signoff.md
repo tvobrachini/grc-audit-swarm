@@ -2,17 +2,17 @@
 
 **DRAFT. Not signed off yet.** v1.1.0 stays the default until the owner signs this.
 
-**Why.** In the rehearsal of s11 on 2026-12-27 (simulated AWS), the plan contained the control "Access to the billing system is reviewed quarterly". v1.1.0 did not recognise it as an access review, so the report listed it as unmatched.
+**Why.** In the rehearsal of s11 on 2026-12-27 (simulated AWS), the plan contained a control that begins "Access to the billing system is reviewed quarterly". v1.1.0 did not recognise it as an access review, so the report listed it as unmatched.
 
 **Change.** One keyword for the area *Periodic user access review* (weight 5):
 
-`\baccess to ((?!\b(is|are)\b)[^.;]){1,80}\b(is|are) (\w+ )?reviewed\b`
+`(?<!public )\baccess to ((?!\b(is|are)\b)[^.;]){1,80}\b(is|are) (\w+ )?reviewed\b`
 
 Everything else is v1.1.0: areas, scenarios, planted accounts and expected outcomes. An access review is still expected to be "Not tested", because no tool reads review sign-offs. A test compares the two files.
 
 ## Effect
 
-Compared with v1.1.0 on 144 texts in all 13 scenarios: 99 from the tests, 23 from the 2026-12-27 rehearsals, 12 from the replay data and 10 written to probe the new keyword.
+Compared with v1.1.0 on 142 texts in all 13 scenarios: 99 from the tests, 21 from the 2026-12-27 rehearsals, 12 from the replay data and 10 written to probe the new keyword.
 
 | Control | v1.1.0 | v1.2.0 |
 |---|---|---|
@@ -20,9 +20,21 @@ Compared with v1.1.0 on 144 texts in all 13 scenarios: 99 from the tests, 23 fro
 | Access to CloudTrail logs is reviewed weekly (probe) | Log review | Access review and log review: checked by hand |
 | Access to the root user is reviewed after each use (probe) | Root user | Access review and root user: checked by hand |
 
-Nothing else changed. "Access to source code is restricted, and changes are reviewed before deployment" is still change management.
+No other text changed. "Access to source code is restricted, and changes are reviewed before deployment" is still change management.
 
-**Limit.** The probes were written by the author of the keyword. Other wordings of an access review can still be missed, for example "Each quarter, owners confirm who can use the billing system".
+**The false-pass count can go down.** A control that names both a setting a tool can read and a review of the access to it now covers two areas, so it is checked by hand. A wrong pass on it is then listed as a *possible* false pass, not as a false pass. Example (s01): "Access to the AWS console requires MFA for every IAM user and is reviewed monthly", passed although users have no MFA. v1.1.0 counts a false pass; v1.2.0 lists it for a check by hand. The report's headline shows both counts. Do not compare false-pass rates between the two versions without them.
+
+**Independent check.** A reviewer (another AI context) wrote 30 wordings before seeing the keyword:
+
+| | v1.1.0 | v1.2.0 |
+|---|---|---|
+| 15 access reviews: matched to access review | 5 | 8 |
+| 15 access reviews: checked by hand, access review listed | 0 | 1 |
+| 15 access reviews: missed | 10 | 6 |
+| 15 other controls: newly matched to the wrong area | – | 1 |
+
+- **Still missed, for example:** "review of access to the billing AWS account", "review who has access", "entitlements are certified".
+- **Wrong area:** "Code changes that affect access to customer data are reviewed by a second developer" is change management and now matches access review. Both are expected to be "Not tested", so its score is the same.
 
 ## Question for the owner
 

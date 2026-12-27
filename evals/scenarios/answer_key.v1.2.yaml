@@ -157,7 +157,7 @@ areas:
       # "reviews all user access", "access rights are reviewed"; not access keys.
       - {pattern: '\breview.{0,30}\b((user|logical|privileged|system) access\b(?! keys?)|access rights|entitlements|permissions)|\b((user|logical|privileged|system) access\b(?! keys?)|access rights|entitlements|permissions).{0,60}\breview', weight: 5}
       # "Access to the billing system is reviewed quarterly" (new in v1.2.0).
-      - {pattern: '\baccess to ((?!\b(is|are)\b)[^.;]){1,80}\b(is|are) (\w+ )?reviewed\b', weight: 5}
+      - {pattern: '(?<!public )\baccess to ((?!\b(is|are)\b)[^.;]){1,80}\b(is|are) (\w+ )?reviewed\b', weight: 5}
     default_expectation:
       expected_result: Not tested
       rationale: >-

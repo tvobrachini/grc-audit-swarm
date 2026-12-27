@@ -1,11 +1,16 @@
 """Answer key v1.2: v1.1 plus one keyword for access reviews."""
 
+import os
+import sys
+
 import pytest
 import yaml
 
-from evals.answer_key import DEFAULT_ANSWER_KEY, load_answer_key
-from evals.mapping import map_finding, racm_controls
-from evals.pipeline import expand_racm
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from evals.answer_key import DEFAULT_ANSWER_KEY, load_answer_key  # noqa: E402
+from evals.mapping import map_finding, racm_controls  # noqa: E402
+from evals.pipeline import expand_racm  # noqa: E402
 
 V1_1 = DEFAULT_ANSWER_KEY.with_name("answer_key.v1.1.yaml")
 V1_2 = DEFAULT_ANSWER_KEY.with_name("answer_key.v1.2.yaml")
@@ -13,12 +18,12 @@ KEY = load_answer_key(V1_2)
 HEADER = ("version", "status", "reviewed_by", "reviewed_on", "authored_with")
 
 
-def _match(description):
+def _match(description, scenario="s11", result="Not tested"):
     controls = [{"control_id": "C", "description": description}]
-    finding = {"control_id": "C", "result": "Not tested"}
-    s11 = next(s for s in KEY.scenarios if s.id.startswith("s11"))
+    finding = {"control_id": "C", "result": result}
+    chosen = next(s for s in KEY.scenarios if s.id.startswith(scenario))
     racm = racm_controls(expand_racm({"controls": controls}, "t"))
-    record = map_finding(finding, racm, {}, KEY, s11)
+    record = map_finding(finding, racm, {}, KEY, chosen)
     return record["area"], record["other_areas"]
 
 
@@ -58,3 +63,17 @@ def test_a_review_of_access_to_a_system_is_an_access_review(description):
 )
 def test_a_review_of_something_else_is_not_an_access_review(description, area):
     assert _match(description) == (area, [])
+
+
+def test_a_pass_on_public_access_is_still_scored():
+    control = "Public access to S3 buckets is reviewed monthly."
+    assert _match(control, "s05", "No exception") == ("s3_public_access", [])
+
+
+def test_a_pass_on_a_setting_and_a_review_of_access_is_checked_by_hand():
+    control = (
+        "Access to the AWS console requires MFA for every IAM user and is "
+        "reviewed monthly."
+    )
+    area, by_hand = _match(control, "s01", "No exception")
+    assert (area, set(by_hand)) == (None, {"iam_mfa", "access_review"})
