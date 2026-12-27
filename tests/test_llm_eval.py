@@ -9,6 +9,7 @@ import os
 import sys
 from pathlib import Path
 
+import boto3
 import pytest
 from pydantic import ValidationError
 
@@ -184,6 +185,24 @@ def test_simulated_account_never_uses_real_credentials(monkeypatch, tmp_path):
         assert "AWS_PROFILE" not in os.environ
     assert os.environ["AWS_ACCESS_KEY_ID"] == "callers-own-key-id"
     assert os.environ["AWS_PROFILE"] == "production"
+
+
+def test_the_evidence_does_not_name_the_simulator_as_the_caller(
+    key, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path))
+    before = boto3.DEFAULT_SESSION
+    with simulated_account(key.scenario("s06-s3-account-bpa-mitigates").aws):
+        collected = collect_evidence()
+    assert boto3.DEFAULT_SESSION is before  # the auditor's session ends here
+    assert (
+        '"CallerIdentityArn": "arn:aws:sts::[REDACTED]:assumed-role/'
+        'InternalAuditReadOnly/internal-audit"'
+    ) in collected["list_public_s3_buckets"]["output"]
+    stored = "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
+    assert "InternalAuditReadOnly" in stored
+    for text in (stored, *(c["output"] for c in collected.values())):
+        assert "moto" not in text.lower()
 
 
 # ── CLI safety: the real-LLM runner refuses without a provider / in CI ──────
@@ -451,7 +470,10 @@ def test_replay_records_the_minimum_reviewer_decisions(replay_results):
             assert {e["decision_id"] for e in entries} == {
                 d["decision_id"] for d in decisions
             }
-            assert all(e["identity_source"] == "declared" for e in trail)
+            # Everyone here is a declared name, except the app's own account check.
+            for e in trail:
+                automated = e["action"] == "aws_account_checked"
+                assert e["identity_source"] == ("system" if automated else "declared")
             artifacts = {
                 "racm_plan": raw["racm"],
                 "working_papers": raw["working_papers"],

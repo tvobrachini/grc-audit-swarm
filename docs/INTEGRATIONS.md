@@ -52,11 +52,13 @@ records):
   to `finding_info.uid`), `finding_info.title`, `status_detail`,
   `resources[0].uid` / `resources[0].region` (further resources are counted,
   not each listed), `metadata.product.version` (Prowler's own version, if
-  present), and `unmapped.compliance` (a framework → requirement-ids
-  mapping, flattened to text).
+  present), `cloud.account.uid` (only compared with the audit's expected AWS
+  account, never written out), and `unmapped.compliance` (a framework →
+  requirement-ids mapping, flattened to text).
 - **Legacy** `--output json` (Prowler 3.x) — a flat record per check:
   `CheckID`, `CheckTitle`, `Status`, `StatusExtended`, `Severity`, `Region`,
-  `ResourceArn`/`ResourceId`, and `Compliance` (same framework → requirement
+  `ResourceArn`/`ResourceId`, `AccountId` (compared like
+  `cloud.account.uid`), and `Compliance` (same framework → requirement
   mapping shape as OCSF's `unmapped.compliance`).
 
 These field names come from Prowler's public OCSF and JSON output
@@ -155,8 +157,10 @@ the summary's first line names it.
 deprecated `WorkflowState`), `GeneratorId`,
 `ProductFields["aws/securityhub/ProductName"]` (falling back to the last
 segment of `ProductArn`), `Resources[0].Id` / `Resources[0].Region` (further
-resources counted, not each listed), `Description`, and
-`Compliance.RelatedRequirements`.
+resources counted, not each listed), `Description`,
+`Compliance.RelatedRequirements`, and `AwsAccountId` (only the number of
+distinct accounts is reported; see
+[Security and data handling](SECURITY-AND-DATA.md)).
 
 **IAM permission.** `securityhub:GetFindings` only — see the minimal
 read-only policy in [Security and data handling](SECURITY-AND-DATA.md). This

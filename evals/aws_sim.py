@@ -13,6 +13,10 @@ workarounds (see that module's docstring for the details):
   scenario that declares ``root_mfa: true`` gets an IAM client wrapped to
   answer that one GetAccountSummary field.
 
+The evidence tools run as a read-only auditor role, assumed through moto's STS
+once the account is seeded. moto's default caller is named ``user/moto``, which
+tells the model that the account is simulated.
+
 The context manager also pins fake AWS credentials, removes AWS_PROFILE and has
 boto3 ignore configured endpoints. moto answers only for AWS's own host names, so a
 configured endpoint, such as a proxy that signs requests, would get the calls instead.
@@ -32,6 +36,9 @@ from unittest.mock import patch
 import boto3
 
 import evals  # noqa: F401  (puts src/ on sys.path)
+
+_AUDITOR_ROLE = "InternalAuditReadOnly"
+_AUDITOR_SESSION = "internal-audit"
 
 _ALL_USERS = 'uri="http://acs.amazonaws.com/groups/global/AllUsers"'
 
@@ -214,6 +221,19 @@ def plant(env: dict[str, Any], aws: dict[str, Any]) -> dict[str, bool]:
     return declared
 
 
+def _sign_in_as_auditor(env: dict[str, Any]) -> None:
+    """Make the read-only auditor role the caller of every client made from now on."""
+    credentials = env["sts"].assume_role(
+        RoleArn=f"arn:aws:iam::{env['account_id']}:role/{_AUDITOR_ROLE}",
+        RoleSessionName=_AUDITOR_SESSION,
+    )["Credentials"]
+    boto3.setup_default_session(
+        aws_access_key_id=credentials["AccessKeyId"],
+        aws_secret_access_key=credentials["SecretAccessKey"],
+        aws_session_token=credentials["SessionToken"],
+    )
+
+
 @contextlib.contextmanager
 def simulated_account(aws: dict[str, Any]) -> Iterator[dict[str, Any]]:
     """A fresh moto account seeded from ``aws``, with the evidence tools
@@ -232,15 +252,20 @@ def simulated_account(aws: dict[str, Any]) -> Iterator[dict[str, Any]]:
     os.environ.update(_FAKE_AWS_ENV)
     os.environ.pop("AWS_PROFILE", None)
     try:
-        with mock_aws(), prompts_hold(EvidenceSource.SIMULATED):
+        with (
+            mock_aws(),
+            patch.object(boto3, "DEFAULT_SESSION", None),
+            prompts_hold(EvidenceSource.SIMULATED),
+        ):
             env: dict[str, Any] = {
                 s: boto3.client(s) for s in ("iam", "s3", "s3control", "sts")
             }
             env["account_id"] = env["sts"].get_caller_identity()["Account"]
             declared = plant(env, aws)
+            _sign_in_as_auditor(env)
 
-            def client_for(service: str) -> Any:
-                client = boto3.client(service)
+            def client_for(service: str, region_name: str | None = None) -> Any:
+                client = boto3.client(service, region_name=region_name)
                 if service == "s3":
                     return PolicyStatusProxy(client, declared)
                 if service == "iam" and aws.get("root_mfa"):

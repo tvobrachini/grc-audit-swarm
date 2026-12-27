@@ -554,6 +554,81 @@ class TestMetadataThatIsNotAnObject:
         assert r.status_code == 200
 
 
+_ONE_REGION = """=== Region: us-east-1 ===
+{
+  "Detectors": [
+    {
+      "DetectorId": "d-1",
+      "Status": "ENABLED"
+    }
+  ],
+  "Verdict": "PASS"
+}"""
+
+
+@pytest.mark.parametrize("rule", [None, WHOLE_LINES], ids=["fields", "lines"])
+@pytest.mark.parametrize(
+    ("regions", "text"),
+    [
+        (["a", "b"], _ONE_REGION.split("\n", 1)[1]),
+        (["a", "b"], _ONE_REGION),
+        (["a"], f"{_ONE_REGION}\n{_ONE_REGION}"),
+        ([], _ONE_REGION),
+        ([1], _ONE_REGION),
+        ("a", _ONE_REGION),
+        (5, _ONE_REGION),
+        (True, _ONE_REGION),
+        (None, _ONE_REGION),
+    ],
+    ids=[
+        "no-section",
+        "missing-section",
+        "extra-section",
+        "empty",
+        "not-text",
+        "text",
+        "number",
+        "bool",
+        "null",
+    ],
+)
+class TestRegionsThatDoNotMatchTheText:
+    """With a matching digest: the quote verifies, but supports no pass."""
+
+    @pytest.fixture
+    def vid(self, regions, text, rule) -> str:
+        metadata = {"collection_status": "complete", "regions": regions}
+        if rule:
+            metadata["quote_rule"] = rule
+        return _register(text=text, metadata=metadata)
+
+    def test_verify_endpoint(self, client, vid):
+        body = {"vault_id": vid, "exact_quote": '"Verdict": "PASS"'}
+        r = client.post("/api/evidence/verify", json=body, headers=AUTH)
+        assert r.status_code == 200
+        assert r.json()["verified"] is True
+        assert "AWS regions" in r.json()["pass_objection"]
+
+    def test_gate_2_names_the_control(self, client, vid):
+        sid = _audit(("CTRL-01", vid, '"Verdict": "PASS"'))
+        r = client.patch(
+            f"/api/sessions/{sid}/approve",
+            json={"gate_number": 2, "human_id": "bob"},
+            headers=AUTH,
+        )
+        assert r.status_code == 409
+        assert "CTRL-01: the 'No exception' cites" in r.json()["detail"]
+
+    @pytest.mark.parametrize(
+        "name",
+        ["racm.xlsx", "working-papers.xlsx", "report.md", "oscal.json", "evidence.zip"],
+    )
+    def test_exports(self, client, vid, name):
+        sid = _completed(("CTRL-01", vid, '"Verdict": "PASS"'))
+        r = client.get(f"/api/sessions/{sid}/export/{name}", headers=AUTH)
+        assert r.status_code == 200
+
+
 def test_digest_of_a_record_without_metadata_is_its_files_sha256(client):
     """So `sha256sum records/<id>.txt` is enough for an older record."""
     vid = _register(metadata=None)

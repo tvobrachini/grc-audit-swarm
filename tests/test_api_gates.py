@@ -165,6 +165,8 @@ class TestApproveIdempotency:
         flow.state.racm_plan.risks[0].controls.append(extra)
         flow.state.approval_trail = []
         approve_earlier_gates(flow, 3)
+        # The trail was replaced on purpose: forget the anchor of the old one.
+        session_manager._save({}, session_manager._anchors_path())
         resp = _approve(client, sid, gate=3)
         assert resp.status_code == 409
         assert [

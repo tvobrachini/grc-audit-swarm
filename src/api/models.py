@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 from swarm.masking import normalize_mask_terms
 from swarm.review_decisions import EffectiveView
 from swarm.review_policy import MAX_SELF_REVIEW_REASON
+from swarm.tools.scope import normalize_aws_regions, normalize_selected_tools
 
 # Control frameworks the RACM maps to. Auditing standards (PCAOB, IIA) are not
 # control frameworks, so they are not defaults here.
@@ -64,12 +65,21 @@ class CreateSessionRequest(BaseModel):
     scope_no_client_data_confirmed: bool = False
     # Optional client/project terms to mask before outbound LLM calls.
     mask_terms: list[str] = Field(default_factory=list)
+    # Optional AWS account binding: raw 12-digit ID is converted immediately
+    # to a fingerprint and never stored, logged, or returned. Specify at most one.
+    expected_account_id: str = Field(default="", max_length=64)
+    expected_account_fingerprint: str = Field(default="", max_length=64)
+    # Optional per-audit fieldwork tool allowlist and AWS region scope.
+    selected_tools: list[str] = Field(default_factory=list)
+    aws_regions: list[str] = Field(default_factory=list)
 
     # Before the length check, which fails on such a character.
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
     _prepared_by_strip = field_validator("prepared_by")(_strip)
     _self_review_reason_strip = field_validator("self_review_reason")(_strip)
     _mask_terms_norm = field_validator("mask_terms")(normalize_mask_terms)
+    _selected_tools_norm = field_validator("selected_tools")(normalize_selected_tools)
+    _aws_regions_norm = field_validator("aws_regions")(normalize_aws_regions)
 
     @field_validator("audit_period", mode="before")
     @classmethod
@@ -145,6 +155,8 @@ class SessionSummary(BaseModel):
     prepared_by: str = ""
     self_review: bool = False
     self_review_reason: str = ""
+    expected_account_fingerprint: str = ""
+    aws_account_fingerprint: str = ""
 
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
 
@@ -296,6 +308,10 @@ class SessionDetail(BaseModel):
     review_decisions_required: bool = False
     scope_no_client_data_confirmed: bool = False
     mask_terms: list[str] = Field(default_factory=list)
+    expected_account_fingerprint: str = ""
+    aws_account_fingerprint: str = ""
+    selected_tools: list[str] = Field(default_factory=list)
+    aws_regions: list[str] = Field(default_factory=list)
 
     _surrogates = field_validator("*", mode="before")(replace_surrogates)
 

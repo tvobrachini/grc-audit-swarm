@@ -64,7 +64,8 @@ What it does not detect on its own
       covers that field like any other, so changing it is detected as an
       edit; it records what the API was told, not proof of who was at the
       keyboard. Entries written before the field existed have none and
-      verify as before; read them as declared.
+      verify as before; read them as declared. An automated check has an
+      empty ``human`` and ``system``.
 """
 
 from __future__ import annotations
@@ -86,6 +87,9 @@ TRAIL_KEY_LABEL = b"grc-audit-swarm/approval-trail/hmac-sha256/v1"
 GENESIS_HASH = "0" * 64
 ALG_KEYED = "hmac-sha256"
 ALG_PLAIN = "sha256"
+# ``identity_source`` of an entry the app wrote by itself. Not an IdentitySource: no
+# reviewer action or decision may carry it.
+SYSTEM_IDENTITY_SOURCE = "system"
 _HASH_FIELDS = ("prev_hash", "entry_hash", "hash_alg")
 
 # Verification statuses (``ok`` is True only for STATUS_OK).
@@ -115,6 +119,12 @@ TAMPER_STATUSES = frozenset(
         STATUS_DECISION_CHANGED,
         STATUS_APPROVAL_MISSING,
     }
+)
+
+# Of those, the ones about the entries themselves: nothing may be added to such a
+# trail. An entry added with another key would stay broken when the key is restored.
+CHANGED_CHAIN_STATUSES = frozenset(
+    {STATUS_BROKEN, STATUS_TRUNCATED, STATUS_ANCHOR_MISMATCH}
 )
 
 # Phase whose reviewer decisions a gate approval of each artifact seals.
