@@ -187,6 +187,24 @@ def test_simulated_account_never_uses_real_credentials(monkeypatch, tmp_path):
     assert os.environ["AWS_PROFILE"] == "production"
 
 
+@pytest.mark.parametrize("name", ["AWS_PROFILE", "AWS_DEFAULT_PROFILE"])
+def test_simulated_account_reads_no_aws_profile_files(monkeypatch, tmp_path, name):
+    """Neither a profile that does not exist nor files that botocore cannot parse."""
+    config = {"AWS_CONFIG_FILE": "config", "AWS_SHARED_CREDENTIALS_FILE": "credentials"}
+    for variable, file in config.items():
+        (tmp_path / file).write_text("not an ini file")
+        monkeypatch.setenv(variable, str(tmp_path / file))
+    monkeypatch.setenv(name, "no-such-profile")
+    monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path / "vault"))
+    before = dict(os.environ)
+    with simulated_account({}):
+        assert name not in os.environ
+        for variable in config:
+            assert os.environ[variable] == os.devnull
+        collect_evidence()
+    assert dict(os.environ) == before
+
+
 def test_the_evidence_does_not_name_the_simulator_as_the_caller(
     key, monkeypatch, tmp_path
 ):

@@ -159,6 +159,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Feedback from QA or a reviewer now tells the drafting tasks not to mention the feedback or earlier drafts. In Reporting, where several tasks get it, each is also told to apply only the items about its own document. An Executive Summary had ended with a note listing the rework items.
 
 **Evaluation**
+- The evaluation never reads the user's AWS config and credentials files. Before, it stopped with an error when `AWS_DEFAULT_PROFILE` named a profile that does not exist.
 - `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.
 - The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason, and the console shows why a run stopped as soon as it ends.
 - The evaluation stops when the provider refuses a request (HTTP 401, 402 or 403, or that error code in an HTTP 200 reply), as for a bad key or no credit, and names the scenarios it did not run.

@@ -17,8 +17,8 @@ The evidence tools run as a read-only auditor role, assumed through moto's STS
 once the account is seeded. moto's default caller is named ``user/moto``, which
 tells the model that the account is simulated.
 
-The context manager also pins fake AWS credentials, removes AWS_PROFILE and has
-boto3 ignore configured endpoints. moto answers only for AWS's own host names, so a
+The context manager also pins fake AWS credentials, hides the user's AWS profiles
+and has boto3 ignore configured endpoints. moto answers only for AWS's own host names, so a
 configured endpoint, such as a proxy that signs requests, would get the calls instead.
 So an evaluation run reaches no real AWS account, and its evidence is declared
 simulated: it may go to a model (``swarm.client_evidence``).
@@ -50,7 +50,12 @@ _FAKE_AWS_ENV = {
     "AWS_REGION": "us-east-1",
     # Covers AWS_ENDPOINT_URL, AWS_ENDPOINT_URL_<SERVICE> and the config file.
     "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "true",
+    # The user's profiles are never read.
+    "AWS_CONFIG_FILE": os.devnull,
+    "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
 }
+# botocore fails on a profile that is in no file.
+_PROFILE_VARIABLES = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
 
 
 def public_read_policy(bucket: str) -> str:
@@ -248,9 +253,10 @@ def simulated_account(aws: dict[str, Any]) -> Iterator[dict[str, Any]]:
     from swarm.client_evidence import EvidenceSource, prompts_hold
     from swarm.tools import aws_tools
 
-    saved = {k: os.environ.get(k) for k in [*_FAKE_AWS_ENV, "AWS_PROFILE"]}
+    saved = {k: os.environ.get(k) for k in [*_FAKE_AWS_ENV, *_PROFILE_VARIABLES]}
     os.environ.update(_FAKE_AWS_ENV)
-    os.environ.pop("AWS_PROFILE", None)
+    for name in _PROFILE_VARIABLES:
+        os.environ.pop(name, None)
     try:
         with (
             mock_aws(),
