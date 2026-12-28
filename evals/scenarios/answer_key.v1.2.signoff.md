@@ -32,14 +32,16 @@ No other text changed. "Access to source code is restricted, and changes are rev
 | 15 access reviews: checked by hand, access review listed | 0 | 1 |
 | 15 access reviews: missed | 10 | 6 |
 | 15 other controls: newly matched to the wrong area | – | 1 |
+| 15 other controls: matched before, now checked by hand | – | 1 |
 
 - **Still missed, for example:** "review of access to the billing AWS account", "review who has access", "entitlements are certified".
 - **Wrong area:** "Code changes that affect access to customer data are reviewed by a second developer" is change management and now matches access review. Both are expected to be "Not tested", so its score is the same.
+- **Now by hand:** "Trust policies of roles that give the identity provider access to AWS are reviewed" was matched to federated access. Neither area can be tested by a tool.
 
 ## Question for the owner
 
 1. Sign off v1.2.0 with this keyword and make it the default? *Recommended: yes. Alternative: keep v1.1.0 and check such controls by hand.* **Answer (owner, 2026-12-27): yes to both.**
 
-The summary showed the table of the 30 wordings, that the false-pass count can go down (with the MFA example), a wording that is still missed, and the one wrong match.
+The summary showed the table of the 30 wordings, that the false-pass count can go down (with the MFA example), a wording that is still missed, and the one wrong match. It did not show the control that is now checked by hand (last row of the table); that row was added after the sign-off.
 
 To change an outcome, edit the key, bump `version` and sign off again.
