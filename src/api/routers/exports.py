@@ -162,6 +162,7 @@ def export_report(session_id: str) -> Response:
         unsupported=flow.unsupported_passes(),
         accepted_passes=flow._accepted_by_override("unsupported_passes"),
         collections=flow.incomplete_collections(),
+        pass_notes=flow.pass_notes(),
         cites_evidence=any(
             f.vault_id_reference for f in getattr(papers, "findings", [])
         ),
