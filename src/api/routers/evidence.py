@@ -58,6 +58,7 @@ def verify_evidence(req: VerifyEvidenceRequest) -> dict:
             collection_status,
             failing_members,
             pass_objection,
+            quoted_check_failures,
         )
 
         result = EvidenceAssuranceProtocol.verify_exact_quote(
@@ -73,8 +74,12 @@ def verify_evidence(req: VerifyEvidenceRequest) -> dict:
         }
         if req.session_id:  # counts are for a reader of the audit
             failing = failing_members(req.vault_id, session_id=req.session_id)
+            check = quoted_check_failures(
+                req.vault_id, req.exact_quote, session_id=req.session_id
+            )
             extra["failing_members"] = failing
-            extra["failures_not_counted"] = failing is None
+            extra["quoted_check_failures"] = check
+            extra["failures_not_counted"] = failing is None or check is None
         return {
             "vault_id": req.vault_id,
             "verified": result,
