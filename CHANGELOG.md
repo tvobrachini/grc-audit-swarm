@@ -142,6 +142,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - A human action that cannot be saved returns 503 and changes nothing, so the same request works later. One that fails before that, for example while the approval is being recorded, changes nothing either.
 - An action on an audit with a stored part that cannot be read returns 409, and the stored data is kept. Before, the action overwrote it.
 - An API process that was stopped but is still finishing a phase can no longer overwrite approvals recorded by the process that replaced it: a save whose approval trail lacks stored entries is refused.
+- A trail anchor file that cannot be read stops actions, exports and new audits with a 503 that names the file, and nothing is changed. The trail is shown as `anchor_unreadable`, and the trail pane says when an intact trail has no anchor. Before, a file without read permission gave a bare 500, and a damaged one counted as no anchor: approvals were accepted, the trail was shown as intact, and a file holding `[]` was overwritten.
 - An approval that is saved but whose trail anchor is not stands, and an export waits for an action that is being saved.
 - The status of a phase that ends changes after its reason and summary are in place, so an action at that moment cannot lose the QA rejection reason.
 - One malformed stored session no longer breaks the audit list. It is left out of the list and logged.
@@ -158,6 +159,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Feedback from QA or a reviewer now tells the drafting tasks not to mention the feedback or earlier drafts. In Reporting, where several tasks get it, each is also told to apply only the items about its own document. An Executive Summary had ended with a note listing the rework items.
 
 **Evaluation**
+- The evaluation never reads the user's AWS config and credentials files. Before, it stopped with an error when `AWS_DEFAULT_PROFILE` named a profile that does not exist. It also ignores `AWS_USE_DUALSTACK_ENDPOINT` and `AWS_USE_FIPS_ENDPOINT`, which sent its calls to real AWS host names.
 - `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.
 - The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason, and the console shows why a run stopped as soon as it ends.
 - The evaluation stops when the provider refuses a request (HTTP 401, 402 or 403, or that error code in an HTTP 200 reply), as for a bad key or no credit, and names the scenarios it did not run.
