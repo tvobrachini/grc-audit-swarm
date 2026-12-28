@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from unittest.mock import MagicMock, patch
@@ -13,6 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+from speed import best_times  # type: ignore[import-not-found]
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -597,17 +599,21 @@ class TestMaskingSessionUnit:
     def test_many_distinct_json_names_is_fast(self):
         from swarm.masking import MaskingSession
 
-        def _run(n: int) -> tuple[float, str, str, MaskingSession]:
-            s = MaskingSession()
-            payload = json.dumps(
+        def _names(n: int) -> str:
+            return json.dumps(
                 [{"Name": f"resource-prod-{i:04d}-secret"} for i in range(n)]
             )
-            t0 = time.process_time()
-            masked = s.mask(payload)
-            return time.process_time() - t0, payload, masked, s
 
-        half, _, _, _ = _run(200)
-        full, payload, masked, s = _run(400)
+        payload = _names(400)
+
+        def _mask(text: str) -> str:
+            # Python keeps compiled patterns; after the first run they cost nothing.
+            re.purge()
+            return MaskingSession().mask(text)
+
+        half, full = best_times(_mask, _names(200), payload)
+        s = MaskingSession()
+        masked = s.mask(payload)
         # O(N^2) recompilation hits ~15s at N=400 (>5x ratio vs N=200).
         assert full < 5.0, f"N=400 took {full:.3f}s (N=200 took {half:.3f}s)"
         assert full < max(half * 3.5, 1.0), (
@@ -674,12 +680,16 @@ class TestMaskingSessionUnit:
         assert s.unmask(masked_direct) == direct
 
         # Linear-time scanning on repeated unclosed \"Name\": \" patterns.
-        t0 = time.process_time()
         rep1 = '\\"Name\\": \\"' * 5000
         rep2 = '\\"Name\\": \\"aaaa' * 2000
-        assert s.unmask(s.mask(rep1)) == rep1
-        assert s.unmask(s.mask(rep2)) == rep2
-        assert time.process_time() - t0 < 1.0
+
+        def _round_trip(texts: tuple[str, str]) -> None:
+            re.purge()
+            s = MaskingSession()
+            for text in texts:
+                assert s.unmask(s.mask(text)) == text
+
+        assert best_times(_round_trip, ("", ""), (rep1, rep2))[1] < 1.0
 
     def test_trailing_punctuation_emails_and_ipv4(self):
         from swarm.masking import MaskingSession

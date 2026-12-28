@@ -4,10 +4,10 @@ import json
 import logging
 import os
 import sys
-import time
 from unittest.mock import patch
 
 import pytest
+from speed import best_times  # type: ignore[import-not-found]
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -37,16 +37,10 @@ _BEARER_TOK = "eyJhbGciOiJIUzI1NiJ9." + "payload.signature"
 def _assert_linear(function, half, full):
     """Twice the text takes about twice the time; quadratic code takes four times.
 
-    A ratio, because the time itself depends on the machine and its load. The
-    two sizes take turns, and the fastest run of each counts."""
-    times = {half: [], full: []}
-    for _ in range(5):
-        for text, runs in times.items():
-            start = time.process_time()
-            function(text)
-            runs.append(time.process_time() - start)
-    assert min(times[full]) < 0.5
-    assert min(times[full]) < 3 * min(times[half])
+    A ratio, because the time itself depends on the machine."""
+    half_time, full_time = best_times(function, half, full)
+    assert full_time < 0.5
+    assert full_time < 3 * half_time
 
 
 class TestRedactErrorText:
@@ -707,13 +701,9 @@ class TestReviewHardeningRegressions:
         half_payload = unit * (count // 2) + suffix
         full_payload = unit * count + suffix
 
-        start_half = time.process_time()
-        redact_error_text(half_payload)
-        half_elapsed = time.process_time() - start_half
-
-        start_full = time.process_time()
-        redact_error_text(full_payload)
-        full_elapsed = time.process_time() - start_full
+        half_elapsed, full_elapsed = best_times(
+            redact_error_text, half_payload, full_payload
+        )
 
         assert full_elapsed < 1.0
         assert full_elapsed < max(half_elapsed * 3.5, 0.25)
