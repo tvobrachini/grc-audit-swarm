@@ -17,6 +17,14 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - CloudTrail, KMS, GuardDuty, IAM Access Analyzer and Security Hub are read once per region into one evidence record, with a section per region. If a region cannot be read, the record is partial and supports no "No exception". CloudTrail event selectors are still read in a trail's home region, which can be outside the chosen ones.
 - A FAIL in any region refuses a "No exception", whatever is quoted. A region with no KMS key to test does not block one that quotes a region that passed.
 
+**Audit scope in the UI**
+- The New Audit form has a field for the audit period and a collapsed section "Scope and data limits" for terms to mask, the AWS account ID, AWS regions and evidence tools. It names an invalid region before sending; the server's refusal does not say which one it was.
+- The account ID leaves the form at launch and is kept nowhere in the browser. After a failed launch it has to be entered again, or the account check given up with a button. A limit that the server does not support blocks the launch until it is removed.
+- The confirmation that the text has no unmasked client data is cleared when a launch succeeds, also in a form that was opened again meanwhile.
+- A strip under the audit's title shows the period, regions, tools, number of masked terms, and the expected and observed account fingerprints. The trail pane shows each AWS account check with its result; only `matched` is shown as a match.
+- An action refused because the trail does not verify (409) shows the server's message in full.
+- Passes that a QA override accepted are described as passes the evidence check does not accept, no longer as passes without supporting evidence: some of their quotes are true but show a failing record.
+
 **Removed unused code**
 - Deleted the optional System-1 decision engine (`src/swarm/decision_engine.py`) and its `typesafe` extra, the unused sampling tables and seeded selection, the PoLL jury and cross-family selector helpers, the unused probe, line-indexed quote, surgical-retry, research-hint and state-machine alias helpers, and the unused frontend CSS and API wrappers. The AICPA minimum sample-size floor, model-family detection and disjoint-family check stay.
 
@@ -67,8 +75,12 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - AWS evidence records now also say when their collection was complete. Records without a collection status (older AWS records, demo data) are treated as before.
 - Partial and failed collection is shown on the findings board, in the weak-evidence summary at Gate 3, in `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json`. `report.md` lists passes that the evidence check does not accept in their own section. `POST /api/evidence/verify` returns `collection_status` and `pass_objection` when there is one.
 
+**Evaluation answer key v1.2.0**
+- One keyword was added to v1.1.0: a control such as "Access to the billing system is reviewed quarterly" is matched to the access review area. Scenarios and expected outcomes are the same. The owner signed it off on 2026-12-27 (`answer_key.v1.2.signoff.md`) and it is now the default. v1.1.0 and v1.0.0 can still be selected with `--answer-key`.
+- A wrong pass on a control that names both a setting and a review of the access to it can now show as a possible false pass, checked by hand, instead of a false pass.
+
 **Evaluation answer key v1.1.0**
-- `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. The owner signed it off on 2026-12-25 (`answer_key.v1.1.signoff.md`) and it is now the default. v1.0.0 is unchanged and can still be selected with `--answer-key`.
+- `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. The owner signed it off on 2026-12-25 (`answer_key.v1.1.signoff.md`) and it was the default until v1.2.0. v1.0.0 is unchanged and can still be selected with `--answer-key`.
 - In s01 the key accepts Material Weakness when one evaluation covers both the password policy and user MFA, and the report lists it for a check by hand. For either one alone it is still wrong.
 - The harness runs all nine AWS reads, and an AWS tool added without an answer-key update fails a test.
 

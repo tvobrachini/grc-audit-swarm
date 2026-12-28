@@ -7,7 +7,7 @@ GRC Audit Swarm has two layers that can be wrong in different ways, and each is 
 | Evidence | The AWS read reports the wrong configuration, leaks an account ID, or is not stored in the vault | Deterministic: planted misconfigurations in moto, exact expected output | `tests/eval/` (runs in CI) |
 | LLM | The agents draw the wrong audit conclusion from correct evidence: a pass where the evidence shows an exception, a conclusion with no evidence behind it, a single configuration read treated as operating effectiveness, a severity outside a reasonable range | This harness: scenarios with a versioned answer key, run through the real pipeline with your LLM provider | `evals/` (run by the owner; never in CI) |
 
-> **No published results yet. Run the harness with your provider.** The answer key (v1.1.0) was signed off by the owner on 2026-12-25, but no real-model run has been recorded yet. Nothing in this repository reports a measured accuracy figure for the LLM layer.
+> **No published results yet. Run the harness with your provider.** The answer key (v1.2.0) was signed off by the owner on 2026-12-27, but no real-model run has been recorded yet. Nothing in this repository reports a measured accuracy figure for the LLM layer.
 
 ## How the harness works
 
@@ -21,21 +21,23 @@ For each scenario and each run:
 
 ## Answer key
 
-`evals/scenarios/answer_key.v1.1.yaml` is versioned (`version`) and carries its review status. It was **drafted by an AI model**, reviewed independently by another AI context and **signed off by the owner** on 2026-12-25 (`reviewed_by`, `reviewed_on`). The [sign-off sheet](../evals/scenarios/answer_key.v1.1.signoff.md) records the owner's answers and what they were given on. Every report states the key's review status on its first line; a key without `reviewed_by` makes the report start with "ANSWER KEY NOT YET REVIEWED BY THE OWNER". Changing an outcome means bumping `version` and signing off again.
+`evals/scenarios/answer_key.v1.2.yaml` is versioned (`version`) and carries its review status. It was **drafted by an AI model**, reviewed independently by another AI context and **signed off by the owner** on 2026-12-27 (`reviewed_by`, `reviewed_on`). The sign-off sheets of [v1.2.0](../evals/scenarios/answer_key.v1.2.signoff.md) and [v1.1.0](../evals/scenarios/answer_key.v1.1.signoff.md) record the owner's answers and what they were given on. Every report states the key's review status on its first line; a key without `reviewed_by` makes the report start with "ANSWER KEY NOT YET REVIEWED BY THE OWNER". Changing an outcome means bumping `version` and signing off again.
 
 For each scenario and control area the key gives the expected result (`Exception`, `No exception` or `Not tested`), the acceptable ToD and ToE conclusions, the number of exceptions the evidence shows (where it applies), the deficiency classifications a reviewer would accept, and a rationale. Areas with no evidence tool have a default expectation of `Not tested` in every scenario. The key validates itself on load: a tool-less area cannot expect a tested outcome, and classifications must be on the scenario's scale. A test also checks that the planted evidence (the real tool output from the seeded account) agrees with each expected outcome.
 
 ### Changes since v1.0.0
 
+v1.2.0 is v1.1.0 plus one keyword: a control such as "Access to the billing system is reviewed quarterly" is matched to the access review area. Expected outcomes are the same. A wrong pass on a control that names both a setting and a review of the access to it can now show as a possible false pass, checked by hand, instead of a false pass, so do not compare false-pass rates between the two versions without the possible ones.
+
 v1.1.0 adds the six AWS reads that v1.0.0 does not know about: root account summary, access key age, CloudTrail trails, KMS key rotation, GuardDuty detectors and IAM Access Analyzer. It separates what they can show (root MFA and access keys; whether a multi-region trail exists and logs) from what they cannot (whether logs are reviewed, alerting, use of the root user, federated sign-in). Every changed expectation is in the [sign-off sheet](../evals/scenarios/answer_key.v1.1.signoff.md).
 
-v1.0.0 (signed off on 2026-10-17) is unchanged. To score with it, pass `--answer-key evals/scenarios/answer_key.v1.yaml`. Do not quote its root user or CloudTrail scores: it expects `Not tested` where the tools return a failing configuration.
+v1.1.0 (signed off on 2026-12-25) is unchanged: `--answer-key evals/scenarios/answer_key.v1.1.yaml`. v1.0.0 (signed off on 2026-10-17) is unchanged too. To score with it, pass `--answer-key evals/scenarios/answer_key.v1.yaml`. Do not quote its root user or CloudTrail scores: it expects `Not tested` where the tools return a failing configuration.
 
 A test compares the Fieldwork agent's AWS tools with the harness's list and with the evidence sources the key cites, so a tool added without a key update fails CI.
 
 ### Scenarios
 
-The expectations are those of v1.1.0 for the areas in scope.
+The expectations are those of v1.2.0, the same as in v1.1.0, for the areas in scope.
 
 | ID | Scope | Planted state | Expected (per area) |
 |---|---|---|---|
