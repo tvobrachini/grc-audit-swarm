@@ -29,6 +29,7 @@ from swarm.demo import (
 from swarm.evidence import (
     derive_labelled_key,
     incomplete_collections,
+    pass_notes,
     redact_error_text,
     unsupported_passes,
     unverified_findings,
@@ -873,6 +874,14 @@ class AuditFlow:
         if papers is None:
             return {}
         return unsupported_passes(papers.findings, session_id=self.session_id)
+
+    def pass_notes(self) -> dict[str, str]:
+        """Control IDs whose conclusion of record is a "No exception" -> what
+        fails in the record it cites, if anything does or it cannot be told."""
+        papers = self.effective_working_papers()
+        if papers is None:
+            return {}
+        return pass_notes(papers.findings, session_id=self.session_id)
 
     def incomplete_collections(self) -> dict[str, str]:
         """Control IDs whose cited record is partial or failed -> which."""

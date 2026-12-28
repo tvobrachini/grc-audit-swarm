@@ -10,7 +10,7 @@ import re
 import stat
 import tempfile
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.metadata import PackageNotFoundError
@@ -163,6 +163,100 @@ _POPULATIONS = {
         "Bucket",
         re.compile(r'^    "public": [1-9]', re.MULTILINE),
         {"Verdict", "EffectivePublic", "Reasons", "buckets", "not_public"},
+    ),
+}
+
+# Tool -> the list its record holds ("": the record is the one item), and per
+# failure of a member: how many of them an item is, and what one and several are
+# called (no plural: not counted). Never a name from the record.
+_FAILURES: dict[str, tuple[str, list[tuple[Callable[[Any], int], str, str]]]] = {
+    _ROOT_SUMMARY_TOOL: (
+        "",
+        [
+            (
+                lambda r: r["AccountMFAEnabled"] not in (1, None),
+                "root user without MFA",
+                "",
+            ),
+            (
+                lambda r: (r["AccountAccessKeysPresent"] or 0) > 0,
+                "root access keys present",
+                "",
+            ),
+        ],
+    ),
+    "list_iam_users_with_mfa": (
+        "Users",
+        [(lambda u: u["MFA_Enabled"] == "No", "user without MFA", "users without MFA")],
+    ),
+    "list_public_s3_buckets": (
+        "Buckets",
+        [(lambda b: b["Verdict"] == "PUBLIC", "public bucket", "public buckets")],
+    ),
+    "get_access_key_age": (
+        "AccessKeys",
+        [
+            (
+                lambda k: k.get("ExceedsMaxAge") is True,
+                "access key older than the limit",
+                "access keys older than the limit",
+            )
+        ],
+    ),
+    "get_cloudtrail_trails": (
+        "Trails",
+        [
+            (
+                lambda t: t["IsLogging"] is False,
+                "trail that is not logging",
+                "trails that are not logging",
+            ),
+            (
+                lambda t: t["LogFileValidationEnabled"] is False,
+                "trail without log file validation",
+                "trails without log file validation",
+            ),
+            (
+                lambda t: t["ManagementEvents"] in ("PARTIAL", "NONE"),
+                "trail that does not log all management events",
+                "trails that do not log all management events",
+            ),
+        ],
+    ),
+    "get_kms_key_rotation": (
+        "Keys",
+        [
+            (
+                lambda k: k["KeyRotationEnabled"] is False,
+                "KMS key without automatic rotation",
+                "KMS keys without automatic rotation",
+            )
+        ],
+    ),
+    "get_guardduty_detectors": (
+        "Detectors",
+        [
+            (
+                lambda d: d["Status"] != "ENABLED" and "Error" not in d,
+                "GuardDuty detector that is not enabled",
+                "GuardDuty detectors that are not enabled",
+            )
+        ],
+    ),
+    "get_iam_access_analyzer": (
+        "Analyzers",
+        [
+            (
+                lambda a: a["Status"] != "ACTIVE",
+                "access analyzer that is not active",
+                "access analyzers that are not active",
+            ),
+            (
+                lambda a: a.get("ActiveFindingsCount") or 0,
+                "active external-access finding",
+                "active external-access findings",
+            ),
+        ],
     ),
 }
 
@@ -1589,6 +1683,145 @@ def unsupported_passes(
         if objection:
             unsupported[finding.control_id] = f"the 'No exception' {objection}"
     return unsupported
+
+
+def _sections(payload: str) -> list[str]:
+    """The text of each region, or the whole text of a record without regions."""
+    first, *regions = _REGION_HEADER_RE.split(payload)
+    return regions or [first]
+
+
+def _aws_failures(tool: str, payload: str, complete: bool) -> str | None:
+    list_key, rules = _FAILURES[tool]
+    counts = [0] * len(rules)
+    for section in _sections(payload):
+        try:
+            result = json.loads(section)
+            items = result[list_key] if list_key else [result]
+            found = [sum(int(fails(i)) for i in items) for fails, _, _ in rules]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            complete = False  # a region that failed, or not what the tool writes
+            continue
+        counts = [a + b for a, b in zip(counts, found, strict=True)]
+        if tool == _ROOT_SUMMARY_TOOL and None in result.values():
+            complete = False  # a value that AWS left out
+    least = "" if complete else "at least "
+    texts = [
+        least + (f"{count} {one if count == 1 else several}" if several else one)
+        for count, (_, one, several) in zip(counts, rules, strict=True)
+        if count
+    ]
+    return ", ".join(texts) if texts or complete else None
+
+
+def _scan_failures(payload: str, complete: bool) -> str | None:
+    """How many findings of a scan did not pass: "3" or "at least 3"."""
+    failed = 0
+    for section in _sections(payload):
+        lines = section.split("\n")
+        if "Summary: 0 findings read" in lines:  # a region without findings
+            continue
+        found = [m for m in map(_SCANNER_SUMMARY_RE.match, lines) if m]
+        if len(found) != 1:
+            complete = False
+            continue
+        line = found[0].string
+        if "(truncated " in line or " unparseable " in line:
+            complete = False
+        # Older records kept the status text of the file, which can hold a comma.
+        counted = [part.partition(" ") for part in re.split(r", (?=\d+ )", found[0][1])]
+        if sum(int(number) for number, _, _ in counted) != int(line.split(" ")[1]):
+            return None
+        failed += sum(
+            int(number)
+            for number, _, status in counted
+            if status not in _PASSING_SCANNER_STATUSES
+        )
+    if failed:
+        return str(failed) if complete else f"at least {failed}"
+    return "" if complete else None
+
+
+def _failures(vault_id: str, session_id: str | None) -> tuple[bool, str | None]:
+    """(the record is a scan, what fails in it). "" if nothing does, None if that
+    cannot be told. Never raises: this only adds to an export."""
+    scan = False
+    try:
+        verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
+        if verified is None:
+            return scan, None
+        payload, record = verified
+        metadata = record.get("metadata")
+        if not isinstance(metadata, dict):
+            return scan, None
+        tool = metadata.get("tool")
+        status = metadata.get("collection_status")
+        if tool in _SCANNER_TOOLS:
+            scan = True
+            # A scan without a status says in its text what it leaves out.
+            return scan, _scan_failures(payload, status in (None, "complete"))
+        if tool == "get_iam_password_policy":  # no members, and no known standard
+            return scan, "" if status in (None, "complete") else None
+        if tool not in list(_FAILURES):
+            return scan, None
+        return scan, _aws_failures(tool, payload, status == "complete")
+    except Exception as exc:
+        # Not the message: it can hold text of the record.
+        logger.warning(
+            "Failures in vault record %s not counted: %s", vault_id, type(exc).__name__
+        )
+        return scan, None
+
+
+def failing_members(vault_id: str, *, session_id: str | None = None) -> str | None:
+    """What fails in an AWS record, whatever is quoted from it, as counts without
+    names: "1 user without MFA", "at least 1" if the record is not complete.
+
+    "" if nothing does, None if that cannot be told: the record does not verify
+    for the session, or shows no failure but does not say that it is complete.
+    Also "" for a scan: nearly every one has findings that did not pass.
+    """
+    scan, failures = _failures(vault_id, session_id)
+    return "" if scan else failures
+
+
+_NOT_COUNTED = (
+    "failures not counted: the cited record cannot be read, or does not say that "
+    "it was collected in full"
+)
+
+
+def failure_note(vault_id: str, *, session_id: str | None = None) -> str:
+    """The sentence for a "No exception" that cites the record: what fails in it,
+    or that this cannot be told. "" if nothing fails.
+
+    A statement about the record, not about the pass: the control may not be
+    about the members that fail.
+    """
+    scan, failures = _failures(vault_id, session_id)
+    if failures is None:
+        return _NOT_COUNTED
+    if scan and failures:
+        return (
+            f"the cited scan covers many checks; {failures} of its findings did not "
+            "pass, on this or other checks"
+        )
+    return failures and f"the cited record also shows {failures}"
+
+
+def pass_notes(
+    findings: Iterable[Any], *, session_id: str | None = None
+) -> dict[str, str]:
+    """Control IDs whose result is a "No exception" -> its :func:`failure_note`,
+    if there is one."""
+    notes: dict[str, str] = {}
+    for finding in findings:
+        if _normalised_label(getattr(finding, "result", None)) != "no exception":
+            continue
+        note = failure_note(finding.vault_id_reference, session_id=session_id)
+        if note:
+            notes[finding.control_id] = note
+    return notes
 
 
 def incomplete_collections(
