@@ -1790,7 +1790,8 @@ def _hub_check(lines: list[str], index: int) -> tuple[Any, Counter[str], bool] |
     these are complete. A Security Hub record has no header per check: its
     generator tells the check, unless that has findings with another title."""
     quoted = _HUB_FINDING_RE.match(lines[index])
-    if not quoted:
+    # Twice: a generator, title or description that holds the field name.
+    if not quoted or quoted[2].count(" severity=") != 1:
         return None
     check = quoted[2].partition(" severity=")[0]
     generator = check.partition(" (")[0]
@@ -1800,7 +1801,6 @@ def _hub_check(lines: list[str], index: int) -> tuple[Any, Counter[str], bool] |
         if found := _HUB_FINDING_RE.match(line):
             if found[2].partition(" (")[0] != generator:
                 continue
-            # Twice: a title or description that holds the field name.
             if (
                 found[2].count(" severity=") != 1
                 or found[2].partition(" severity=")[0] != check
@@ -1808,7 +1808,7 @@ def _hub_check(lines: list[str], index: int) -> tuple[Any, Counter[str], bool] |
                 return None
             counts[found[1]] += 1
         elif left_out := _HUB_REST_RE.match(line):
-            if left_out[2] == generator:
+            if check.startswith(f"{left_out[2]} ("):
                 totals = _status_totals(left_out[1])
                 complete = complete and totals == _passing(totals)
         elif line.startswith("  - ") or "further generator(s) are not listed" in line:

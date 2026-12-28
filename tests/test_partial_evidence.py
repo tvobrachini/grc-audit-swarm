@@ -1552,6 +1552,20 @@ class TestFailuresOfTheQuotedCheck:
             # What the list leaves out is counted by generator only.
             ([", ".join(["g2:t FAILED"] + ["g1:t PASSED"] * 400)], False, "", "1"),
             ([", ".join(["g1:t PASSED"] * 300 + ["g1:t WARNING"])], False, None, "1"),
+            # Generators (_ for a space) that hold what ends one in the line.
+            (
+                [", ".join(["g1_(EU):t PASSED"] * 300 + ["g1_(EU):t WARNING"])],
+                False,
+                None,
+                "1",
+            ),
+            (
+                [", ".join(["g2:t FAILED"] + ["g1_(EU):t PASSED"] * 400)],
+                False,
+                "",
+                "1",
+            ),
+            (["g1_severity=x:t PASSED, g1_severity=x:t FAILED"], False, None, "1"),
         ],
     )
     def test_security_hub(self, regions, truncated, check, others):
@@ -1564,7 +1578,7 @@ class TestFailuresOfTheQuotedCheck:
                 records.append(
                     {
                         "Id": f"f-{i}-{n:03}",
-                        "GeneratorId": generator,
+                        "GeneratorId": generator.replace("_", " "),
                         "Title": title,
                         "Compliance": {"Status": status, "RelatedRequirements": ["1"]},
                     }
