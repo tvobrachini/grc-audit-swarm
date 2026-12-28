@@ -36,6 +36,7 @@ __all__ = [
     "racm_test_plan",
     "reporting_inputs",
     "scope_string",
+    "without_app_mark",
 ]
 
 
@@ -261,19 +262,17 @@ def planning_inputs(
     }
 
 
-# How the lines start that only the app may write (aws_identity.account_check_line,
+# In the lines that only the app writes (aws_identity.account_check_line,
 # evidence.collection_time_line).
-_APP_LINE_RE = re.compile(
-    r"\W*(?:AWS account check|(?:collection|import) time)\b", re.IGNORECASE
-)
+_APP_MARK_RE = re.compile(r"written[\W_]*by[\W_]*the[\W_]*app(?![^\W_])", re.IGNORECASE)
 
 
-def _mark_app_lookalikes(text: str) -> str:
-    """Planning writes the RACM from client text, which may imitate those lines."""
-    return "\n".join(
-        f"(plan text) {line}" if _APP_LINE_RE.match(line) else line
-        for line in text.splitlines()
-    )
+def without_app_mark(text: str) -> str:
+    """Reword the app's mark in text that may come from the client or a model.
+
+    Not for evidence: a quote has to match it.
+    """
+    return _APP_MARK_RE.sub("said to be from the app", text)
 
 
 def fieldwork_inputs(
@@ -282,7 +281,7 @@ def fieldwork_inputs(
     selected_tools: Sequence[str] = (),
     aws_regions: Sequence[str] = (),
 ) -> dict[str, Any]:
-    test_plan = _mark_app_lookalikes(racm_test_plan(racm_plan))
+    test_plan = racm_test_plan(racm_plan)
     scope_notes: list[str] = []
     if selected_tools:
         scope_notes.append(f"Allowed fieldwork tools: {', '.join(selected_tools)}.")
@@ -291,8 +290,8 @@ def fieldwork_inputs(
     if scope_notes:
         test_plan = f"{test_plan}\n\nScope constraints: {' '.join(scope_notes)}"
     return {
-        # The working papers' theme field.
-        "theme": theme,
+        # The working papers' theme field, on one line in the prompt.
+        "theme": " ".join(theme.split()),
         # Compact per-control test plan (attributes, steps, population,
         # sample, period) shared by the collector, evaluator and QA.
         "test_plan": test_plan,
