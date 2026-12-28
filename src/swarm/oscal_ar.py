@@ -292,7 +292,7 @@ class _OscalBuildContext:
     markup: Callable[[str], str]
     verify_quote: Callable[[str, str], bool] | None
     collection_status: Callable[[str], str | None] | None
-    failure_note: Callable[[str], str] | None
+    failure_note: Callable[[str, str], str] | None
     text_exported: Callable[[str], bool] | None
     evidence_lookup: Callable[[str], EvidenceMeta | None]
     view: EffectiveView | None
@@ -881,7 +881,7 @@ def _build_observations_and_findings(
         elif toe and toe != "Not tested":
             remarks.append("ToE basis: Not recorded")
         note = (
-            ctx.failure_note(vid)
+            ctx.failure_note(vid, f.exact_quote_from_evidence)
             if ctx.failure_note and result_of_record == FindingResult.NO_EXCEPTION
             else ""
         )
@@ -1305,7 +1305,7 @@ def build_assessment_results(
     markup: Callable[[str], str] = lambda s: s,
     verify_quote: Callable[[str, str], bool] | None = None,
     collection_status: Callable[[str], str | None] | None = None,
-    failure_note: Callable[[str], str] | None = None,
+    failure_note: Callable[[str, str], str] | None = None,
     text_exported: Callable[[str], bool] | None = None,
     evidence_lookup: Callable[[str], EvidenceMeta | None] = vault_metadata,
     view: EffectiveView | None = None,

@@ -456,7 +456,11 @@ def working_papers_xlsx(
                     collection_status(f.vault_id_reference, session_id=ctx.session_id)
                 ),
                 (
-                    failure_note(f.vault_id_reference, session_id=ctx.session_id)
+                    failure_note(
+                        f.vault_id_reference,
+                        f.exact_quote_from_evidence,
+                        session_id=ctx.session_id,
+                    )
                     if _text((record or f).result) == "No exception"
                     else ""
                 ),
@@ -488,7 +492,9 @@ def working_papers_xlsx(
         "is empty for a record that does not say or does not verify.",
         "Failures in the Cited Record is counted by code for each No exception, "
         "whatever the finding quotes; the control may not be about them. 'At "
-        "least' means that the record is not complete. It is empty for other "
+        "least' means that the record is not complete. For a scan it is about "
+        "the check that is quoted, if findings of it did not pass, and else "
+        "about all checks. It is empty for other "
         "results and if the record shows none of the failures that code counts. "
         "It does not cover the password policy, trails that log one region only "
         "and Block Public Access settings that are off.",
@@ -1355,7 +1361,9 @@ def oscal_json(
             vid, quote, session_id=ctx.session_id
         ),
         collection_status=lambda vid: collection_status(vid, session_id=ctx.session_id),
-        failure_note=lambda vid: failure_note(vid, session_id=ctx.session_id),
+        failure_note=lambda vid, quote: failure_note(
+            vid, quote, session_id=ctx.session_id
+        ),
         text_exported=lambda vid: bool(
             (record := read_evidence(vid, session_id=ctx.session_id, cited=True))
             and record.verified
