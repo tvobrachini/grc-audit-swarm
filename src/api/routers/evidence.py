@@ -56,13 +56,14 @@ def verify_evidence(req: VerifyEvidenceRequest) -> dict:
     try:
         from swarm.evidence import (
             collection_status,
+            failing_members,
             pass_objection,
         )
 
         result = EvidenceAssuranceProtocol.verify_exact_quote(
             req.vault_id, req.exact_quote, session_id=req.session_id
         )
-        extra = {
+        extra: dict[str, str | bool | None] = {
             "collection_status": collection_status(
                 req.vault_id, session_id=req.session_id
             ),
@@ -70,6 +71,10 @@ def verify_evidence(req: VerifyEvidenceRequest) -> dict:
                 req.vault_id, req.exact_quote, session_id=req.session_id
             ),
         }
+        if req.session_id:  # counts are for a reader of the audit
+            failing = failing_members(req.vault_id, session_id=req.session_id)
+            extra["failing_members"] = failing
+            extra["failures_not_counted"] = failing is None
         return {
             "vault_id": req.vault_id,
             "verified": result,
