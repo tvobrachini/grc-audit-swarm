@@ -9,6 +9,7 @@ every audit that does not opt in.
 import io
 import json
 import os
+import re
 import sys
 import uuid
 from unittest.mock import MagicMock, patch
@@ -639,7 +640,8 @@ class TestDisclosure:
             ExportContext("s1", "Self audit", "COMPLETED", frozenset({1, 2, 3})),
         )
         assert "Self-Review Disclosure" not in off
-        assert "15.1" not in off
+        # Without its times: one with the seconds 15.1 is not the standard's number.
+        assert "15.1" not in re.sub(r"T\d\d:\d\d:[\d.]+", "", off)
         assert "[self-reviewed:" not in off
 
     def test_oscal_disclosure_present_only_in_self_review(self):
