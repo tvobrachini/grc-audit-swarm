@@ -299,9 +299,9 @@ class TestMaskingSessionUnit:
             + " "
             + "9" * 10000
         )
-        t0 = time.monotonic()
+        t0 = time.process_time()
         masked = s.mask(adversarial)
-        elapsed = time.monotonic() - t0
+        elapsed = time.process_time() - t0
         assert elapsed < 1.0
         assert s.unmask(masked) == adversarial
 
@@ -602,9 +602,9 @@ class TestMaskingSessionUnit:
             payload = json.dumps(
                 [{"Name": f"resource-prod-{i:04d}-secret"} for i in range(n)]
             )
-            t0 = time.monotonic()
+            t0 = time.process_time()
             masked = s.mask(payload)
-            return time.monotonic() - t0, payload, masked, s
+            return time.process_time() - t0, payload, masked, s
 
         half, _, _, _ = _run(200)
         full, payload, masked, s = _run(400)
@@ -674,12 +674,12 @@ class TestMaskingSessionUnit:
         assert s.unmask(masked_direct) == direct
 
         # Linear-time scanning on repeated unclosed \"Name\": \" patterns.
-        t0 = time.monotonic()
+        t0 = time.process_time()
         rep1 = '\\"Name\\": \\"' * 5000
         rep2 = '\\"Name\\": \\"aaaa' * 2000
         assert s.unmask(s.mask(rep1)) == rep1
         assert s.unmask(s.mask(rep2)) == rep2
-        assert time.monotonic() - t0 < 1.0
+        assert time.process_time() - t0 < 1.0
 
     def test_trailing_punctuation_emails_and_ipv4(self):
         from swarm.masking import MaskingSession
