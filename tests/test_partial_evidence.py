@@ -1017,12 +1017,13 @@ class TestOneGoodMemberOfAFailingPopulation:
         reason = flow.state.qa_rejection_reason
         assert "quotes Verdict NOT_PUBLIC without its Bucket" in reason
         assert "from its name to the value" in reason
-        assert "unless the control's expected result allows it" in reason
+        assert "unless the expected result states a numeric limit" in reason
+        assert "keep the quote of the totals, and a supervisor decides" in reason
 
     def test_control_that_allows_some_failures(self):
-        """ "At least 95% of users have MFA", 19 of 20: the totals need an
-        override, a named user does not. A count in exceptions_noted would make
-        it an Exception."""
+        """ "At least 95% of users have MFA", 19 of 20: the totals show the user
+        without it, so they are quoted, and a supervisor decides. A count in
+        exceptions_noted would make it an Exception."""
         users = [{"UserName": f"user-{i:02}"} for i in range(20)]
         record = _read(
             "list_iam_users_with_mfa",
@@ -1032,8 +1033,6 @@ class TestOneGoodMemberOfAFailingPopulation:
             },
         )
         totals = '"users": 20,\n    "with_mfa": 19,\n    "without_mfa": 1'
-        named = '"UserName": "user-01",\n      "MFA_Enabled": "Yes"'
-        assert _refusal(record, named) == ""
         papers = _papers(record, totals)
         flow = make_flow(2)
         approve_earlier_gates(flow, 2)
