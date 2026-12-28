@@ -86,6 +86,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - AWS evidence records now also say when their collection was complete. Records without a collection status (older AWS records, demo data) are treated as before.
 - Partial and failed collection is shown on the findings board, in the weak-evidence summary at Gate 3, in `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json`. `report.md` lists passes that the evidence check does not accept in their own section. `POST /api/evidence/verify` returns `collection_status` and `pass_objection` when there is one.
 
+**Tolerance in the RACM (shown only)**
+- A control can have a tolerance: the percentage or number of all IAM users or all S3 buckets that may fail, with the quote that allows it. Code removes one whose quote is not in the scope, the uploaded document or a reviewer's Gate 1 rework note, and the text at Gate 1 says so. It is shown in the plan and in `racm.xlsx` (new columns "Tolerance (shown only)" and "Tolerance Basis"). No check or conclusion uses it, and the planning prompt does not offer it yet. Approvals of existing audits stay valid.
+
 **Evaluation answer key v1.2.0**
 - One keyword was added to v1.1.0: a control such as "Access to the billing system is reviewed quarterly" is matched to the access review area. Scenarios and expected outcomes are the same. The owner signed it off on 2026-12-27 (`answer_key.v1.2.signoff.md`) and it is now the default. v1.1.0 and v1.0.0 can still be selected with `--answer-key`.
 - A wrong pass on a control that names both a setting and a review of the access to it can now show as a possible false pass, checked by hand, instead of a false pass.

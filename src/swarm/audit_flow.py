@@ -103,6 +103,7 @@ from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat
     AuditState,
     GenerationRun,
 )
+from swarm.tolerance import check_tolerances
 from swarm.tools.findings_checks import read_prowler_file
 from swarm.tools.scope import (
     aws_regions_context,
@@ -1324,6 +1325,7 @@ class AuditFlow:
                 "retry the phase instead."
             )
         missing = [v.subject_id for v in violations]
+        tolerances = self._check_tolerances() if phase == 1 else ""
         overridden = redact_error_text(self.state.qa_rejection_reason or "")
         extra = {
             "reason": reason,
@@ -1367,7 +1369,18 @@ class AuditFlow:
             )
         self.state.current_human_dossier = (
             f"{_PHASE_LABELS[phase]} QA rejection overridden by {human_id}: {reason}."
-            f"{note} Review the artifact before approving the gate."
+            f"{note}{tolerances} Review the artifact before approving the gate."
+        )
+
+    def _check_tolerances(self) -> str:
+        """Drop unproven tolerances on the way to Gate 1; the note about them."""
+        if self.state.racm_plan is None:
+            return ""
+        return check_tolerances(
+            self.state.racm_plan,
+            self.state.theme,
+            self.state.business_context,
+            self.state.approval_trail,
         )
 
     # ── Shared phase runner ──────────────────────────────────────────────────
@@ -1964,6 +1977,7 @@ class AuditFlow:
         self.state.current_human_dossier = (
             "Planning QA Loop complete. No major structural flaws found. "
             "Please review the RACM below for final Standard 12.3 (formerly IIA 2340) approval."
+            f"{self._check_tolerances()}"
         )
         self.machine.complete_phase_1()
         self._commit_status()

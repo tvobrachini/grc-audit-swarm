@@ -36,6 +36,13 @@ interface Control {
   assertions?: string[];
   ipe?: string[];
   testing_procedures: ControlTesting;
+  /** Absent if the control has none. */
+  tolerance?: {
+    max_failed_percent?: number | null;
+    max_failed_count?: number | null;
+    basis: string;
+    population: string;
+  };
 }
 
 interface Risk {
@@ -86,13 +93,18 @@ function Chip({
   );
 }
 
+const POPULATION_NAME: Record<string, string> = {
+  all_iam_users: "IAM users",
+  all_s3_buckets: "S3 buckets",
+};
+
 const RATING_COLOR: Record<string, string> = {
   Low: "text-green-400",
   Medium: "text-amber-400",
   High: "text-red-400",
 };
 
-function ControlCard({ control }: { control: Control }) {
+function ControlCard({ control, planChecked }: { control: Control; planChecked: boolean }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<ProcedureTab>("tod");
 
@@ -193,6 +205,27 @@ function ControlCard({ control }: { control: Control }) {
             </div>
           )}
 
+          {control.tolerance && (
+            <div className="space-y-1 px-3 py-2 border-b border-[var(--color-border)] text-[11px] text-[var(--color-text-secondary)]">
+              <p>
+                <span className="text-[var(--color-text-muted)]">Tolerance: </span>
+                {`At most ${
+                  control.tolerance.max_failed_percent != null
+                    ? `${control.tolerance.max_failed_percent}%`
+                    : control.tolerance.max_failed_count
+                } of all ${POPULATION_NAME[control.tolerance.population] ?? "members"} may fail`}
+              </p>
+              <p>
+                <span className="text-[var(--color-text-muted)]">Basis: </span>
+                {`"${control.tolerance.basis}"`}
+              </p>
+              <p className="text-[var(--color-text-muted)]">
+                {!planChecked && "Not checked yet. "}
+                Shown only: no check or conclusion uses it.
+              </p>
+            </div>
+          )}
+
           <div className="flex border-b border-[var(--color-border)]">
             {TAB_CONFIG.map((t) => {
               const steps =
@@ -247,7 +280,7 @@ function ControlCard({ control }: { control: Control }) {
   );
 }
 
-function RiskRow({ risk }: { risk: Risk }) {
+function RiskRow({ risk, planChecked }: { risk: Risk; planChecked: boolean }) {
   const [open, setOpen] = useState(true);
 
   return (
@@ -308,7 +341,7 @@ function RiskRow({ risk }: { risk: Risk }) {
             </p>
           )}
           {risk.controls.map((ctrl) => (
-            <ControlCard key={ctrl.control_id} control={ctrl} />
+            <ControlCard key={ctrl.control_id} control={ctrl} planChecked={planChecked} />
           ))}
         </div>
       )}
@@ -364,7 +397,14 @@ export function RACMTree({ session }: Props) {
             RACM not yet available
           </div>
         ) : (
-          risks.map((risk) => <RiskRow key={risk.risk_id} risk={risk} />)
+          risks.map((risk) => (
+            <RiskRow
+              key={risk.risk_id}
+              risk={risk}
+              // Code checks tolerances on the way to Gate 1.
+              planChecked={!session.status.endsWith("PHASE_1")}
+            />
+          ))
         )}
       </div>
 
