@@ -1346,6 +1346,22 @@ def vault_metadata(vault_id: str) -> EvidenceMeta | None:
     )
 
 
+def collection_time_line(vault_id: str, *, imported: bool = False) -> str:
+    """When a record was stored, for the models that read the evidence.
+
+    It goes above the raw output and is not part of the stored text, so a quote of
+    it does not verify. ``imported`` is for scanner findings, which are older.
+    """
+    meta = vault_metadata(vault_id)
+    when = f"{meta.collected} (UTC)" if meta and meta.collected else "unknown"
+    if imported:
+        return (
+            f"Import time (written by the app): {when}. This is the time of the "
+            "import, not of the scan."
+        )
+    return f"Collection time (written by the app): {when}."
+
+
 @dataclass(frozen=True)
 class EvidenceView:
     """One vault record for a reader. ``problem`` says why it does not verify

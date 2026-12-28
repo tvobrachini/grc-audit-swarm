@@ -249,6 +249,44 @@ def latest_account_check(trail: Iterable[Mapping[str, Any]]) -> Mapping[str, Any
     return latest
 
 
+_NOT_CHECKED = (
+    "not checked. Nothing confirms which AWS account the evidence comes from."
+)
+_ACCOUNT_CHECK_TEXT = {
+    "matched": (
+        "matched. The AWS credentials belong to the expected account, and so does "
+        "every finding of the Prowler file, if one is set. Security Hub findings were "
+        "not compared."
+    ),
+    "credentials_only": (
+        "matched for the AWS credentials only. The Prowler file does not name the "
+        "account of every record, so its findings were not confirmed. Security Hub "
+        "findings were not compared."
+    ),
+    "observed": (
+        "not compared. No expected account was set for this audit, so nothing "
+        "confirms that the evidence comes from the intended account."
+    ),
+    "mismatch": (
+        "mismatch. The AWS credentials belong to another account than expected."
+    ),
+    "scanner_file_mismatch": (
+        "mismatch. The Prowler file holds findings from another account than expected."
+    ),
+}
+
+
+def account_check_line(trail: Iterable[Mapping[str, Any]]) -> str:
+    """The newest account check in fixed words, for the Fieldwork prompts.
+
+    Never an account ID, an ARN or a fingerprint. Any other result, such as
+    ``skipped`` or ``unavailable``, and an empty trail are "not checked".
+    """
+    result = str(latest_account_check(trail).get("result"))
+    text = _ACCOUNT_CHECK_TEXT.get(result, _NOT_CHECKED)
+    return f"AWS account check (written by the app): {text}"
+
+
 def observed_account_fingerprint(trail: Iterable[Mapping[str, Any]]) -> str:
     """The account the current fieldwork evidence came from ("" if not established).
 
