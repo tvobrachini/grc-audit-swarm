@@ -50,6 +50,9 @@ _FAKE_AWS_ENV = {
     "AWS_REGION": "us-east-1",
     # Covers AWS_ENDPOINT_URL, AWS_ENDPOINT_URL_<SERVICE> and the config file.
     "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "true",
+    # moto does not answer for these host names either.
+    "AWS_USE_DUALSTACK_ENDPOINT": "false",
+    "AWS_USE_FIPS_ENDPOINT": "false",
     # The user's profiles are never read.
     "AWS_CONFIG_FILE": os.devnull,
     "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
