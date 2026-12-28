@@ -35,6 +35,7 @@ from evals.aws_sim import simulated_account
 from swarm import evidence
 from swarm.audit_flow import AuditFlow, UnverifiedEvidenceError
 from swarm.evidence import (
+    WHOLE_LINES,
     EvidenceAssuranceProtocol,
     collection_status,
     failing_members,
@@ -42,13 +43,19 @@ from swarm.evidence import (
     incomplete_collections,
     pass_notes,
     pass_objection,
+    quoted_check_failures,
     unsupported_passes,
     unverified_findings,
 )
 from swarm.schema import AuditFindingSchema, WorkingPaperSchema
 from swarm.tools import aws_tools, findings_checks, findings_tools
 from swarm.tools.aws_checks import BPA_FLAGS
-from swarm.tools.findings_checks import _ASFF_STATUSES, _PROWLER_STATUSES
+from swarm.tools.findings_checks import (
+    _ASFF_STATUSES,
+    _PROWLER_STATUSES,
+    build_securityhub_summary,
+    parse_asff_records,
+)
 from swarm.trail import verify_trail
 
 SID = "5f0c1c1e-0000-4000-8000-000000000001"
@@ -1059,7 +1066,7 @@ _NOT_COUNTED = (
 
 
 _SCAN = (
-    "the cited scan covers many checks; {} of its findings did not pass, on this or "
+    "failures of the check quoted here not counted; the cited scan covers many checks; {} of its findings did not pass, on this or "
     "other checks"
 )
 _TRUNCATED = " (truncated at the configured limit; more findings exist)"
@@ -1180,7 +1187,14 @@ class TestFailingMembersOfTheCitedRecord:
         [
             ({"AccountMFAEnabled": 1}, None),
             ({"AccountAccessKeysPresent": 0}, None),
-            ({"AccountAccessKeysPresent": 1}, "at least root access keys present"),
+            (
+                {"AccountAccessKeysPresent": 1},
+                "root access keys present; the MFA value was not returned",
+            ),
+            (
+                {"AccountMFAEnabled": 0},
+                "root user without MFA; the number of access keys was not returned",
+            ),
         ],
     )
     def test_root_value_that_aws_left_out(self, summary, text):
@@ -1191,12 +1205,11 @@ class TestFailingMembersOfTheCitedRecord:
     def test_scanner_findings(self, tmp_path, monkeypatch):
         findings = [("c1", "PASS"), ("c1", "FAIL"), ("c2", "FAIL"), ("c3", "MANUAL")]
         record = _prowler_record(tmp_path, monkeypatch, findings)
-        assert failure_note(record["vault_id"]) == _SCAN.format("3")
+        assert failure_note(record["vault_id"], "") == _SCAN.format("3")
         clean = _prowler_record(tmp_path, monkeypatch, [("c1", "PASS")])
-        assert failure_note(clean["vault_id"]) == ""
+        assert failure_note(clean["vault_id"], "") == ""
         hub = _security_hub_record(["PASSED", "FAILED"], ["sa-east-1"])
-        assert failure_note(hub["vault_id"]) == _SCAN.format("1")
-        # A scan nearly always has some: it gets no badge on the findings board.
+        assert failure_note(hub["vault_id"], "") == _SCAN.format("1")
         for scan in (record, clean, hub):
             assert failing_members(scan["vault_id"]) == ""
 
@@ -1255,7 +1268,7 @@ class TestFailingMembersOfTheCitedRecord:
             text, "scanner", metadata=metadata
         )
         expected = _NOT_COUNTED if count is None else _SCAN.format(count)
-        assert failure_note(record["vault_id"]) == expected
+        assert failure_note(record["vault_id"], "") == expected
 
     def test_password_policy_has_no_line(self):
         """It has no members, and code does not know the standard."""
@@ -1263,7 +1276,9 @@ class TestFailingMembersOfTheCitedRecord:
         old = EvidenceAssuranceProtocol.register_evidence(
             new["raw_payload"], "aws.iam", metadata={"tool": "get_iam_password_policy"}
         )
-        assert failure_note(new["vault_id"]) == failure_note(old["vault_id"]) == ""
+        assert (
+            failure_note(new["vault_id"], "") == failure_note(old["vault_id"], "") == ""
+        )
 
     def test_no_record_breaks_an_export(self, monkeypatch, caplog):
         def breaks(*_):
@@ -1271,7 +1286,7 @@ class TestFailingMembersOfTheCitedRecord:
 
         record = _read("list_iam_users_with_mfa", _NO_MFA_FOR_BOB)
         monkeypatch.setattr(evidence, "_aws_failures", breaks)
-        assert failure_note(record["vault_id"]) == _NOT_COUNTED
+        assert failure_note(record["vault_id"], "") == _NOT_COUNTED
         assert "RuntimeError" in caplog.text
         assert "ACME" not in caplog.text
 
@@ -1293,7 +1308,13 @@ class TestFailingMembersOfTheCitedRecord:
             damaged = EvidenceAssuranceProtocol.register_evidence(
                 text, "aws", metadata=record["metadata"]
             )
-            assert isinstance(failure_note(damaged["vault_id"]), str)
+            note = failure_note(damaged["vault_id"], "")
+            assert isinstance(note, str)
+            try:
+                readable = isinstance(json.loads(text), dict)
+            except (ValueError, RecursionError):
+                readable = False
+            assert readable or note == _NOT_COUNTED
 
     def test_what_cannot_be_counted_is_not_read_as_no_failure(self):
         partial = _denied_account()
@@ -1401,6 +1422,187 @@ def _security_hub_record(statuses, regions):
     ):
         output = findings_tools.get_securityhub_findings.run("")
     return json.loads(Path(_record_path({"vault_id": output[10:46]})).read_text())
+
+
+_PASS_LINE = (
+    "[PASS] severity=low region=unknown region resource=unknown resource "
+    'status_detail=""'
+)
+_QUOTED = "the check quoted here also has {} in this scan"
+_OLD_PASS = "[PASS] severity=low region=x resource=website"
+
+
+class TestFailuresOfTheQuotedCheck:
+    """A pass that quotes one finding, while its check has others."""
+
+    def _note(self, record, quote, check, others="1"):
+        """``check``: the failures, "" for none, None if they cannot be told."""
+        args = (record["vault_id"], quote)
+        assert EvidenceAssuranceProtocol.verify_exact_quote(*args)
+        assert quoted_check_failures(*args) == check
+        general = _SCAN.format(others)
+        if check:
+            assert failure_note(*args) == _QUOTED.format(check)
+        elif check is None:
+            assert failure_note(*args) == general
+        else:
+            assert failure_note(*args) == general.partition("; ")[2]
+
+    @pytest.mark.parametrize(
+        ("findings", "check", "others"),
+        [
+            (
+                "c1 PASS, c1 FAIL, c1 FAIL, c1 FAIL, c2 FAIL",
+                "3 findings with the status FAIL",
+                "",
+            ),
+            (
+                "c1 PASS, c1 FAIL, c1 MUTED",
+                "1 finding with the status FAIL, 1 with the status MUTED",
+                "",
+            ),
+            ("c1 PASS, c2 FAIL", "", "1"),
+            # The line has no check in it: two checks can have the same one.
+            ("c1 PASS, c2 PASS, c2 FAIL", None, "1"),
+            (
+                "c1 PASS, c1 FAIL, c2 PASS, c2 FAIL",
+                "1 finding with the status FAIL",
+                "",
+            ),
+            # The list ends after 300 lines, the header counts them all.
+            (
+                ", ".join(["c1 PASS"] * 300 + ["c1 MUTED"] * 5),
+                "5 findings with the status MUTED",
+                "",
+            ),
+        ],
+    )
+    def test_prowler(self, tmp_path, monkeypatch, findings, check, others):
+        pairs = [tuple(f.split()) for f in findings.split(", ")]
+        record = _prowler_record(tmp_path, monkeypatch, pairs)
+        self._note(record, _PASS_LINE, check, others)
+
+    @pytest.mark.parametrize(
+        ("quote", "header", "status", "check"),
+        [
+            (
+                _OLD_PASS,
+                "c1 (t): 1 FAIL, 1 PASS",
+                "FAIL",
+                "1 finding with the status FAIL",
+            ),
+            (
+                _OLD_PASS,
+                "c1 (t): 1 ACME, MUTED, 1 PASS",
+                "ACME, MUTED",
+                "1 finding with another status",
+            ),
+            (
+                _OLD_PASS,
+                "c1 (ACME): 9 PASS): 1 FAIL, 1 PASS",
+                "FAIL",
+                "1 finding with the status FAIL",
+            ),
+            # The header does not agree with the lines below it.
+            (_OLD_PASS, "c1 (t): 1 FAIL, 9 PASS", "FAIL", None),
+            (_OLD_PASS, "c1 (t): 2 PASS", "FAIL", None),
+            (_OLD_PASS, "c1 (t)", "FAIL", None),
+            ("Summary: 3 findings", "c1 (t): 1 FAIL, 1 PASS", "FAIL", None),
+            # Lines of two checks.
+            (f"{_OLD_PASS}\n- c2 (t): 1 PASS", "c1 (t): 1 FAIL, 1 PASS", "FAIL", None),
+        ],
+    )
+    def test_older_prowler_record(self, quote, header, status, check):
+        text = (
+            f"Summary: 3 findings parsed, 1 {status}, 2 PASS\n\n- {header}\n"
+            f"    [{status}] severity=low region=x resource=other\n    {_OLD_PASS}\n"
+            "- c2 (t): 1 PASS\n    [PASS] severity=low region=x resource=third"
+        )
+        record = EvidenceAssuranceProtocol.register_evidence(
+            text, "scanner", metadata={"tool": "import_prowler_findings"}
+        )
+        self._note(record, quote, check)
+
+    @pytest.mark.parametrize(
+        ("regions", "truncated", "check", "others"),
+        [
+            (
+                ["g1:t PASSED, g1:t FAILED, g2:t FAILED"],
+                False,
+                "1 finding with the status FAILED",
+                "",
+            ),
+            # Another check with the same title.
+            (["g1:t PASSED, g2:t FAILED"], False, "", "1"),
+            # A generator that stands for several checks.
+            (["g1:t PASSED, g1:u FAILED"], False, None, "1"),
+            (
+                ["g1:t PASSED", "g1:t FAILED"],
+                False,
+                "1 finding with the status FAILED",
+                "",
+            ),
+            (
+                ["g1:t PASSED, g1:t FAILED"],
+                True,
+                "at least 1 finding with the status FAILED",
+                "",
+            ),
+            (["g1:t PASSED, g2:t FAILED"], True, None, "at least 1"),
+            # What the list leaves out is counted by generator only.
+            ([", ".join(["g2:t FAILED"] + ["g1:t PASSED"] * 400)], False, "", "1"),
+            ([", ".join(["g1:t PASSED"] * 300 + ["g1:t WARNING"])], False, None, "1"),
+            # Generators (_ for a space) that hold what ends one in the line.
+            (
+                [", ".join(["g1_(EU):t PASSED"] * 300 + ["g1_(EU):t WARNING"])],
+                False,
+                None,
+                "1",
+            ),
+            (
+                [", ".join(["g2:t FAILED"] + ["g1_(EU):t PASSED"] * 400)],
+                False,
+                "",
+                "1",
+            ),
+            (["g1_severity=x:t PASSED, g1_severity=x:t FAILED"], False, None, "1"),
+        ],
+    )
+    def test_security_hub(self, regions, truncated, check, others):
+        sections = []
+        for i, findings in enumerate(regions):
+            records = []
+            for n, finding in enumerate(findings.split(", ")):
+                name, status = finding.split()
+                generator, title = name.split(":")
+                records.append(
+                    {
+                        "Id": f"f-{i}-{n:03}",
+                        "GeneratorId": generator.replace("_", " "),
+                        "Title": title,
+                        "Compliance": {"Status": status, "RelatedRequirements": ["1"]},
+                    }
+                )
+            sections.append(
+                f"=== Region: r-{i} ===\n"
+                + build_securityhub_summary(
+                    parse_asff_records(records), filters={}, truncated=truncated
+                )
+            )
+        text = "\n".join(sections)
+        record = EvidenceAssuranceProtocol.register_evidence(
+            text,
+            "hub",
+            metadata={"tool": "get_securityhub_findings", "quote_rule": WHOLE_LINES},
+        )
+        lines = text.split("\n")
+        at = next(i for i, line in enumerate(lines) if "[PASSED] g1" in line)
+        for quote in (lines[at], "\n".join(lines[at : at + 2])):
+            self._note(record, quote, check, others)
+
+    def test_quote_of_an_aws_record(self):
+        record = _read("list_iam_users_with_mfa", _NO_MFA_FOR_BOB)
+        assert quoted_check_failures(record["vault_id"], '"MFA_Enabled": "Yes"') == ""
 
 
 class TestScannerLines:
@@ -1727,7 +1929,7 @@ class TestReviewerSeesIt:
         for record, expected in (
             (failing, {"failing_members": "1 public bucket"}),
             (clean, {}),
-            (scan, {}),
+            (scan, {"failures_not_counted": True}),
             (old, {"failures_not_counted": True}),
             (gone, {"failures_not_counted": True}),
         ):
@@ -1736,6 +1938,30 @@ class TestReviewerSeesIt:
                 r = client.post("/api/evidence/verify", json=body | session)
                 keys = {"failing_members", "failures_not_counted"} & set(r.json())
                 assert {key: r.json()[key] for key in keys} == fields
+
+    def test_failures_of_the_quoted_check(self, client, tmp_path, monkeypatch):
+        findings = [("c1", "PASS"), ("c1", "FAIL")]
+        record = _prowler_record(tmp_path, monkeypatch, findings)
+        body = {"vault_id": record["vault_id"], "exact_quote": _PASS_LINE}
+        r = client.post("/api/evidence/verify", json=body | {"session_id": SID})
+        assert r.json()["quoted_check_failures"] == "1 finding with the status FAIL"
+        assert "failures_not_counted" not in r.json()
+        assert "pass_objection" not in r.json()  # stated, not refused
+        r = client.post("/api/evidence/verify", json=body)
+        assert "quoted_check_failures" not in r.json()
+
+        sid = self._session(_papers(record, _PASS_LINE))
+        get = f"/api/sessions/{sid}/export/"
+        text = _QUOTED.format("1 finding with the status FAIL")
+        assert text in client.get(get + "report.md").text
+        book = load_workbook(
+            io.BytesIO(client.get(get + "working-papers.xlsx").content)
+        )
+        cells = [
+            c for ws in book for row in ws.iter_rows(values_only=True) for c in row
+        ]
+        assert text in cells
+        assert text[1:] in client.get(get + "oscal.json").text
 
     def test_older_scanner_record_does_not_break_an_audit(self, client):
         """v0.2.0: a status with a comma."""
