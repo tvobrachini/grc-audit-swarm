@@ -28,6 +28,14 @@ _NUMBER_RE = re.compile(
     rf"(?!\d|[.,]\d)({_PERCENT})?"
 )
 
+# What makes a number something else than a plain count: a percentage, a range, a
+# fraction, an ID or thousands. For a count, a doubt drops the tolerance.
+_SHARE = r"(?i:[%％‰]|per[ -]?cent|pct)"
+_JOINED = "[-\u2010-\u2015\u2212/'’]"
+_NOT_COUNT_AFTER = (
+    rf"(?: ?\([^)]*\))? ?(?:{_JOINED}|{_SHARE}|(?i:k\b|thousand|hundred|million))"
+)
+
 
 def tolerance_text(tolerance: Tolerance) -> str:
     percent = tolerance.max_failed_percent
@@ -39,15 +47,24 @@ def tolerance_text(tolerance: Tolerance) -> str:
 def _states_limit(tolerance: Tolerance) -> bool:
     """Whether the basis has the number: of a percentage, also what must pass."""
     percent = tolerance.max_failed_percent
+    basis = " ".join(tolerance.basis.split())
     if percent is None:
+        if re.search(_SHARE, basis):
+            return False
         wanted = {Decimal(tolerance.max_failed_count or 0)}
     else:
         wanted = {Decimal(str(percent)), 100 - Decimal(str(percent))}
-    return any(
-        bool(sign) == (percent is not None)
-        and Decimal(re.sub("[., ]", "", whole) or number.replace(",", ".")) in wanted
-        for whole, number, sign in _NUMBER_RE.findall(" ".join(tolerance.basis.split()))
-    )
+    for found in _NUMBER_RE.finditer(basis):
+        whole, number, sign = found.groups(default="")
+        if percent is None:
+            before, after = basis[: found.start()], basis[found.end() :]
+            if re.search(_JOINED + "$", before) or re.match(_NOT_COUNT_AFTER, after):
+                continue
+        elif not sign:
+            continue
+        if Decimal(re.sub("[., ]", "", whole) or number.replace(",", ".")) in wanted:
+            return True
+    return False
 
 
 def _holds(text: str, basis: str) -> bool:
@@ -55,9 +72,10 @@ def _holds(text: str, basis: str) -> bool:
     return bool(
         re.search(
             r"(?<!\w)(?<!\d[.,])(?!(?<=\d )\d{3}(?!\d))"
+            + rf"(?!(?<={_JOINED})\d)"
             + re.escape(basis)
             + r"(?!\w|[.,]\d)"
-            + rf"(?!(?<=\d)(?: \d{{3}}(?!\d)|{_PERCENT}))",
+            + rf"(?!(?<=\d)(?: \d{{3}}(?!\d)|{_NOT_COUNT_AFTER}))",
             text,
         )
     )
