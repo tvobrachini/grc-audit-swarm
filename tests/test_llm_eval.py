@@ -51,10 +51,10 @@ def key() -> AnswerKey:
 
 
 def test_answer_key_is_signed_off_by_the_owner(key):
-    assert (key.version, key.status) == ("1.1.0", "REVIEWED")
+    assert (key.version, key.status) == ("1.2.0", "REVIEWED")
     assert key.reviewed
     assert key.review_status() == (
-        f"Answer key v{key.version} reviewed by Tiago (tvobrachini) on 2026-12-25."
+        f"Answer key v{key.version} reviewed by Tiago (tvobrachini) on 2026-12-27."
     )
 
 
@@ -353,7 +353,7 @@ def test_replay_report_leads_with_the_answer_key_review_status(replay_results):
     _, md, data = replay_results
     lines = [line for line in md.splitlines() if line.strip()]
     assert lines[0].startswith("# LLM-layer evaluation")
-    assert "v1.1.0 reviewed by Tiago (tvobrachini) on 2026-12-25" in lines[1]
+    assert "v1.2.0 reviewed by Tiago (tvobrachini) on 2026-12-27" in lines[1]
     assert "NOT YET REVIEWED" not in md
     assert "REPLAY MODE" in md
     assert data["answer_key"]["reviewed_by"] == "Tiago (tvobrachini)"
