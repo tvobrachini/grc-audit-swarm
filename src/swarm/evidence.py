@@ -91,13 +91,14 @@ WHOLE_LINES = "whole_lines"
 # Fields of an AWS record that name a resource.
 RESOURCE_NAME_KEYS = {"UserName", "Bucket", "Name", "KeyId", "DetectorId"}
 # Fields that, like a name or an ARN, do not say what was found: where it was
-# read, a threshold the tool sets, and the notes a tool adds.
+# read, a threshold the tool sets, what could not be read, and a tool's notes.
 _LABEL_KEYS = RESOURCE_NAME_KEYS | {
     "AccessKeyIdSuffix",
     "Region",
     "HomeRegion",
     "MaxAgeThresholdDays",
     "Notes",
+    "Unknowns",
 }
 
 # One field per line, as ``swarm.tools.aws_checks.to_payload`` writes a record.
@@ -130,12 +131,15 @@ _PASSING_VALUES = {
     "list_public_s3_buckets": {
         "EffectivePublic": "false",
         "PolicyIsPublic": "false",
+        "PublicAclGrants": r"\[\]",
+        "Reasons": r"\[\]",  # why the bucket is public
         "public": "0",
     },
     "get_cloudtrail_trails": {
         "IsLogging": "true",
         "LogFileValidationEnabled": "true",
         "ManagementEvents": "ALL",
+        "ExcludedManagementEventSources": r"\[\]",
     },
     "get_guardduty_detectors": {
         "Status": "ENABLED",
@@ -144,6 +148,8 @@ _PASSING_VALUES = {
     },
     "get_iam_access_analyzer": {"Status": "ACTIVE"},
 }
+# Block Public Access can make these harmless; the bucket's own Verdict says so.
+_RESTRICTED_BY_BPA = {"PolicyIsPublic", "PublicAclGrants"}
 # Records of a population without a Verdict over all of it: the field that names
 # a member, the total that shows one failed, and the values that say a member, or
 # a number of them, passed.
@@ -156,7 +162,7 @@ _POPULATIONS = {
     "list_public_s3_buckets": (
         "Bucket",
         re.compile(r'^    "public": [1-9]', re.MULTILINE),
-        {"Verdict", "EffectivePublic", "buckets", "not_public"},
+        {"Verdict", "EffectivePublic", "Reasons", "buckets", "not_public"},
     ),
 }
 
@@ -716,7 +722,8 @@ def _quote_lines(quote: str, payload: str, record: dict[str, Any]) -> list[list[
 
 def _quoted_fields(quote: str, payload: str) -> Iterable[list[tuple[str, str, str]]]:
     """(field, whole value, quoted part of it) of the lines the quote covers, for
-    each place it occurs. The field is "" on a line that has none.
+    each place it occurs. The field is "" on a line that has none, and "Name[]" on
+    one that holds a text of the list "Name", also if the quote leaves its name out.
 
     Each line is read whole, to tell which field a cut quote is from.
     """
@@ -729,7 +736,12 @@ def _quoted_fields(quote: str, payload: str) -> Iterable[list[tuple[str, str, st
             field = _FIELD_RE.match(payload, pos, line_end)
             value = field.end() if field else pos
             shown = payload[max(match.start(), value) : min(match.end(), line_end)]
-            fields.append((field[1] if field else "", payload[value:line_end], shown))
+            key = field[1] if field else ""
+            if not field and payload[pos:line_end].lstrip().startswith('"'):
+                # Only texts stand between a list's name and one of them.
+                name_end = payload.rfind('": [\n', 0, pos)
+                key = payload[payload.rfind('"', 0, name_end) + 1 : name_end] + "[]"
+            fields.append((key, payload[value:line_end], shown))
             pos = line_end + 1
         yield fields
 
@@ -737,7 +749,7 @@ def _quoted_fields(quote: str, payload: str) -> Iterable[list[tuple[str, str, st
 def _shows_a_tested_value(key: str, shown: str) -> bool:
     """Not a name, an ARN, a line without a field (text the tools add) or a
     field whose value was left out of the quote."""
-    label = not key or key in _LABEL_KEYS or key.lower().endswith("arn")
+    label = not key or key in _LABEL_KEYS or key.lower().endswith(("arn", "[]"))
     return not label and re.search(r"\w|\[\]", shown) is not None
 
 
@@ -1433,18 +1445,25 @@ def _values_objection(
             named = verdict_shown = False
         if key == name_key and shown.startswith('"'):
             named = True
-        if not key or not re.search(r"\w", shown):
+        if not key or not re.search(r"[\w\[]", shown):
             continue
+        name = key.removesuffix("[]")
         value = line_value.strip('", ')
         if key == "Verdict":
             if value not in _PASSING_VERDICTS:
                 return f"quotes the Verdict {value}"
             verdict_shown = True
-        # Block Public Access can restrict a public policy: then the bucket's own
-        # Verdict beside it is the result.
-        restricted = key == "PolicyIsPublic" and verdict_shown
-        if not restricted and not re.fullmatch(passing.get(key, ".*"), value):
-            return f"quotes {key} {value}, which does not pass"
+        restricted = name in _RESTRICTED_BY_BPA
+        if not (restricted and verdict_shown) and (
+            not re.fullmatch(passing.get(name, ".*"), value)
+        ):
+            in_list = key != name or value == "["
+            what = f"a {name} list that is not empty" if in_list else f"{key} {value}"
+            return f"quotes {what}, which " + (
+                "can only pass in one quote with the bucket's own Verdict NOT_PUBLIC"
+                if restricted
+                else "does not pass"
+            )
         if one_fails and key in judged and not named:
             return (
                 f"quotes {key} {value} without its {name_key}, while another one "

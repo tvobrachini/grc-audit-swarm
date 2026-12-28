@@ -36,6 +36,7 @@ from swarm.evidence import (
     EvidenceAssuranceProtocol,
     collection_status,
     incomplete_collections,
+    pass_objection,
     unsupported_passes,
     unverified_findings,
 )
@@ -431,6 +432,7 @@ class TestQuoteOnACompleteRecord:
             "Covers bucket policies",
             f'{{\n      {NAME_ONLY},\n      "Verdict": "',
             '"CallerIdentityArn": "arn:aws:sts::',
+            '"Unknowns": [],\n      "Notes": []',
         ],
     )
     def test_without_a_tested_value_is_refused(self, quote):
@@ -783,7 +785,7 @@ class TestValueThatFails:
         record = _read(tool, reads)
         for quote in failing:
             key, value = quote.replace('"', "").split(": ")
-            assert f"quotes {key} {value}, which does not" in _refusal(record, quote)
+            assert f"quotes {key} {value}, which " in _refusal(record, quote)
             assert _refusal(record, quote, tod="Ineffective") == ""
 
     def test_unvalidated_trail(self):
@@ -842,10 +844,119 @@ class TestValueThatFails:
         policy = '"PolicyIsPublic": true'
         first = payload[start : payload.index(policy) + len(policy)]
         assert _refusal(record, first) == ""
+        alone = _refusal(record, policy)
+        assert "in one quote with the bucket's own Verdict NOT_PUBLIC" in alone
         # The next bucket's name and verdict do not vouch for this one.
         both = payload[payload.index(policy) : payload.index('"Bucket": "website"')]
         both += '"Bucket": "website",\n      "Verdict": "NOT_PUBLIC"'
         assert "quotes PolicyIsPublic true" in _refusal(record, both)
+
+
+_PUBLIC_ACL = {
+    "get_bucket_acl": {
+        "Grants": [
+            {
+                "Grantee": {"URI": "http://acs.amazonaws.com/groups/global/AllUsers"},
+                "Permission": "READ",
+            }
+        ]
+    }
+}
+
+
+class TestListThatFails:
+    """The elements of a list stand on lines of their own, without the field."""
+
+    @pytest.mark.parametrize(
+        ("tool", "reads", "start", "end", "failing"),
+        [
+            (
+                "list_public_s3_buckets",
+                _NO_BPA | _PUBLIC_ACL,
+                '"Bucket": "payroll"',
+                '"Bucket": "website"',
+                ('"Reasons": [', "ACL grants", '"PublicAclGrants": [', '"AllUsers'),
+            ),
+            (
+                "list_public_s3_buckets",
+                _NO_BPA | {"get_bucket_policy_status": _PUBLIC_POLICY},
+                '"Bucket": "payroll"',
+                '"Bucket": "website"',
+                ('"Reasons": [', "public bucket policy", '"PolicyIsPublic": true'),
+            ),
+            (
+                "get_cloudtrail_trails",
+                {
+                    "get_event_selectors": _only(
+                        "main",
+                        {
+                            "EventSelectors": [
+                                {"ExcludeManagementEventSources": ["kms.amazonaws.com"]}
+                            ]
+                        },
+                        {"EventSelectors": [{}]},
+                    )
+                },
+                '"Name": "main"',
+                '"LogFileValidationEnabled": true,\n      "ManagementEvents": "ALL"',
+                ('"ExcludedManagementEventSources": [', "kms.amazonaws.com"),
+            ),
+        ],
+    )
+    def test_no_quote_that_shows_it_supports_a_pass(
+        self, tool, reads, start, end, failing
+    ):
+        """Every run of lines from the failing entry on, wherever it begins."""
+        record = _read(tool, reads)
+        payload = record["raw_payload"]
+        lines = payload[payload.index(start) : payload.index(end)].split("\n")
+        assert all(any(text in line for line in lines) for text in failing)
+        accepted = []
+        for first in range(len(lines)):
+            for last in range(first, len(lines)):
+                run = lines[first : last + 1]
+                quote = "\n".join(run)
+                if any(t in line for t in failing for line in run) and (
+                    EvidenceAssuranceProtocol.verify_exact_quote(
+                        record["vault_id"], quote
+                    )
+                    and pass_objection(record["vault_id"], quote) is None
+                ):
+                    accepted.append(quote)
+        assert accepted == []
+
+    @pytest.mark.parametrize(
+        ("quote", "reason"),
+        [
+            (
+                '"PolicyIsPublic": false,\n      "PublicAclGrants": [\n'
+                '        "AllUsers READ"',
+                "quotes a PublicAclGrants list that is not empty",
+            ),
+            (
+                '"Reasons": [\n        "ACL grants AllUsers READ"\n      ],\n'
+                '      "Unknowns": [],',
+                "quotes a Reasons list that is not empty",
+            ),
+            (
+                'AllUsers READ"\n      ],\n      "Unknowns": [],',
+                "quotes a Reasons list that is not empty",
+            ),
+        ],
+    )
+    def test_gate_2_names_the_list(self, quote, reason):
+        record = _read("list_public_s3_buckets", _NO_BPA | _PUBLIC_ACL)
+        assert reason in _refusal(record, quote)
+
+    def test_ignored_public_grants_with_the_verdict(self):
+        """IgnorePublicAcls is on: the bucket's whole entry supports the pass."""
+        record = _read("list_public_s3_buckets", _PUBLIC_ACL)
+        payload = record["raw_payload"]
+        grants = '"PublicAclGrants": [\n        "AllUsers READ"\n      ]'
+        end = payload.index(grants) + len(grants)
+        assert _refusal(record, payload[payload.index('"Bucket"') : end]) == ""
+        alone = _refusal(record, f'"PolicyIsPublic": false,\n      {grants}')
+        assert "in one quote with the bucket's own Verdict NOT_PUBLIC" in alone
 
 
 class TestOneGoodMemberOfAFailingPopulation:
@@ -870,6 +981,7 @@ class TestOneGoodMemberOfAFailingPopulation:
                 [
                     '"Verdict": "NOT_PUBLIC"',
                     '"EffectivePublic": false',
+                    '"Reasons": [],\n      "Unknowns": []',
                     '"not_public": 1,',
                 ],
                 '"Bucket": "payroll",\n      "Verdict": "NOT_PUBLIC"',
@@ -905,6 +1017,35 @@ class TestOneGoodMemberOfAFailingPopulation:
         reason = flow.state.qa_rejection_reason
         assert "quotes Verdict NOT_PUBLIC without its Bucket" in reason
         assert "from its name to the value" in reason
+        assert "unless the control's expected result allows it" in reason
+
+    def test_control_that_allows_some_failures(self):
+        """ "At least 95% of users have MFA", 19 of 20: the totals need an
+        override, a named user does not. A count in exceptions_noted would make
+        it an Exception."""
+        users = [{"UserName": f"user-{i:02}"} for i in range(20)]
+        record = _read(
+            "list_iam_users_with_mfa",
+            {
+                "list_users": {"Users": users},
+                "list_mfa_devices": _only("user-07", {}, {"MFADevices": [{}]}),
+            },
+        )
+        totals = '"users": 20,\n    "with_mfa": 19,\n    "without_mfa": 1'
+        named = '"UserName": "user-01",\n      "MFA_Enabled": "Yes"'
+        assert _refusal(record, named) == ""
+        papers = _papers(record, totals)
+        flow = make_flow(2)
+        approve_earlier_gates(flow, 2)
+        run_phase(flow, 2, [crew_result(2, APPROVED, papers)] * 2)
+        assert flow.state.status == "QA_REJECTED_PHASE_2"
+        flow.override_qa_rejection(2, "Supervisor", "The control allows 5%")
+        assert flow.state.approval_trail[-1]["unsupported_passes"] == "CTRL-01"
+        flow.begin_phase_3("Reviewer")
+        assert flow.state.status == "RUNNING_PHASE_3"
+        counted = papers.findings[0].model_dump() | {"exceptions_noted": 1}
+        counted.pop("result")
+        assert AuditFindingSchema(**counted).result == "Exception"
 
 
 def _prowler_record(tmp_path, monkeypatch, findings, form="ocsf"):
