@@ -13,6 +13,7 @@ import yaml
 from fastapi.testclient import TestClient
 from jsonschema import Draft7Validator, FormatChecker, ValidationError, validators
 from openpyxl import load_workbook
+from speed import best_times  # type: ignore[import-not-found]
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -849,20 +850,14 @@ class TestReviewHardeningFixes:
         ],
     )
     def test_strip_draft_wording_linear_scaling(self, unit, count, suffix):
-        import time
-
         from swarm.report_text import strip_draft_wording
 
         half_payload = unit * (count // 2) + suffix
         full_payload = unit * count + suffix
 
-        t0 = time.process_time()
-        strip_draft_wording(half_payload)
-        half_elapsed = time.process_time() - t0
-
-        t1 = time.process_time()
-        strip_draft_wording(full_payload)
-        full_elapsed = time.process_time() - t1
+        half_elapsed, full_elapsed = best_times(
+            strip_draft_wording, half_payload, full_payload
+        )
 
         assert full_elapsed < 1.0
         assert full_elapsed < max(half_elapsed * 3.5, 0.25)
@@ -1290,14 +1285,7 @@ class TestReviewHardeningFixes:
         assert strip_draft_wording("DRAFT:Summary") == "Summary"
 
         # Distinct unmatched backtick run lengths stay linear (no O(n^1.5)).
-        import time
-
         half_ticks = " ".join("`" * i for i in range(1, 200))
         full_ticks = " ".join("`" * i for i in range(1, 400))
-        t0 = time.process_time()
-        strip_draft_wording(half_ticks)
-        dt_half = time.process_time() - t0
-        t1 = time.process_time()
-        strip_draft_wording(full_ticks)
-        dt_full = time.process_time() - t1
+        dt_half, dt_full = best_times(strip_draft_wording, half_ticks, full_ticks)
         assert dt_full < max(dt_half * 6.0, 0.25)
