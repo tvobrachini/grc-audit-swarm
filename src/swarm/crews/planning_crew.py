@@ -93,7 +93,7 @@ class PlanningCrew:
             name="qa_gate_task",
             agent=qa_reviewer,
             output_pydantic=QA_PushbackSchema,
-            context=[racm_task],  # only needs the RACM to review
+            context=[racm_task],  # scope and tool facts arrive via kickoff inputs
         )
 
         return Crew(

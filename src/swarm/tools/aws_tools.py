@@ -220,7 +220,7 @@ def _collect_and_register(
 def make_aws_tools(session_id: str | None):
     @tool("Get IAM Password Policy")
     def get_iam_password_policy(context: str = "") -> str:
-        """Fetches the AWS IAM account password policy. Essential for NIST SP 800-53 IA-5(1) password authenticator compliance. If no policy is set, returns a finding saying so."""
+        """Fetches the AWS IAM account password policy. Essential for NIST SP 800-53 IA-5(1) password authenticator compliance. If no policy is set, returns a finding saying so. Covers IAM user passwords only."""
         return _collect_and_register(
             "iam",
             collect_password_policy,
@@ -233,7 +233,7 @@ def make_aws_tools(session_id: str | None):
 
     @tool("List AWS IAM Users with MFA")
     def list_iam_users_with_mfa(context: str = "") -> str:
-        """Lists every IAM user and whether an MFA device is assigned. Essential for NIST SP 800-53 IA-2(1)/IA-2(2) and AC-2 access and multi-factor authentication compliance. The account root user is not included (iam:ListUsers does not return it)."""
+        """Lists every IAM user and whether an MFA device is assigned. Essential for NIST SP 800-53 IA-2(1)/IA-2(2) and AC-2 access and multi-factor authentication compliance. The account root user is not included (iam:ListUsers does not return it). Does not show whether a user has console access or whether a policy enforces MFA."""
         return _collect_and_register(
             "iam",
             collect_iam_users_mfa,
@@ -250,8 +250,9 @@ def make_aws_tools(session_id: str | None):
         Evaluates every S3 bucket for effective public access: bucket policy status,
         bucket ACL grants to AllUsers/AuthenticatedUsers, and account- and
         bucket-level Block Public Access. Each bucket gets a Verdict of PUBLIC,
-        NOT_PUBLIC or UNKNOWN (a read was denied), with reasons. Essential for data
-        security audit.
+        NOT_PUBLIC or UNKNOWN (a read was denied), with reasons. A grant that Block
+        Public Access makes ineffective does not make a bucket public. Access point
+        policies and object ACLs are not read. Essential for data security audit.
         """
         return _collect_and_register(
             "s3",
@@ -270,7 +271,7 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get AWS Root Account Summary")
     def get_root_account_summary(context: str = "") -> str:
-        """Checks AWS root account MFA status and active root access keys via iam:GetAccountSummary. Essential for CIS 1.4/1.5 and NIST SP 800-53 IA-2(1)."""
+        """Checks AWS root account MFA status and active root access keys via iam:GetAccountSummary. Essential for CIS 1.4/1.5 and NIST SP 800-53 IA-2(1). Does not show how the root user is used."""
         return _collect_and_register(
             "iam",
             collect_root_account_summary,
@@ -283,7 +284,7 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get IAM Access Key Age")
     def get_access_key_age(context: str = "") -> str:
-        """Lists IAM user access keys and evaluates key age against the 90-day rotation threshold. Essential for CIS 1.14 and NIST SP 800-53 IA-5(1)/AC-2."""
+        """Lists IAM user access keys and evaluates key age against the 90-day rotation threshold. Essential for CIS 1.14 and NIST SP 800-53 IA-5(1)/AC-2. Gives each key's age in days. Does not show when a key was last used."""
         return _collect_and_register(
             "iam",
             collect_access_key_age,
@@ -296,7 +297,7 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get CloudTrail Trails")
     def get_cloudtrail_trails(context: str = "") -> str:
-        """Checks CloudTrail trails for multi-region logging of all management events and log file validation. Essential for CIS 3.1/3.2 and NIST SP 800-53 AU-2/AU-9/AU-12."""
+        """Checks CloudTrail trails for multi-region logging of all management events and log file validation. Essential for CIS 3.1/3.2 and NIST SP 800-53 AU-2/AU-9/AU-12. Does not read data events, log retention or the log bucket."""
         return _collect_and_register(
             "cloudtrail",
             collect_cloudtrail_trails,
@@ -313,7 +314,7 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get KMS Key Rotation")
     def get_kms_key_rotation(context: str = "") -> str:
-        """Checks enabled customer-managed symmetric KMS keys in the configured region for automatic annual key rotation. Essential for CIS 3.6 and NIST SP 800-53 SC-12."""
+        """Checks enabled customer-managed symmetric KMS keys in the configured region for automatic annual key rotation. Essential for CIS 3.6 and NIST SP 800-53 SC-12. Does not show what the keys encrypt."""
         return _collect_and_register(
             "kms",
             collect_kms_key_rotation,

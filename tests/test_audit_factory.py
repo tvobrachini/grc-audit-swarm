@@ -718,6 +718,7 @@ class TestEndToEndAuditFactoryPipeline:
                     "business_context": "Fintech",
                     "audit_period": "FY2025",
                     "frameworks": "CIS AWS",
+                    "evidence_tools": "- Tool: reads",
                     "qa_feedback": "",
                 },
             ),

@@ -1882,6 +1882,8 @@ class AuditFlow:
             self.state.business_context,
             self.state.frameworks,
             self.audit_period(),
+            selected_tools=self.selected_tools(),
+            aws_regions=self.aws_regions(),
         )
 
     def _fieldwork_inputs(self) -> dict[str, Any]:
