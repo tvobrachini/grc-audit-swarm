@@ -487,8 +487,11 @@ def working_papers_xlsx(
         "record failed, and failed if nothing in it can be used as evidence. It "
         "is empty for a record that does not say or does not verify.",
         "Failures in the Cited Record is counted by code for each No exception, "
-        "whatever the finding quotes; the control may not be about them. It is "
-        "empty for other results and if the record shows none.",
+        "whatever the finding quotes; the control may not be about them. 'At "
+        "least' means that the record is not complete. It is empty for other "
+        "results and if the record shows none of the failures that code counts. "
+        "It does not cover the password policy, trails that log one region only "
+        "and Block Public Access settings that are off.",
         "Preliminary Deficiency is a fieldwork flag only. Deficiencies are "
         "classified at engagement level in the report's deficiency evaluation.",
         "ToD / ToE / Result show the conclusion of record: the AI draft, unless "
