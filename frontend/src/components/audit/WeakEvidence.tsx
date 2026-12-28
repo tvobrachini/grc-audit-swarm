@@ -66,10 +66,10 @@ function needsQuote(f: CitedFinding): boolean {
  * AuditFlow._accepted_by_override. */
 function fieldworkOverrides(trail: TrailEntry[]) {
   const approved = trail
-    .filter((e) => e.action === "gate_approval" && e.gate === "Gate 2 (Fieldwork)")
+    .filter((e) => e?.action === "gate_approval" && e.gate === "Gate 2 (Fieldwork)")
     .at(-1)?.artifact_digest;
   return trail
-    .filter((e) => e.action === "qa_override" && e.gate === "QA Override (Fieldwork)")
+    .filter((e) => e?.action === "qa_override" && e.gate === "QA Override (Fieldwork)")
     .map((entry) => ({ entry, matched: !!approved && entry.artifact_digest === approved }))
     .filter(({ entry, matched }) => matched || !approved || !entry.artifact_digest);
 }
@@ -192,7 +192,7 @@ export function WeakEvidence({ session, onOpenFinding }: Props) {
     const passes = splitIds(entry.unsupported_passes);
     if (passes.length > 0) {
       rows.push({
-        label: `${entry.human} also accepted "No exception" without supporting evidence:`,
+        label: `${entry.human} also accepted "No exception" where the evidence check does not accept it:`,
         ids: passes,
       });
     }

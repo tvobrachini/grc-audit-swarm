@@ -212,7 +212,10 @@ function ApprovalGateInner({ session }: Props) {
       </div>
       <div className="flex gap-2">
         <button
-          onClick={() => approveMutation.mutate()}
+          onClick={() => {
+            returnMutation.reset(); // its error would hide a new one
+            approveMutation.mutate();
+          }}
           disabled={!name.trim()}
           className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-medium text-white hover:bg-amber-800 disabled:opacity-50"
         >
@@ -263,7 +266,10 @@ function ApprovalGateInner({ session }: Props) {
           />
           <div className="mt-2 flex gap-2">
             <button
-              onClick={() => returnMutation.mutate()}
+              onClick={() => {
+                approveMutation.reset(); // its error would hide a new one
+                returnMutation.mutate();
+              }}
               disabled={!name.trim() || !notes.trim()}
               className="rounded-lg bg-red-700 px-4 py-2 text-sm font-medium text-white hover:bg-red-600 disabled:opacity-50"
             >

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, setReviewerToken } from "./client";
+import { api, describeError, setReviewerToken } from "./client";
 
 function okResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -182,4 +182,57 @@ describe("reviewer token header", () => {
     const form = init.body as FormData;
     expect(form.get("scope_no_client_data_confirmed")).toBe("false");
   });
+
+  it("sends the audit limits to createWithDocument, lists as repeated fields", async () => {
+    const file = new File(["scope text"], "scope.txt", { type: "text/plain" });
+    const body = { theme: "IAM", business_context: "", frameworks: [], prepared_by: "J. Rivera" };
+    fetchMock.mockImplementation(async () => okResponse({}));
+    await api.sessions.createWithDocument(body, file);
+    await api.sessions.createWithDocument(
+      {
+        ...body,
+        audit_period: "2026",
+        mask_terms: ["Acme, Inc.", "Zeus"],
+        expected_account_id: "123456789012",
+        aws_regions: ["us-east-1", "eu-west-1"],
+        selected_tools: ["list_public_s3_buckets"],
+      },
+      file
+    );
+
+    const [without, form] = fetchMock.mock.calls.map(([, init]) => init.body as FormData);
+    expect([...without.keys()]).toEqual(["theme", "business_context", "prepared_by", "document"]);
+    expect(form.getAll("audit_period")).toEqual(["2026"]);
+    expect(form.getAll("mask_terms")).toEqual(["Acme, Inc.", "Zeus"]);
+    expect(form.getAll("expected_account_id")).toEqual(["123456789012"]);
+    expect(form.getAll("aws_regions")).toEqual(["us-east-1", "eu-west-1"]);
+    expect(form.getAll("selected_tools")).toEqual(["list_public_s3_buckets"]);
+  });
+});
+
+describe("a 409 answer", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function shown(body: string, statusText = "Conflict") {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 409, statusText }))
+    );
+    return describeError(await api.sessions.approve("s1", 1, "M. Alvarez").catch((e) => e));
+  }
+
+  it.each([
+    "Nothing was changed. The approval trail does not verify (broken): Entry 2 was edited.",
+    "Cannot change the audit while a phase runs (status=RUNNING_PHASE_1)",
+    "This audit can only be viewed: its stored racm_plan cannot be read.",
+  ])("shows the reason of the server and nothing before it: %s", async (detail) => {
+    expect(await shown(JSON.stringify({ detail }))).toBe(detail);
+  });
+
+  it.each(["", "{}", JSON.stringify({ detail: "" })])(
+    "says what a refusal without a reason means: %s",
+    async (body) => {
+      expect(await shown(body)).toMatch(/^Not possible in the current state — the audit may/);
+    }
+  );
 });

@@ -3,7 +3,7 @@ import { screen } from "@testing-library/react";
 import { render } from "@testing-library/react";
 import { makeRun, makeSession } from "@/test/testUtils";
 import { AuditTrailPane } from "./AuditTrailPane";
-import type { TrailVerification } from "@/api/client";
+import type { TrailEntry, TrailVerification } from "@/api/client";
 
 function verification(overrides: Partial<TrailVerification>): TrailVerification {
   return {
@@ -30,6 +30,80 @@ describe("AuditTrailPane", () => {
     render(<AuditTrailPane session={session} />);
     expect(screen.getByText("Trail intact")).toBeInTheDocument();
     expect(screen.getByText(/does not identify who acted/i)).toBeInTheDocument();
+  });
+
+  function accountCheck(fields: Partial<TrailEntry>) {
+    const entry = {
+      gate: "AWS account check (Fieldwork)",
+      human: "",
+      timestamp: "2026-12-01T10:00:00Z",
+      action: "aws_account_checked",
+      ...fields,
+    };
+    return render(<AuditTrailPane session={makeSession({ approval_trail: [entry] })} />);
+  }
+
+  it("shows an AWS account check as automatic, with its result and fingerprints", () => {
+    accountCheck({
+      result: "matched",
+      expected_account_fingerprint: "sha256:aaaaaaaaaaaaaaaa",
+      aws_account_fingerprint: "sha256:bbbbbbbbbbbbbbbb",
+    });
+    expect(screen.getByText("Automatic check")).toBeInTheDocument();
+    expect(screen.queryByText(/Recorded by/)).not.toBeInTheDocument();
+    expect(screen.getByText("Matched the expected account")).toBeInTheDocument();
+    expect(screen.getByText("sha256:aaaaaaaaaaaaaaaa")).toBeInTheDocument();
+    expect(screen.getByText("sha256:bbbbbbbbbbbbbbbb")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["mismatch", /^Not a match: another account than expected or than in the first attempt, or VAULT_ENCRYPTION_KEY was set after the audit was created. Fieldwork stopped$/],
+    ["scanner_file_mismatch", /^Not a match: the scanner file has records that are not from the expected account. Fieldwork stopped$/],
+    ["credentials_only", /^No match confirmed: the credentials match, but the account of every scanner file record could not be confirmed$/],
+    ["error", /^No match confirmed: the check could not be done. Fieldwork stopped/],
+    ["unavailable", /^No match confirmed: the account could not be read.*the run continued/],
+    ["skipped", /^No match confirmed: not checked/],
+    ["observed", /^Account recorded; none was expected/],
+    ["some_new_result", /^No match confirmed: some_new_result$/],
+    ["constructor", /^No match confirmed: constructor$/],
+    [undefined, /^No match confirmed: no result recorded$/],
+    [{ damaged: true } as never, /^No match confirmed: no result recorded$/],
+  ])("does not read as a match when the account check says %s", (result, text) => {
+    accountCheck({ result });
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/^Matched/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["matched", "bg-green-500"],
+    ["mismatch", "bg-red-500"],
+    ["scanner_file_mismatch", "bg-red-500"],
+    ["credentials_only", "bg-amber-500"],
+    ["observed", "bg-sky-500"],
+    ["error", "bg-amber-500"],
+    ["unavailable", "bg-amber-500"],
+    ["skipped", "bg-amber-500"],
+    ["some_new_result", "bg-amber-500"],
+  ])("colours the account check %s %s", (result, colour) => {
+    const { container } = accountCheck({ result });
+    expect(container.querySelector(".rounded-full")).toHaveClass(colour);
+  });
+
+  it("does not crash on damaged fingerprints or entries", () => {
+    const entry = {
+      gate: "AWS account check (Fieldwork)",
+      human: "",
+      timestamp: "2026-12-01T10:00:00Z",
+      action: "aws_account_checked",
+      result: "matched",
+      expected_account_fingerprint: { a: 1 },
+      aws_account_fingerprint: 5,
+    };
+    render(
+      <AuditTrailPane session={makeSession({ approval_trail: [null, entry] as never })} />
+    );
+    expect(screen.getByText("Entry 1 of the trail is unreadable")).toBeInTheDocument();
+    expect(screen.getAllByText("Unreadable")).toHaveLength(2);
   });
 
   it("shows that a return from Gate 3 cancelled the Gate 2 approval", () => {
@@ -239,7 +313,7 @@ describe("AuditTrailPane", () => {
     for (const label of [
       "Controls without a working paper accepted:",
       "Unverified controls accepted:",
-      "Passes accepted without supporting evidence:",
+      "Passes accepted that the evidence check does not accept:",
     ]) {
       expect(screen.getByText(label).parentElement).toHaveTextContent(`${label} ${shown}`);
     }
