@@ -856,13 +856,13 @@ class TestReviewHardeningFixes:
         half_payload = unit * (count // 2) + suffix
         full_payload = unit * count + suffix
 
-        t0 = time.monotonic()
+        t0 = time.process_time()
         strip_draft_wording(half_payload)
-        half_elapsed = time.monotonic() - t0
+        half_elapsed = time.process_time() - t0
 
-        t1 = time.monotonic()
+        t1 = time.process_time()
         strip_draft_wording(full_payload)
-        full_elapsed = time.monotonic() - t1
+        full_elapsed = time.process_time() - t1
 
         assert full_elapsed < 1.0
         assert full_elapsed < max(half_elapsed * 3.5, 0.25)
@@ -1294,10 +1294,10 @@ class TestReviewHardeningFixes:
 
         half_ticks = " ".join("`" * i for i in range(1, 200))
         full_ticks = " ".join("`" * i for i in range(1, 400))
-        t0 = time.monotonic()
+        t0 = time.process_time()
         strip_draft_wording(half_ticks)
-        dt_half = time.monotonic() - t0
-        t1 = time.monotonic()
+        dt_half = time.process_time() - t0
+        t1 = time.process_time()
         strip_draft_wording(full_ticks)
-        dt_full = time.monotonic() - t1
+        dt_full = time.process_time() - t1
         assert dt_full < max(dt_half * 6.0, 0.25)
