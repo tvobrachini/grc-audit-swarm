@@ -250,12 +250,15 @@ function FindingCard({
   );
   const objection = result === "No exception" ? vaultCheck?.pass_objection : undefined;
   const failing = result === "No exception" ? vaultCheck?.failing_members : undefined;
+  const checkFailing =
+    result === "No exception" ? vaultCheck?.quoted_check_failures : undefined;
   const notCounted = result === "No exception" && vaultCheck?.failures_not_counted;
   // In the header: a "No exception" card starts collapsed.
   const warnings = [
     COLLECTION_WARNING[vaultCheck?.collection_status ?? ""],
     objection && 'Evidence does not support "No exception"',
     failing && `The cited record also shows ${failing}`,
+    checkFailing && `The check quoted here also has ${checkFailing} in this scan`,
     uncheckable ? "Evidence could not be checked" : undefined,
   ].filter(Boolean);
 

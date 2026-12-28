@@ -291,7 +291,10 @@ export interface EvidenceCheck {
   /** What fails in the record, whatever is quoted, as counts without names:
    * "1 user without MFA". Absent if nothing does, and for a scan. */
   failing_members?: string;
-  /** It cannot be told what fails in the record. */
+  /** What fails in the scanner check that is quoted: "3 findings with the
+   * status FAIL". Absent if nothing does, and for a record that is no scan. */
+  quoted_check_failures?: string;
+  /** It cannot be told what fails in the record, or in the check quoted. */
   failures_not_counted?: boolean;
   /** Why the record and quote cannot support a "No exception"; completes a
    * sentence that starts with the conclusion. Absent when they can. */

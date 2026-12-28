@@ -10,6 +10,7 @@ import re
 import stat
 import tempfile
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -166,25 +167,9 @@ _POPULATIONS = {
     ),
 }
 
-# Tool -> the list its record holds ("": the record is the one item), and per
-# failure of a member: how many of them an item is, and what one and several are
-# called (no plural: not counted). Never a name from the record.
+# Tool -> the list its record holds, and per failure of a member: how many of them
+# an item is, and what one and several are called. Never a name from the record.
 _FAILURES: dict[str, tuple[str, list[tuple[Callable[[Any], int], str, str]]]] = {
-    _ROOT_SUMMARY_TOOL: (
-        "",
-        [
-            (
-                lambda r: r["AccountMFAEnabled"] not in (1, None),
-                "root user without MFA",
-                "",
-            ),
-            (
-                lambda r: (r["AccountAccessKeysPresent"] or 0) > 0,
-                "root access keys present",
-                "",
-            ),
-        ],
-    ),
     "list_iam_users_with_mfa": (
         "Users",
         [(lambda u: u["MFA_Enabled"] == "No", "user without MFA", "users without MFA")],
@@ -287,6 +272,16 @@ _SCANNER_NOT_LISTED_RE = re.compile(
     r"(.+)\.$"
 )
 _PASSING_SCANNER_STATUSES = {"PASS", "PASSED"}
+# The header of a Prowler check: "- [1 FAIL, 2 PASS] check s3_check (title)", in
+# older records "- s3_check (title): 1 FAIL, 2 PASS".
+_CHECK_HEADER_RE = re.compile(r"- (?:\[(\d+ .+?)\] check |.*\): (?=\d+ )(.+)$)")
+_CHECK_REST_RE = re.compile(
+    r"    \.\.\. (\d+) finding line\(s\) for this check not listed"
+)
+# A Security Hub finding: status, then generator, title and fields.
+_HUB_FINDING_RE = re.compile(r"(?:    |- )\[([^\]]*)\] (?!related requirements: )(.*)$")
+# Findings that the list leaves out: "  - [3 PASSED] generator cis-1.1".
+_HUB_REST_RE = re.compile(r"  - \[(.+?)\] generator (.*)$")
 
 # Repo root: src/swarm/evidence.py -> src/swarm -> src -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1691,27 +1686,57 @@ def _sections(payload: str) -> list[str]:
     return regions or [first]
 
 
+def _root_failures(payload: str, complete: bool) -> str | None:
+    result = json.loads(payload)
+    mfa, keys = result["AccountMFAEnabled"], result["AccountAccessKeysPresent"]
+    texts = []
+    if mfa not in (1, None):
+        texts.append("root user without MFA")
+    if (keys or 0) > 0:
+        texts.append("root access keys present")
+    if not texts:
+        return "" if complete and None not in (mfa, keys) else None
+    if mfa is None:
+        texts[0] += "; the MFA value was not returned"
+    if keys is None:
+        texts[0] += "; the number of access keys was not returned"
+    return ", ".join(texts)
+
+
 def _aws_failures(tool: str, payload: str, complete: bool) -> str | None:
     list_key, rules = _FAILURES[tool]
     counts = [0] * len(rules)
     for section in _sections(payload):
         try:
             result = json.loads(section)
-            items = result[list_key] if list_key else [result]
-            found = [sum(int(fails(i)) for i in items) for fails, _, _ in rules]
+            found = [
+                sum(int(fails(i)) for i in result[list_key]) for fails, _, _ in rules
+            ]
         except (ValueError, KeyError, TypeError, AttributeError):
             complete = False  # a region that failed, or not what the tool writes
             continue
         counts = [a + b for a, b in zip(counts, found, strict=True)]
-        if tool == _ROOT_SUMMARY_TOOL and None in result.values():
-            complete = False  # a value that AWS left out
     least = "" if complete else "at least "
     texts = [
-        least + (f"{count} {one if count == 1 else several}" if several else one)
+        f"{least}{count} {one if count == 1 else several}"
         for count, (_, one, several) in zip(counts, rules, strict=True)
         if count
     ]
     return ", ".join(texts) if texts or complete else None
+
+
+def _status_totals(text: str) -> Counter[str]:
+    """The totals "1 FAIL, 2 PASS" of a scan, by status."""
+    counts: Counter[str] = Counter()
+    # Older records kept the status text of the file, which can hold a comma.
+    for part in re.split(r", (?=\d+ )", text):
+        number, _, status = part.partition(" ")
+        counts[status] += int(number)
+    return counts
+
+
+def _passing(counts: Counter[str]) -> Counter[str]:
+    return Counter({s: counts[s] for s in _PASSING_SCANNER_STATUSES})
 
 
 def _scan_failures(payload: str, complete: bool) -> str | None:
@@ -1728,49 +1753,151 @@ def _scan_failures(payload: str, complete: bool) -> str | None:
         line = found[0].string
         if "(truncated " in line or " unparseable " in line:
             complete = False
-        # Older records kept the status text of the file, which can hold a comma.
-        counted = [part.partition(" ") for part in re.split(r", (?=\d+ )", found[0][1])]
-        if sum(int(number) for number, _, _ in counted) != int(line.split(" ")[1]):
+        counts = _status_totals(found[0][1])
+        if counts.total() != int(line.split(" ")[1]):
             return None
-        failed += sum(
-            int(number)
-            for number, _, status in counted
-            if status not in _PASSING_SCANNER_STATUSES
-        )
+        failed += (counts - _passing(counts)).total()
     if failed:
         return str(failed) if complete else f"at least {failed}"
     return "" if complete else None
 
 
-def _failures(vault_id: str, session_id: str | None) -> tuple[bool, str | None]:
-    """(the record is a scan, what fails in it). "" if nothing does, None if that
-    cannot be told. Never raises: this only adds to an export."""
+def _prowler_check(lines: list[str], index: int) -> tuple[Any, Counter[str]] | None:
+    """The check that a line belongs to and its totals, from its header; None if
+    the header cannot be read or does not agree with the lines below it."""
+    while index > 0 and lines[index].startswith("    "):
+        index -= 1
+    header = _CHECK_HEADER_RE.match(lines[index])
+    if not header:
+        return None
+    counts = _status_totals(header[1] or header[2])
+    listed: Counter[str] = Counter()
+    rest = 0
+    for line in lines[index + 1 :]:
+        if not line.startswith("    "):
+            break
+        if left_out := _CHECK_REST_RE.match(line):
+            rest = int(left_out[1])
+        elif found := re.match(r"    \[([^\]]*)\] severity=", line):
+            listed[found[1]] += 1
+    if listed - counts or listed.total() + rest != counts.total():
+        return None
+    return index, counts
+
+
+def _hub_check(lines: list[str], index: int) -> tuple[Any, Counter[str], bool] | None:
+    """The check of a Security Hub finding, its totals in all regions, and if
+    these are complete. A Security Hub record has no header per check: its
+    generator tells the check, unless that has findings with another title."""
+    quoted = _HUB_FINDING_RE.match(lines[index])
+    if not quoted:
+        return None
+    check = quoted[2].partition(" severity=")[0]
+    generator = check.partition(" (")[0]
+    counts: Counter[str] = Counter()
+    complete = True
+    for line in lines:
+        if found := _HUB_FINDING_RE.match(line):
+            if found[2].partition(" (")[0] != generator:
+                continue
+            # Twice: a title or description that holds the field name.
+            if (
+                found[2].count(" severity=") != 1
+                or found[2].partition(" severity=")[0] != check
+            ):
+                return None
+            counts[found[1]] += 1
+        elif left_out := _HUB_REST_RE.match(line):
+            if left_out[2] == generator:
+                totals = _status_totals(left_out[1])
+                complete = complete and totals == _passing(totals)
+        elif line.startswith("  - ") or "further generator(s) are not listed" in line:
+            complete = False  # an older record, or not all generators
+    return check, counts, complete
+
+
+def _check_failures(
+    quote: str, payload: str, record: dict[str, Any], complete: bool
+) -> str | None:
+    """What fails in the check that a quote of a scan is from: "3 findings with
+    the status FAIL". "" if nothing does, None if that cannot be told."""
+    from swarm.tools.findings_checks import _ASFF_STATUSES, _PROWLER_STATUSES
+
+    lines = payload.split("\n")
+    hub = record["metadata"]["tool"] == "get_securityhub_findings"
+    results: set[str | None] = set()
+    # The line of a finding does not name its check, so it can be in several.
+    for first, last in _quote_lines(quote, payload, record):
+        checks: dict[Any, Counter[str]] = {}
+        in_full = complete
+        for index in range(first - 1, last):
+            if hub:
+                if re.match(r"    \[[^\]]*\] related requirements: ", lines[index]):
+                    continue
+                found = _hub_check(lines, index)
+                in_full = in_full and found is not None and found[2]
+            else:
+                found = _prowler_check(lines, index)
+            if found is None:
+                return None
+            checks[found[0]] = found[1]
+        if len(checks) != 1:
+            return None
+        [counts] = checks.values()
+        named: Counter[str] = Counter()
+        for status, count in sorted((counts - _passing(counts)).items()):
+            known = status in _PROWLER_STATUSES | _ASFF_STATUSES
+            named[f"the status {status}" if known else "another status"] += count
+        texts = [f"{count} with {label}" for label, count in named.items()]
+        if texts:
+            number, _, rest = texts[0].partition(" ")
+            noun = "finding" if number == "1" else "findings"
+            least = "" if in_full else "at least "
+            texts[0] = f"{least}{number} {noun} {rest}"
+        results.add(", ".join(texts) if texts or in_full else None)
+    return results.pop() if len(results) == 1 else None
+
+
+def _failures(
+    vault_id: str, quote: str, session_id: str | None
+) -> tuple[bool, str | None, str | None]:
+    """(the record is a scan, what fails in it, what fails in the check quoted
+    from it). "" if nothing does, None if that cannot be told. Never raises: this
+    only adds to an export."""
     scan = False
     try:
         verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
         if verified is None:
-            return scan, None
+            return scan, None, None
         payload, record = verified
         metadata = record.get("metadata")
         if not isinstance(metadata, dict):
-            return scan, None
+            return scan, None, None
         tool = metadata.get("tool")
         status = metadata.get("collection_status")
         if tool in _SCANNER_TOOLS:
             scan = True
             # A scan without a status says in its text what it leaves out.
-            return scan, _scan_failures(payload, status in (None, "complete"))
+            failures = _scan_failures(payload, status in (None, "complete"))
+            if failures == "":
+                return scan, "", ""
+            complete = failures is not None and not failures.startswith("at least")
+            return scan, failures, _check_failures(quote, payload, record, complete)
+        failures = None
         if tool == "get_iam_password_policy":  # no members, and no known standard
-            return scan, "" if status in (None, "complete") else None
-        if tool not in list(_FAILURES):
-            return scan, None
-        return scan, _aws_failures(tool, payload, status == "complete")
+            if status in (None, "complete") and isinstance(json.loads(payload), dict):
+                failures = ""
+        elif tool == _ROOT_SUMMARY_TOOL:
+            failures = _root_failures(payload, status == "complete")
+        elif tool in list(_FAILURES):
+            failures = _aws_failures(tool, payload, status == "complete")
+        return scan, failures, ""
     except Exception as exc:
         # Not the message: it can hold text of the record.
         logger.warning(
             "Failures in vault record %s not counted: %s", vault_id, type(exc).__name__
         )
-        return scan, None
+        return scan, None, None
 
 
 def failing_members(vault_id: str, *, session_id: str | None = None) -> str | None:
@@ -1779,10 +1906,20 @@ def failing_members(vault_id: str, *, session_id: str | None = None) -> str | No
 
     "" if nothing does, None if that cannot be told: the record does not verify
     for the session, or shows no failure but does not say that it is complete.
-    Also "" for a scan: nearly every one has findings that did not pass.
+    Also "" for a scan, where nearly every one has findings that did not pass: see
+    :func:`quoted_check_failures`.
     """
-    scan, failures = _failures(vault_id, session_id)
+    scan, failures, _ = _failures(vault_id, "", session_id)
     return "" if scan else failures
+
+
+def quoted_check_failures(
+    vault_id: str, quote: str, *, session_id: str | None = None
+) -> str | None:
+    """What fails in the scanner check that the quote is from: "3 findings with
+    the status FAIL". "" if nothing does or the record is no scan, None if that
+    cannot be told."""
+    return _failures(vault_id, quote, session_id)[2]
 
 
 _NOT_COUNTED = (
@@ -1791,21 +1928,27 @@ _NOT_COUNTED = (
 )
 
 
-def failure_note(vault_id: str, *, session_id: str | None = None) -> str:
-    """The sentence for a "No exception" that cites the record: what fails in it,
-    or that this cannot be told. "" if nothing fails.
+def failure_note(vault_id: str, quote: str, *, session_id: str | None = None) -> str:
+    """The sentence for a "No exception" that cites the record: what fails in it
+    (of a scan, in the check that is quoted, if anything does), or that this
+    cannot be told. "" if nothing fails.
 
     A statement about the record, not about the pass: the control may not be
     about the members that fail.
     """
-    scan, failures = _failures(vault_id, session_id)
+    scan, failures, check = _failures(vault_id, quote, session_id)
+    if scan and check:
+        return f"the check quoted here also has {check} in this scan"
     if failures is None:
         return _NOT_COUNTED
     if scan and failures:
-        return (
+        note = (
             f"the cited scan covers many checks; {failures} of its findings did not "
             "pass, on this or other checks"
         )
+        if check is None:
+            note = f"failures of the check quoted here not counted; {note}"
+        return note
     return failures and f"the cited record also shows {failures}"
 
 
@@ -1818,7 +1961,11 @@ def pass_notes(
     for finding in findings:
         if _normalised_label(getattr(finding, "result", None)) != "no exception":
             continue
-        note = failure_note(finding.vault_id_reference, session_id=session_id)
+        note = failure_note(
+            finding.vault_id_reference,
+            finding.exact_quote_from_evidence,
+            session_id=session_id,
+        )
         if note:
             notes[finding.control_id] = note
     return notes
