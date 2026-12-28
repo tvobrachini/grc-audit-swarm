@@ -15,6 +15,7 @@ from api.scope_document import ExtractedDocument, merge_business_context
 from swarm.audit_flow import AuditFlow
 from swarm.prompt_inputs import racm_summary, racm_test_plan
 from swarm.schema import RiskControlMatrixSchema, Tolerance
+from swarm.tolerance import tolerance_text
 from swarm.trail import artifact_digest, changed_since_approval
 
 TODAY = datetime.now(UTC).date().isoformat()
@@ -22,7 +23,7 @@ BASIS = "at least 95% of IAM users must have MFA"
 FIVE_PERCENT = {
     "max_failed_percent": 5,
     "basis": BASIS,
-    "population": "all_iam_users",
+    "measure": "iam_users_without_mfa",
 }
 # A RACM as stored before the field existed, and the digest its approval sealed,
 # computed by the code of commit 0d4a1bc.
@@ -151,7 +152,17 @@ def test_basis_that_is_found(changes, context, note, source):
             "its basis does not state the limit",
         ),
         ({"basis": "95%"}, BASIS, "its basis was not found"),
-        ({"population": "privileged_users"}, BASIS, "only part of a population"),
+        # A number of users says nothing about buckets.
+        (
+            {
+                "max_failed_percent": None,
+                "max_failed_count": 5,
+                "basis": "at most 5 users may fail",
+                "measure": "public_s3_buckets",
+            },
+            "at most 5 users may fail",
+            "its basis does not state the limit",
+        ),
     ],
 )
 def test_tolerance_that_is_dropped(changes, context, reason):
@@ -172,14 +183,14 @@ def test_tolerance_that_is_dropped(changes, context, reason):
         (5, "users without MFA: 5", "users without MFA: 5.5", False),
         (5, "users without MFA: 5", "users without MFA: 5 Percent", False),
         (10, "users without MFA: 10", "users without MFA: 10 000", False),
-        (500, "500 may lack MFA", "1 500 may lack MFA", False),
+        (500, "500 users may lack MFA", "1 500 users may lack MFA", False),
         # One clean match is enough.
         ("5%", "5% may lack MFA", "15% may lack MFA; 5% may lack MFA.", True),
         (5, "at most 5% may fail", None, False),
         (5, "at most 5 percent may fail", None, False),
-        (1, "at most 1,000 may fail", None, False),
-        (1000, "at most 1,000 may fail", None, True),
-        (1000, "at most 1.000 may fail", None, True),
+        (1, "at most 1,000 users may fail", None, False),
+        (1000, "at most 1,000 users may fail", None, True),
+        (1000, "at most 1.000 users may fail", None, True),
         (1, "at most 1 000% may fail", None, False),
         ("2.5%", "at most 2,5% may fail", None, True),
         ("50%", "at most 0.050% may fail", None, False),
@@ -201,6 +212,32 @@ def test_tolerance_that_is_dropped(changes, context, reason):
         (5, "5 failures allowed", "3-5 failures allowed", False),
         (5, "5 failures allowed", "- 5 failures allowed", True),
         (5, "failures allowed: 5", "failures allowed: 5. Then", True),
+        (5, "at most 5 may fail", None, False),
+        (5, "at most 5 per 100 may fail", None, False),
+        (5, "at most 5 users per 100 may fail", None, False),
+        (5, "at most 5 users", "at most 5 users out of every 100", False),
+        (5, "5 users may fail", "of every hundred, 5 users may fail", False),
+        (5, "failures allowed: 5", "percentage of failures allowed: 5", False),
+        (5, "failures allowed: 5", "failures allowed: 5:100", False),
+        (5, "at most 5 to 10 users may fail", None, False),
+        (5, "at most 5e3 users may fail", None, False),
+        (5, "at most 5 dozen users may fail", None, False),
+        (5, "at most 5 basis points may fail", None, False),
+        (5, "at most 5 parts per thousand", None, False),
+        (5, "at most 5 users max. per team", None, False),
+        (
+            5,
+            "at most 5 IAM users may fail",
+            "In 2026, at most 5 IAM users may fail",
+            False,
+        ),
+        (
+            5,
+            "at most 5 IAM users may fail",
+            "In 2026: 3%. So at most 5 IAM users may fail. 7",
+            True,
+        ),
+        (5, "at most 5 accounts may fail", None, True),
         # Drafted the wrong way round.
         ("95%", BASIS, None, False),
     ],
@@ -223,6 +260,9 @@ def test_number_in_the_basis(limit, basis, text, kept):
         "none",
         [],
         {"max_failed_percent": 5},
+        # The form before `measure`.
+        {"max_failed_percent": 5, "basis": BASIS, "population": "all_iam_users"},
+        FIVE_PERCENT | {"measure": "old_access_keys"},
         FIVE_PERCENT | {"max_failed_count": 1},
     ],
 )
@@ -270,6 +310,23 @@ def test_qa_override_checks_it_too():
     assert sealed == artifact_digest(flow.state.racm_plan)
 
 
+@pytest.mark.parametrize(
+    ("limit", "text"),
+    [
+        ({"max_failed_percent": 49.99999999}, "49.99999999% of all IAM users may be"),
+        ({"max_failed_percent": 50}, "50% of all IAM users may be"),
+        ({"max_failed_percent": 0.00001}, "0.00001% of all IAM users may be"),
+        (
+            {"max_failed_percent": None, "max_failed_count": 1000000},
+            "1000000 of all IAM users may be",
+        ),
+    ],
+)
+def test_the_exact_limit_is_shown(limit, text):
+    tolerance = Tolerance.model_validate(FIVE_PERCENT | limit)
+    assert tolerance_text(tolerance) == f"At most {text} without MFA"
+
+
 def test_racm_xlsx():
     gate_1 = ExportContext("s", "Audit", "WAITING_HUMAN_GATE_1")
     rejected = ExportContext("s", "Audit", "QA_REJECTED_PHASE_1")
@@ -283,8 +340,8 @@ def test_racm_xlsx():
         header, row = sheet.iter_rows(values_only=True)
         rows.append(dict(zip(header, row, strict=True)))
     assert rows[0]["Tolerance (shown only)"] == (
-        "At most 5% of all IAM users may fail. Shown only: no check or conclusion "
-        "uses it."
+        "At most 5% of all IAM users may be without MFA. Shown only: no check or "
+        "conclusion uses it."
     )
     assert rows[2]["Tolerance (shown only)"].endswith("uses it. Not checked yet.")
     assert rows[0]["Tolerance Basis"] == BASIS
