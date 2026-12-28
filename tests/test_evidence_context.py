@@ -130,6 +130,7 @@ def test_only_a_control_about_the_account_needs_a_match(prompts, task):
     prompt = next(p for role, p in prompts() if role == task)
     assert "names an account or tells accounts apart" in prompt
     assert "mentions the in-scope account in passing" in prompt
+    assert "also when an expected result says where the setting is" in prompt
 
 
 @pytest.mark.parametrize(
