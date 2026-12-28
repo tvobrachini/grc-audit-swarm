@@ -63,7 +63,7 @@ These map to the boto3 calls in `src/swarm/tools/aws_checks.py`: `iam.get_accoun
 
 ## Client evidence and models
 
-The Fieldwork prompts hold what the tools read: user names, bucket names, access key ages, findings. Only account IDs are redacted. They go to the drafting model and to the QA model, and quotes from them go to both again in Reporting. `ALLOW_CLIENT_EVIDENCE_TO_LLM` decides whether that may happen with client data. It is off by default (DECISIONS.md, ADR-014).
+The Fieldwork prompts hold what the tools read: user names, bucket names, access key ages, findings. Only account IDs are redacted. They go to the drafting model and to the QA model, and quotes from them go to both again in Reporting. In Planning, the QA model now also gets the scope text and the text of an uploaded document, as the drafting model does, and the [masking](#outbound-prompt-masking-and-preparer-scope-confirmation) described below applies to both. `ALLOW_CLIENT_EVIDENCE_TO_LLM` decides whether that may happen with client data. It is off by default (DECISIONS.md, ADR-014).
 
 | Evidence | Setting needed |
 |---|---|

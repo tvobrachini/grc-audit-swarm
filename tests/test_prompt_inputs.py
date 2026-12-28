@@ -32,6 +32,8 @@ from flow_builders import (  # type: ignore[import-not-found]
 
 from swarm.crews._compat import interpolate_only
 from swarm.schema import AuditFindingSchema, QA_PushbackSchema
+from swarm.tools.aws_checks import collect_access_key_age
+from swarm.tools.scope import AVAILABLE_FIELDWORK_TOOLS
 
 CONFIG_DIR = Path(__file__).parent.parent / "src" / "swarm" / "config"
 # Same pattern the crew runtime uses for template variables.
@@ -332,6 +334,77 @@ class TestPlanningContextWiring:
     def test_qa_task_reviews_only_racm(self):
         tasks = self._build()
         assert tasks["qa_gate_task"].kwargs["context"] == [tasks["racm_drafting_task"]]
+
+
+class TestPlanningKnowsTheEvidenceTools:
+    @staticmethod
+    def _prompts(selected_tools=(), aws_regions=()) -> dict[str, str]:
+        """The drafting and QA prompts of an audit created with these limits."""
+        flow = make_flow(1)
+        # The audit_created entry in the trail is authoritative for both limits.
+        flow.state.approval_trail = [
+            {
+                "action": "audit_created",
+                "selected_tools": ",".join(selected_tools),
+                "aws_regions": ",".join(aws_regions),
+            }
+        ]
+        inputs = flow._planning_inputs()
+        with open(CONFIG_DIR / "planning_tasks.yaml", encoding="utf-8") as f:
+            tasks = yaml.safe_load(f)
+        return {
+            name: interpolate_only(tasks[name]["description"], inputs)
+            for name in ("racm_drafting_task", "qa_gate_task")
+        }
+
+    @staticmethod
+    def _listed(prompt: str) -> dict[str, str]:
+        """Tool label -> fact, from the prompt's lines about catalog tools."""
+        labels = {t["label"] for t in AVAILABLE_FIELDWORK_TOOLS}
+        lines = [ln[2:].partition(": ") for ln in prompt.splitlines() if ln[:2] == "- "]
+        return {label: fact for label, _, fact in lines if label in labels}
+
+    def test_every_tool_in_the_catalog_has_a_fact(self):
+        for name, prompt in self._prompts().items():
+            listed = self._listed(prompt)
+            assert set(listed) == {t["label"] for t in AVAILABLE_FIELDWORK_TOOLS}, name
+            assert all(len(fact.split()) > 5 for fact in listed.values()), name
+
+    def test_facts_follow_the_tools_selected_for_the_audit(self):
+        prompts = self._prompts(["get_kms_key_rotation", "get_root_account_summary"])
+        for name, prompt in prompts.items():
+            assert set(self._listed(prompt)) == {
+                "Get KMS Key Rotation",
+                "Get AWS Root Account Summary",
+            }, name
+
+    def test_regional_tools_name_the_regions_of_the_audit(self):
+        scoped = self._listed(self._prompts(aws_regions=["eu-west-1"])["qa_gate_task"])
+        default = self._listed(self._prompts()["qa_gate_task"])
+        for t in AVAILABLE_FIELDWORK_TOOLS:
+            label = t["label"]
+            assert ("Read in: eu-west-1." in scoped[label]) is t["regional"], label
+            assert ("Read in: the default region" in default[label]) is t["regional"]
+
+    def test_key_age_fact_states_the_limit_that_the_tool_applies(self):
+        applied = collect_access_key_age(MagicMock())["MaxAgeThresholdDays"]
+        fact = self._listed(self._prompts()["qa_gate_task"])["Get IAM Access Key Age"]
+        assert f"verdict fails if an active key is above {applied} days" in fact
+
+    def test_every_prompt_uses_the_same_label_for_a_suggestion(self):
+        label = "'Suggestion, not in the scope:'"
+        prompts = self._prompts()
+        with open(CONFIG_DIR / "fieldwork_tasks.yaml", encoding="utf-8") as f:
+            fieldwork = yaml.safe_load(f)
+        for task in ("execution_evaluation_task", "eval_qa_gate_task"):
+            prompts[task] = fieldwork[task]["description"]
+        for name, prompt in prompts.items():
+            assert f"starts with {label}" in prompt, name
+
+    def test_qa_sees_the_scope_it_compares_the_criteria_with(self):
+        prompt = self._prompts()["qa_gate_task"]
+        for text in ("AWS S3", "Fintech storing customer data", "CIS AWS"):
+            assert text in prompt
 
 
 def test_report_fixture_is_valid():

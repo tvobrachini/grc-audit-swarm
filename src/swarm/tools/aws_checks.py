@@ -68,6 +68,9 @@ CONSOLE_ACCESS_NOTE = (
     "password (for example access-key-only service users); console access is "
     "not checked."
 )
+# Active access keys older than this fail the verdict of the key age check.
+ACCESS_KEY_MAX_AGE_DAYS = 90
+
 S3_SCOPE_NOTE = (
     "Covers bucket policies (as evaluated by GetBucketPolicyStatus), bucket "
     "ACLs and account- and bucket-level Block Public Access. Not covered: "
@@ -288,7 +291,7 @@ def collect_root_account_summary(iam) -> dict:
 def collect_access_key_age(
     iam,
     *,
-    max_age_days: int = 90,
+    max_age_days: int = ACCESS_KEY_MAX_AGE_DAYS,
     reference_time: datetime.datetime | None = None,
 ) -> dict:
     """List IAM user access keys and evaluate key rotation age against ``max_age_days``.

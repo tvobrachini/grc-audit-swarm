@@ -17,6 +17,13 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - CloudTrail, KMS, GuardDuty, IAM Access Analyzer and Security Hub are read once per region into one evidence record, with a section per region. If a region cannot be read, the record is partial and supports no "No exception". CloudTrail event selectors are still read in a trail's home region, which can be outside the chosen ones.
 - A FAIL in any region refuses a "No exception", whatever is quoted. A region with no KMS key to test does not block one that quotes a region that passed.
 
+**Plans that the evidence tools can test**
+- Planning and its QA review get the descriptions of the evidence tools selected for the audit, with the AWS regions they read. The text is the description in each tool's code, which now also says what the tool does not cover and where its verdict uses a fixed criterion. No fieldwork model sees it: Fieldwork runs every selected tool without a model call.
+- The planning prompt asks for one control for what the tools can show in full and another for documents, walkthroughs, approvals and reviews. Before, one control could mix both, so fieldwork had to conclude "Not tested" on a setting it had read. A requirement that no tool covers still gets a control.
+- Expected results come from the standard stated in the scope, or from a named framework if the scope states none. A stricter criterion is named in a follow-up step that starts with "Suggestion, not in the scope:" and never decides a conclusion. The reviewer at Gate 1 can return the plan to make it a control.
+- Where one setting makes another ineffective, such as a public grant that is blocked, the plan asks the working paper to name both. Where a tool's fixed verdict differs from the scope's standard, the values are compared with the scope.
+- The planning QA review now also gets the scope text, with any uploaded document, and checks these rules. They are instructions to a model: no code check enforces them.
+
 **Audit scope in the UI**
 - The New Audit form has a field for the audit period and a collapsed section "Scope and data limits" for terms to mask, the AWS account ID, AWS regions and evidence tools. It names an invalid region before sending; the server's refusal does not say which one it was.
 - The account ID leaves the form at launch and is kept nowhere in the browser. After a failed launch it has to be entered again, or the account check given up with a button. A limit that the server does not support blocks the launch until it is removed.

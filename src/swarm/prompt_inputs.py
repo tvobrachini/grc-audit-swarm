@@ -5,7 +5,7 @@ scope metadata) into the compact text and structured input dictionaries that
 each crew's YAML prompts interpolate.
 
 This module is intentionally pure: it has no state-machine, crew, or I/O
-dependencies.
+dependencies. It reads the descriptions of the fieldwork tools and runs none.
 """
 
 from __future__ import annotations
@@ -21,6 +21,9 @@ from swarm.schema import (
     OperatingConclusion,
     WorkingPaperSchema,
 )
+from swarm.tools.aws_tools import make_aws_tools
+from swarm.tools.findings_tools import make_findings_tools
+from swarm.tools.scope import REGIONAL_TOOL_IDS, filter_tools
 
 if TYPE_CHECKING:
     from swarm.review_decisions import EffectiveView
@@ -29,6 +32,7 @@ __all__ = [
     "deficiency_scale_for_scope",
     "deficiency_scale_guidance",
     "effective_working_papers",
+    "evidence_tool_facts",
     "fieldwork_inputs",
     "findings_index",
     "planning_inputs",
@@ -236,11 +240,31 @@ def scope_string(
     )
 
 
+def evidence_tool_facts(
+    selected_tools: Sequence[str] = (), aws_regions: Sequence[str] = ()
+) -> str:
+    """One line per evidence tool that Fieldwork gets for this audit.
+
+    The text is the tool's own description. Only the planning prompts show it to a
+    model: Fieldwork runs every selected tool without asking one.
+    """
+    regions = ", ".join(aws_regions) or "the default region of the environment"
+    lines: list[str] = []
+    for t in filter_tools(make_aws_tools("") + make_findings_tools(""), selected_tools):
+        line = f"- {t.name}: {' '.join(t.description.split())}"
+        if t.func.__name__ in REGIONAL_TOOL_IDS:
+            line += f" Read in: {regions}."
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def planning_inputs(
     theme: str,
     business_context: str,
     frameworks: list[str],
     audit_period: str = "",
+    selected_tools: Sequence[str] = (),
+    aws_regions: Sequence[str] = (),
 ) -> dict[str, Any]:
     return {
         "theme": theme,
@@ -258,6 +282,7 @@ def planning_inputs(
             "and label it as assumed"
         ),
         "frameworks": ", ".join(frameworks),
+        "evidence_tools": evidence_tool_facts(selected_tools, aws_regions),
         "qa_feedback": "",
     }
 
