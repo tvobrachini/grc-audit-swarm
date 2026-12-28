@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from unittest.mock import MagicMock, patch
@@ -604,9 +605,13 @@ class TestMaskingSessionUnit:
             )
 
         payload = _names(400)
-        half, full = best_times(
-            lambda text: MaskingSession().mask(text), _names(200), payload
-        )
+
+        def _mask(text: str) -> str:
+            # Python keeps compiled patterns; after the first run they cost nothing.
+            re.purge()
+            return MaskingSession().mask(text)
+
+        half, full = best_times(_mask, _names(200), payload)
         s = MaskingSession()
         masked = s.mask(payload)
         # O(N^2) recompilation hits ~15s at N=400 (>5x ratio vs N=200).
@@ -675,12 +680,16 @@ class TestMaskingSessionUnit:
         assert s.unmask(masked_direct) == direct
 
         # Linear-time scanning on repeated unclosed \"Name\": \" patterns.
-        t0 = time.process_time()
         rep1 = '\\"Name\\": \\"' * 5000
         rep2 = '\\"Name\\": \\"aaaa' * 2000
-        assert s.unmask(s.mask(rep1)) == rep1
-        assert s.unmask(s.mask(rep2)) == rep2
-        assert time.process_time() - t0 < 1.0
+
+        def _round_trip(texts: tuple[str, str]) -> None:
+            re.purge()
+            s = MaskingSession()
+            for text in texts:
+                assert s.unmask(s.mask(text)) == text
+
+        assert best_times(_round_trip, ("", ""), (rep1, rep2))[1] < 1.0
 
     def test_trailing_punctuation_emails_and_ipv4(self):
         from swarm.masking import MaskingSession
