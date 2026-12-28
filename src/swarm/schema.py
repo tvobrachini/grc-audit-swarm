@@ -411,9 +411,34 @@ def _migrate_legacy_severity(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+class Tolerated(BaseModel):
+    """Failures that the tolerance of the control covers. Written by code only, see
+    swarm.tolerance."""
+
+    failed: int = Field(ge=1)
+    total: int = Field(ge=1)
+    limit: str
+
+
+def _readable_tolerated(value: Any) -> Tolerated | None:
+    try:
+        return None if value is None else Tolerated.model_validate(value)
+    except ValidationError:
+        return None
+
+
 def _derive_result(
-    tod: DesignConclusion, toe: OperatingConclusion, exceptions: int | None
+    tod: DesignConclusion,
+    toe: OperatingConclusion,
+    exceptions: int | None,
+    tolerated: Tolerated | None = None,
 ) -> FindingResult:
+    untested = (
+        tod == DesignConclusion.NOT_TESTED and toe == OperatingConclusion.NOT_TESTED
+    )
+    # Without a pass that rests on them, tolerated failures are exceptions again.
+    if tolerated and tolerated.failed == exceptions and not untested:
+        exceptions = 0
     if (
         tod == DesignConclusion.INEFFECTIVE
         or toe
@@ -421,7 +446,7 @@ def _derive_result(
         or (exceptions or 0) > 0
     ):
         return FindingResult.EXCEPTION
-    if tod == DesignConclusion.NOT_TESTED and toe == OperatingConclusion.NOT_TESTED:
+    if untested:
         return FindingResult.NOT_TESTED
     return FindingResult.NO_EXCEPTION
 
@@ -505,6 +530,18 @@ class AuditFindingSchema(BaseModel):
             "deficiency-evaluation split. Kept for traceability only."
         ),
     )
+    # Not in the JSON schema: code writes it, and removes one from a model.
+    tolerated: Annotated[
+        SkipJsonSchema[Tolerated | None], BeforeValidator(_readable_tolerated)
+    ] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_tolerated(self, handler: Any) -> dict[str, Any]:
+        """As for Control: papers without it keep the digest they were sealed with."""
+        data = handler(self)
+        if data.get("tolerated") is None:
+            data.pop("tolerated", None)
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -515,8 +552,14 @@ class AuditFindingSchema(BaseModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> AuditFindingSchema:
+        if self.tolerated and self.tolerated.failed != self.exceptions_noted:
+            raise ValueError(
+                f"{self.control_id}: exceptions_noted={self.exceptions_noted} is not "
+                f"the number of tolerated failures ({self.tolerated.failed})"
+            )
         if (
-            self.toe_conclusion == OperatingConclusion.EFFECTIVE
+            self.tolerated is None
+            and self.toe_conclusion == OperatingConclusion.EFFECTIVE
             and (self.exceptions_noted or 0) > 0
         ):
             raise ValueError(
@@ -525,7 +568,10 @@ class AuditFindingSchema(BaseModel):
                 "'Ineffective'"
             )
         derived = _derive_result(
-            self.tod_conclusion, self.toe_conclusion, self.exceptions_noted
+            self.tod_conclusion,
+            self.toe_conclusion,
+            self.exceptions_noted,
+            self.tolerated,
         )
         if self.result is None:
             self.result = derived

@@ -272,8 +272,8 @@ def racm_xlsx(racm: RiskControlMatrixSchema, ctx: ExportContext) -> bytes:
                     _text(tp.sampling_method),
                     _text(tp.period_of_reliance),
                     (
-                        f"{tolerance_text(c.tolerance)}. Shown only: no check or "
-                        "conclusion uses it."
+                        f"{tolerance_text(c.tolerance)}. Shown only: a pass "
+                        "with failures is still refused."
                         # Checked on the way to Gate 1.
                         + (
                             " Not checked yet."

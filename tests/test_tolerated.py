@@ -1,0 +1,222 @@
+"""The code-written block that says how many failures a tolerance covers."""
+
+import json
+
+import pytest
+from flow_builders import (
+    APPROVED,
+    approve_earlier_gates,
+    crew_result,
+    make_flow,
+    make_racm,
+    run_phase,
+)
+from pydantic import ValidationError
+
+from swarm import linters
+from swarm.audit_flow import UnverifiedEvidenceError
+from swarm.evidence import EvidenceAssuranceProtocol, population_counts
+from swarm.schema import AuditFindingSchema, Tolerance, WorkingPaperSchema
+from swarm.trail import artifact_digest, changed_since_approval
+
+BASIS = "at least 95% of IAM users must have MFA"
+# Working papers as stored before the block existed, and the digest their approval
+# sealed, computed by the code of commit 450e450.
+SEALED = """{"theme": "IAM", "findings": [{"control_id": "C1", "vault_id_reference": "v",
+"exact_quote_from_evidence": "q", "tod_conclusion": "Effective",
+"toe_conclusion": "Not tested", "exceptions_noted": 0, "test_conclusion": "t"},
+{"control_id": "C2", "vault_id_reference": "v", "exact_quote_from_evidence": "q",
+"tod_conclusion": "Effective", "toe_conclusion": "Exceptions noted",
+"items_tested": 9, "exceptions_noted": 2, "test_conclusion": "t"}]}"""
+SEALED_DIGEST = "8425d096a2d3764561242550a9487818785e77dd07ed162a0329ad93c7516c9d"  # pragma: allowlist secret
+ONE_OF_20 = {"failed": 1, "total": 20, "limit": "5%"}
+
+
+def _users(failed=1, total=20, unknown=0, status="complete", **changes):
+    states = ["No"] * failed + ["Unknown"] * unknown
+    states += ["Yes"] * (total - len(states))
+    result = {
+        "Users": [
+            {"UserName": f"u{i}", "MFA_Enabled": s} for i, s in enumerate(states)
+        ],
+        "Summary": {"users": total, "without_mfa": failed},
+    }
+    metadata = {"tool": "list_iam_users_with_mfa", "collection_status": status}
+    return EvidenceAssuranceProtocol.register_evidence(
+        json.dumps(result | changes, indent=2), "aws.iam", metadata=metadata
+    )["vault_id"]
+
+
+def _finding(vault_id, **fields):
+    return AuditFindingSchema.model_validate(
+        {
+            "control_id": "CTRL-01",
+            "vault_id_reference": vault_id,
+            "exact_quote_from_evidence": '"without_mfa": 1',
+            "tod_conclusion": "Effective",
+            "toe_conclusion": "Not tested",
+            "test_conclusion": "Within the tolerance.",
+        }
+        | fields
+    )
+
+
+def _flow(finding, tolerance=True, context=f"Policy: {BASIS}."):
+    """The flow after Fieldwork drafted ``finding``."""
+    flow = make_flow(2)
+    flow.state.business_context = context
+    flow.state.racm_plan = make_racm()
+    if tolerance:
+        flow.state.racm_plan.risks[0].controls[0].tolerance = Tolerance(
+            max_failed_percent=5, basis=BASIS, population="all_iam_users"
+        )
+    papers = WorkingPaperSchema(theme="IAM", findings=[finding])
+    run_phase(flow, 2, [crew_result(2, APPROVED, papers)] * 2)
+    return flow
+
+
+def _drafted(flow):
+    [finding] = flow.state.working_papers.findings
+    return finding
+
+
+def test_papers_sealed_before_the_block_existed():
+    papers = WorkingPaperSchema.model_validate_json(SEALED)
+    assert artifact_digest(papers) == SEALED_DIGEST
+    approval = {
+        "action": "gate_approval",
+        "gate": "Gate 2 (Fieldwork)",
+        "artifact": "working_papers",
+        "artifact_digest": SEALED_DIGEST,
+    }
+    assert changed_since_approval([approval], {"working_papers": papers}) == []
+    for text in (papers.model_dump_json(), json.dumps(papers.model_json_schema())):
+        assert "tolerated" not in text
+
+
+@pytest.mark.parametrize("failed", [0, 1])
+def test_without_a_tolerance_nothing_changes(failed):
+    finding = _finding(_users(failed), exceptions_noted=0, items_tested=2)
+    before = finding.model_dump_json()
+    assert _drafted(_flow(finding, tolerance=False)).model_dump_json() == before
+
+
+def test_block_has_the_numbers_of_the_record():
+    flow = _flow(_finding(_users(), exceptions_noted=0, items_tested=2))
+    finding = _drafted(flow)
+    assert finding.tolerated.model_dump() == ONE_OF_20
+    assert (finding.exceptions_noted, finding.items_tested) == (1, 20)
+    assert finding.result == "No exception"
+    # Shown, not accepted: the evidence check refuses the pass as before.
+    assert flow.state.status == "QA_REJECTED_PHASE_2"
+    assert "CTRL-01" in flow.unsupported_passes()
+    stored = WorkingPaperSchema.model_validate_json(
+        flow.state.working_papers.model_dump_json()
+    )
+    assert artifact_digest(stored) == artifact_digest(flow.state.working_papers)
+    # A sign-off does not turn it into an exception.
+    [view] = flow.effective_view().findings
+    assert view.effective.result == "No exception"
+
+
+@pytest.mark.parametrize(
+    ("record", "context"),
+    [
+        ({"failed": 2}, BASIS),  # 10%
+        ({"failed": 0}, BASIS),
+        ({"unknown": 1}, BASIS),
+        ({"status": "partial"}, BASIS),
+        ({"Summary": {"users": 21}}, BASIS),  # not the whole list
+        ({"Users": None}, BASIS),
+        # The basis is proven again: the approval of the plan is no proof.
+        ({}, "Fintech"),
+    ],
+)
+def test_a_block_from_the_model_is_not_kept(record, context):
+    forged = {"tolerated": ONE_OF_20, "exceptions_noted": 1, "items_tested": 20}
+    finding = _drafted(_flow(_finding(_users(**record), **forged), context=context))
+    assert finding.tolerated is None
+    # Its own number stays, and is an exception without the block.
+    assert (finding.result, finding.exceptions_noted) == ("Exception", 1)
+    AuditFindingSchema.model_validate(finding.model_dump())
+
+
+def test_forged_numbers_are_replaced():
+    forged = {"tolerated": ONE_OF_20 | {"failed": 3}, "exceptions_noted": 3}
+    finding = _drafted(_flow(_finding(_users(), **forged)))
+    assert finding.tolerated.model_dump() == ONE_OF_20
+    assert finding.exceptions_noted == 1
+
+
+def test_other_record_has_no_counts():
+    record = EvidenceAssuranceProtocol.register_evidence("{}", "x", metadata={})
+    for vault_id in (record["vault_id"], "gone", ""):
+        assert population_counts(vault_id, "all_iam_users") is None
+    assert population_counts(_users(), "all_s3_buckets") is None
+
+
+@pytest.mark.parametrize(
+    ("change", "refused"),
+    [(None, False), ("record", True), ("block", True), ("scope", True)],
+)
+def test_gate_2_counts_again(change, refused):
+    flow = _flow(_finding(_users()))
+    if change == "block":
+        finding = _drafted(flow)
+        finding.tolerated.total = 40
+    flow.override_qa_rejection(2, "Lea", "Accepted: within the policy")
+    approve_earlier_gates(flow, 2)
+    if change == "record":
+        _drafted(flow).vault_id_reference = _users(0)
+    if change == "scope":
+        flow.state.business_context = "Fintech"
+    if refused:
+        with pytest.raises(UnverifiedEvidenceError, match="CTRL-01.*tolerance"):
+            flow.begin_phase_3("Lea")
+    else:
+        flow.begin_phase_3("Lea")
+
+
+def test_schema_needs_the_real_number():
+    for wrong in ({"exceptions_noted": 2}, {"exceptions_noted": None}):
+        with pytest.raises(ValidationError):
+            _finding("v", tolerated=ONE_OF_20, **wrong)
+    with pytest.raises(ValidationError):
+        _finding("v", exceptions_noted=1, result="No exception")
+
+
+@pytest.mark.parametrize(("percent", "rule"), [(5, None), (4, "D12")])
+def test_linters_use_the_limit(percent, rule):
+    racm = make_racm()
+    racm.risks[0].controls[0].tolerance = Tolerance(
+        max_failed_percent=percent, basis=BASIS, population="all_iam_users"
+    )
+    fields = {"tolerated": ONE_OF_20, "exceptions_noted": 1, "items_tested": 20}
+    finding = _finding("v", toe_conclusion="Effective", **fields)
+    report = linters.lint_working_papers(
+        WorkingPaperSchema(theme="IAM", findings=[finding]),
+        racm=racm,
+        verify_vault_quotes=False,
+    )
+    rules = {v.rule_id for v in report.violations}
+    assert ("D12" in rules) == (rule == "D12")
+    assert "D2" not in rules
+    # The whole population read once is still a point-in-time read.
+    assert "TRAP-3" in rules
+
+
+def test_a_withdrawn_pass_has_no_block():
+    flow = _flow(_finding(_users()))
+    flow.override_qa_rejection(2, "Lea", "Accepted: within the policy")
+    flow.record_decision(
+        decision_type="challenge",
+        subject_id="CTRL-01",
+        decided_by="Lea",
+        rationale="The policy does not cover administrators.",
+        values={"tod_conclusion": "Not tested"},
+    )
+    flow.state.business_context = "Fintech"
+    [finding] = flow.effective_working_papers().findings
+    assert (finding.result, finding.tolerated) == ("Exception", None)
+    assert finding.exceptions_noted == 1
+    flow._check_evidence_for_gate_2()  # nothing left to count again

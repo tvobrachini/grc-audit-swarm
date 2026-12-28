@@ -283,9 +283,9 @@ def test_racm_xlsx():
         header, row = sheet.iter_rows(values_only=True)
         rows.append(dict(zip(header, row, strict=True)))
     assert rows[0]["Tolerance (shown only)"] == (
-        "At most 5% of all IAM users may fail. Shown only: no check or conclusion "
-        "uses it."
+        "At most 5% of all IAM users may fail. Shown only: a pass with "
+        "failures is still refused."
     )
-    assert rows[2]["Tolerance (shown only)"].endswith("uses it. Not checked yet.")
+    assert rows[2]["Tolerance (shown only)"].endswith("refused. Not checked yet.")
     assert rows[0]["Tolerance Basis"] == BASIS
     assert not rows[1]["Tolerance (shown only)"] and not rows[1]["Tolerance Basis"]

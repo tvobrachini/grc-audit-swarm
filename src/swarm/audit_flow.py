@@ -91,6 +91,7 @@ from swarm.review_policy import (
 from swarm.schema import (
     IdentitySource,
     ReviewDecision,
+    Tolerance,
     WorkingPaperSchema,
 )
 from swarm.session_manager import get_trail_anchor
@@ -103,7 +104,12 @@ from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat
     AuditState,
     GenerationRun,
 )
-from swarm.tolerance import check_tolerances
+from swarm.tolerance import (
+    check_tolerances,
+    proven_tolerances,
+    tolerated_failures,
+    with_tolerated,
+)
 from swarm.tools.findings_checks import read_prowler_file
 from swarm.tools.scope import (
     aws_regions_context,
@@ -914,7 +920,33 @@ class AuditFlow:
                 return _split_ids(e.get(field, ""))
         return set()
 
+    def _proven_tolerances(self) -> dict[str, Tolerance]:
+        if self.state.racm_plan is None:
+            return {}
+        return proven_tolerances(
+            self.state.racm_plan,
+            self.state.theme,
+            self.state.business_context,
+            self.state.approval_trail,
+        )
+
     def _check_evidence_for_gate_2(self) -> None:
+        # Counted again from the records; no override waives it.
+        papers = self.effective_working_papers()
+        blocks = [f for f in (papers.findings if papers else []) if f.tolerated]
+        tolerances = self._proven_tolerances() if blocks else {}
+        wrong = [
+            f.control_id
+            for f in blocks
+            if f.tolerated
+            != tolerated_failures(f, tolerances.get(f.control_id), self.session_id)
+        ]
+        if wrong:
+            raise UnverifiedEvidenceError(
+                f"Gate 2 cannot be approved: the failures of {', '.join(wrong)} do not "
+                "match the evidence and the tolerance of the control any more. Return "
+                "the fieldwork for rework, or withdraw the pass with a challenge."
+            )
         unverified = self.unverified_evidence()
         accepted = self._accepted_by_override("unverified_controls")
         not_accepted = [c for c in unverified if c not in accepted]
@@ -1742,6 +1774,10 @@ class AuditFlow:
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic
                 artifact = artifact_from(adapter)
+                if phase == 2 and artifact is not None:
+                    artifact = with_tolerated(
+                        artifact, self._proven_tolerances(), self.session_id
+                    )
             except Exception as exc:
                 logger.error(
                     "%s %s failed\n%s",

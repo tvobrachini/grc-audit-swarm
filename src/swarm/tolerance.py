@@ -1,7 +1,8 @@
 """The tolerance of a control ("at most 5% of all IAM users may fail"): its text,
-and the check that its basis was written by a person and not by a model.
+the check that its basis was written by a person and not by a model, and the
+failures in the evidence that it covers.
 
-Shown only: nothing in Fieldwork, the gates or the exports applies it.
+It accepts nothing: ``evidence.pass_objection`` refuses a pass with such failures.
 """
 
 from __future__ import annotations
@@ -11,7 +12,16 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from swarm.schema import RiskControlMatrixSchema, Tolerance
+from swarm.evidence import population_counts
+from swarm.schema import (
+    AuditFindingSchema,
+    FindingResult,
+    OperatingConclusion,
+    RiskControlMatrixSchema,
+    Tolerance,
+    Tolerated,
+    WorkingPaperSchema,
+)
 
 _POPULATION_NAMES = {"all_iam_users": "IAM users", "all_s3_buckets": "S3 buckets"}
 _MIN_BASIS_LENGTH = 15
@@ -37,9 +47,13 @@ _NOT_COUNT_AFTER = (
 )
 
 
-def tolerance_text(tolerance: Tolerance) -> str:
+def _limit_text(tolerance: Tolerance) -> str:
     percent = tolerance.max_failed_percent
-    limit = tolerance.max_failed_count if percent is None else f"{percent:g}%"
+    return str(tolerance.max_failed_count) if percent is None else f"{percent:g}%"
+
+
+def tolerance_text(tolerance: Tolerance) -> str:
+    limit = _limit_text(tolerance)
     name = _POPULATION_NAMES.get(tolerance.population, "part of a population")
     return f"At most {limit} of all {name} may fail"
 
@@ -162,3 +176,69 @@ def check_tolerances(
     if dropped:
         note += f" Tolerance dropped by code: {'; '.join(dropped)}."
     return note
+
+
+def proven_tolerances(
+    racm: RiskControlMatrixSchema,
+    theme: str,
+    business_context: str,
+    trail: Sequence[Mapping[str, Any]],
+) -> dict[str, Tolerance]:
+    """Control ID -> its tolerance, if :func:`check_tolerances` keeps it now. That
+    the plan was approved does not prove one."""
+    racm = racm.model_copy(deep=True)
+    check_tolerances(racm, theme, business_context, trail)
+    return {
+        c.control_id: c.tolerance for r in racm.risks for c in r.controls if c.tolerance
+    }
+
+
+def within_limit(tolerance: Tolerance, failed: int, total: int) -> bool:
+    if tolerance.max_failed_percent is None:
+        return failed <= (tolerance.max_failed_count or 0)
+    return failed * 100 <= Decimal(str(tolerance.max_failed_percent)) * total
+
+
+def tolerated_failures(
+    finding: AuditFindingSchema, tolerance: Tolerance | None, session_id: str | None
+) -> Tolerated | None:
+    """The failures in the cited record, if there are any and the limit covers them."""
+    if tolerance is None:
+        return None
+    counts = population_counts(
+        finding.vault_id_reference, tolerance.population, session_id=session_id
+    )
+    if counts is None or counts[0] == 0 or not within_limit(tolerance, *counts):
+        return None
+    failed, total = counts
+    return Tolerated(failed=failed, total=total, limit=_limit_text(tolerance))
+
+
+def with_tolerated(
+    papers: WorkingPaperSchema,
+    tolerances: Mapping[str, Tolerance],
+    session_id: str | None,
+) -> WorkingPaperSchema:
+    """``papers`` with the block of each "No exception" written from its record,
+    and none from the model."""
+    findings = []
+    for f in papers.findings:
+        block = None
+        if f.result == FindingResult.NO_EXCEPTION:
+            block = tolerated_failures(f, tolerances.get(f.control_id), session_id)
+        update: dict[str, Any] = {"tolerated": block}
+        if block:
+            update |= {"exceptions_noted": block.failed, "items_tested": block.total}
+        elif f.tolerated is None:
+            findings.append(f)
+            continue
+        elif f.result == FindingResult.NO_EXCEPTION:
+            # Its exceptions are no longer covered.
+            update |= {
+                "result": FindingResult.EXCEPTION,
+                "preliminary_deficiency": True,
+            }
+            if f.toe_conclusion == OperatingConclusion.EFFECTIVE:
+                update["toe_conclusion"] = OperatingConclusion.EXCEPTIONS_NOTED
+        findings.append(f.model_copy(update=update))
+    return papers.model_copy(update={"findings": findings})

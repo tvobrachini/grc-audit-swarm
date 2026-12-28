@@ -321,7 +321,10 @@ def _effective_conclusions(
         if policy.conclusion_change_allowed(toe, new_toe):
             toe = new_toe
     result = _derive_result(
-        DesignConclusion(tod), OperatingConclusion(toe), finding.exceptions_noted
+        DesignConclusion(tod),
+        OperatingConclusion(toe),
+        finding.exceptions_noted,
+        finding.tolerated,
     )
     return tod, toe, str(result)
 

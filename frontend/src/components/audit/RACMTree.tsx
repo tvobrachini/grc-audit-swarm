@@ -221,7 +221,7 @@ function ControlCard({ control, planChecked }: { control: Control; planChecked: 
               </p>
               <p className="text-[var(--color-text-muted)]">
                 {!planChecked && "Not checked yet. "}
-                Shown only: no check or conclusion uses it.
+                Shown only: a pass with failures is still refused.
               </p>
             </div>
           )}
