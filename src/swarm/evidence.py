@@ -91,13 +91,14 @@ WHOLE_LINES = "whole_lines"
 # Fields of an AWS record that name a resource.
 RESOURCE_NAME_KEYS = {"UserName", "Bucket", "Name", "KeyId", "DetectorId"}
 # Fields that, like a name or an ARN, do not say what was found: where it was
-# read, a threshold the tool sets, and the notes a tool adds.
+# read, a threshold the tool sets, what could not be read, and a tool's notes.
 _LABEL_KEYS = RESOURCE_NAME_KEYS | {
     "AccessKeyIdSuffix",
     "Region",
     "HomeRegion",
     "MaxAgeThresholdDays",
     "Notes",
+    "Unknowns",
 }
 
 # One field per line, as ``swarm.tools.aws_checks.to_payload`` writes a record.
@@ -111,13 +112,58 @@ _REGION_HEADER_RE = re.compile(r"^=== Region: \S+ ===$", re.MULTILINE)
 _TOP_VERDICT_RE = re.compile(r'^  "Verdict": "(\w+)"', re.MULTILINE)
 # The KMS result of a region that was read and has no key to test.
 _NO_KEYS_RE = re.compile(r'^    "evaluated_keys": 0\b', re.MULTILINE)
-# The root summary has one Verdict for two controls, root MFA and root access
-# keys: its values, and what each is when its control passes.
+# The root summary has one Verdict for two controls, root MFA and root access keys.
 _ROOT_SUMMARY_TOOL = "get_root_account_summary"
-_ROOT_PASSING_VALUES = {
-    "AccountMFAEnabled": "1",
-    "RootMFAStatus": "Enabled",
-    "AccountAccessKeysPresent": "0",
+# Values a tool tests and no top-level Verdict refuses: the record has none, or it
+# passes when one trail or detector does. Tool -> field -> pattern of a value that
+# passes.
+_PASSING_VALUES = {
+    _ROOT_SUMMARY_TOOL: {
+        "AccountMFAEnabled": "1",
+        "RootMFAStatus": "Enabled",
+        "AccountAccessKeysPresent": "0",
+    },
+    "list_iam_users_with_mfa": {
+        "MFA_Enabled": "Yes",
+        "MFADeviceCount": r"[1-9]\d*",
+        "without_mfa": "0",
+    },
+    "list_public_s3_buckets": {
+        "EffectivePublic": "false",
+        "PolicyIsPublic": "false",
+        "PublicAclGrants": r"\[\]",
+        "Reasons": r"\[\]",  # why the bucket is public
+        "public": "0",
+    },
+    "get_cloudtrail_trails": {
+        "IsLogging": "true",
+        "LogFileValidationEnabled": "true",
+        "ManagementEvents": "ALL",
+        "ExcludedManagementEventSources": r"\[\]",
+    },
+    "get_guardduty_detectors": {
+        "Status": "ENABLED",
+        "disabled_detectors": "0",
+        "unknown_detectors": "0",
+    },
+    "get_iam_access_analyzer": {"Status": "ACTIVE"},
+}
+# Block Public Access can make these harmless; the bucket's own Verdict says so.
+_RESTRICTED_BY_BPA = {"PolicyIsPublic", "PublicAclGrants"}
+# Records of a population without a Verdict over all of it: the field that names
+# a member, the total that shows one failed, and the values that say a member, or
+# a number of them, passed.
+_POPULATIONS = {
+    "list_iam_users_with_mfa": (
+        "UserName",
+        re.compile(r'^    "without_mfa": [1-9]', re.MULTILINE),
+        {"MFA_Enabled", "MFADeviceCount", "users", "with_mfa"},
+    ),
+    "list_public_s3_buckets": (
+        "Bucket",
+        re.compile(r'^    "public": [1-9]', re.MULTILINE),
+        {"Verdict", "EffectivePublic", "Reasons", "buckets", "not_public"},
+    ),
 }
 
 # Tools whose records hold scanner findings; older ones have no ``quote_rule``.
@@ -139,6 +185,12 @@ _OLD_SCANNER_TOTALS_RE = re.compile(r"\s*- .*: (\d+ [^a-z,:]+(?:, \d+ [^a-z,:]+)
 _SCANNER_SUMMARY_RE = re.compile(
     r"Summary: \d+ findings (?:parsed|read)(?: \([^)]*\))?, "
     r"(\d+ (?!unparseable ).+?)(?:, \d+ unparseable record\(s\) skipped)?$"
+)
+# What a long import does not list: "3 further check(s) are not listed below ...
+# Their findings by severity: high 1 MANUAL; low 2 PASS, 1 MUTED."
+_SCANNER_NOT_LISTED_RE = re.compile(
+    r"\s*\d+ further (?:check|generator)\(s\) are not listed.* findings by severity: "
+    r"(.+)\.$"
 )
 _PASSING_SCANNER_STATUSES = {"PASS", "PASSED"}
 
@@ -670,7 +722,8 @@ def _quote_lines(quote: str, payload: str, record: dict[str, Any]) -> list[list[
 
 def _quoted_fields(quote: str, payload: str) -> Iterable[list[tuple[str, str, str]]]:
     """(field, whole value, quoted part of it) of the lines the quote covers, for
-    each place it occurs. The field is "" on a line that has none.
+    each place it occurs. The field is "" on a line that has none, and "Name[]" on
+    one that holds a text of the list "Name", also if the quote leaves its name out.
 
     Each line is read whole, to tell which field a cut quote is from.
     """
@@ -683,7 +736,12 @@ def _quoted_fields(quote: str, payload: str) -> Iterable[list[tuple[str, str, st
             field = _FIELD_RE.match(payload, pos, line_end)
             value = field.end() if field else pos
             shown = payload[max(match.start(), value) : min(match.end(), line_end)]
-            fields.append((field[1] if field else "", payload[value:line_end], shown))
+            key = field[1] if field else ""
+            if not field and payload[pos:line_end].lstrip().startswith('"'):
+                # Only texts stand between a list's name and one of them.
+                name_end = payload.rfind('": [\n', 0, pos)
+                key = payload[payload.rfind('"', 0, name_end) + 1 : name_end] + "[]"
+            fields.append((key, payload[value:line_end], shown))
             pos = line_end + 1
         yield fields
 
@@ -691,7 +749,7 @@ def _quoted_fields(quote: str, payload: str) -> Iterable[list[tuple[str, str, st
 def _shows_a_tested_value(key: str, shown: str) -> bool:
     """Not a name, an ARN, a line without a field (text the tools add) or a
     field whose value was left out of the quote."""
-    label = not key or key in _LABEL_KEYS or key.lower().endswith("arn")
+    label = not key or key in _LABEL_KEYS or key.lower().endswith(("arn", "[]"))
     return not label and re.search(r"\w|\[\]", shown) is not None
 
 
@@ -1369,6 +1427,51 @@ def _regions_objection(quote: str, payload: str) -> str | None:
     return None
 
 
+def _values_objection(
+    tool: str, payload: str, fields: list[tuple[str, str, str]]
+) -> str | None:
+    """Why the values quoted in one place support no pass, or None.
+
+    A value that fails is refused. If a member of the population fails, one that
+    passes has to be quoted with its name: a control can be about one bucket or
+    some of the users, and then the quote says which.
+    """
+    passing = _PASSING_VALUES.get(tool, {})
+    name_key, failed_total, judged = _POPULATIONS.get(tool, ("", None, set()))
+    one_fails = failed_total is not None and failed_total.search(payload)
+    named = verdict_shown = False
+    for key, line_value, shown in fields:
+        if not key and line_value.strip() == "{":  # the next member starts
+            named = verdict_shown = False
+        if key == name_key and shown.startswith('"'):
+            named = True
+        if not key or not re.search(r"[\w\[]", shown):
+            continue
+        name = key.removesuffix("[]")
+        value = line_value.strip('", ')
+        if key == "Verdict":
+            if value not in _PASSING_VERDICTS:
+                return f"quotes the Verdict {value}"
+            verdict_shown = True
+        restricted = name in _RESTRICTED_BY_BPA
+        if not (restricted and verdict_shown) and (
+            not re.fullmatch(passing.get(name, ".*"), value)
+        ):
+            in_list = key != name or value == "["
+            what = f"a {name} list that is not empty" if in_list else f"{key} {value}"
+            return f"quotes {what}, which " + (
+                "can only pass in one quote with the bucket's own Verdict NOT_PUBLIC"
+                if restricted
+                else "does not pass"
+            )
+        if one_fails and key in judged and not named:
+            return (
+                f"quotes {key} {value} without its {name_key}, while another one "
+                "in the record fails"
+            )
+    return None
+
+
 def _scanner_objection(quote: str, payload: str, record: dict[str, Any]) -> str | None:
     """Why a quote of scanner findings supports no pass, or None: it needs a
     finding that passed, and no finding or total with another status.
@@ -1376,15 +1479,18 @@ def _scanner_objection(quote: str, payload: str, record: dict[str, Any]) -> str 
     The lines it is on are read whole: in older records part of a line verifies.
     """
     lines = payload.split("\n")
+    patterns = [_SCANNER_LINE_RE, _SCANNER_SUMMARY_RE, _SCANNER_NOT_LISTED_RE]
+    # Later records have the totals first, and a title at the end that can look
+    # like totals.
+    if record["metadata"].get("quote_rule") != WHOLE_LINES:
+        patterns.append(_OLD_SCANNER_TOTALS_RE)
     for first, last in _quote_lines(quote, payload, record):
         passed = False
         for line in lines[first - 1 : last]:
             found = _SCANNER_LINE_RE.match(line)
-            totals = _OLD_SCANNER_TOTALS_RE.match(line)
-            summary = _SCANNER_SUMMARY_RE.match(line)
-            for part in (m[1] for m in (found, totals, summary) if m):
-                for counted in part.split(", "):
-                    status = re.sub(r"^\d+ ", "", counted).strip()
+            for part in (m[1] for p in patterns if (m := p.match(line))):
+                for counted in re.split("[,;] ", part):
+                    status = re.sub(r"^(?:[a-z]+ )?\d+ ", "", counted).strip()
                     if status not in _PASSING_SCANNER_STATUSES:
                         return f"quotes a scanner finding with the status {status}"
             if found and not found[2]:
@@ -1412,8 +1518,8 @@ def pass_objection(
       root summary: there the quote must not show the value that fails. If it
       covers several regions, see :func:`_regions_objection`. Its ``regions``
       have to match the sections of its text.
-    * The quote has to show a tested value and no Verdict other than a passing
-      one.
+    * The quote has to show a tested value, no Verdict other than a passing one
+      and no value that fails, see :func:`_values_objection`.
     * From scanner findings, which have no fields, see :func:`_scanner_objection`.
       A region header is refused.
     """
@@ -1451,14 +1557,10 @@ def pass_objection(
         if found and found[1] not in _PASSING_VERDICTS:
             return f"cites a record with the Verdict {found[1]}"
     places = list(_quoted_fields(quote, payload))
-    for key, value, shown in (field for fields in places for field in fields):
-        verdict = value.strip('", ')
-        if key == "Verdict" and re.search(r"\w", shown):
-            if verdict not in _PASSING_VERDICTS:
-                return f"quotes the Verdict {verdict}"
-        if tool == _ROOT_SUMMARY_TOOL and re.search(r"\w", shown):
-            if verdict != _ROOT_PASSING_VALUES.get(key, verdict):
-                return f"quotes {key} {verdict}, which does not pass"
+    for fields in places:
+        objection = _values_objection(str(tool), payload, fields)
+        if objection:
+            return objection
     if not all(
         any(_shows_a_tested_value(key, shown) for key, _, shown in fields)
         for fields in places

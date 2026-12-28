@@ -203,7 +203,12 @@ _UNSUPPORTED_PASS_REJECTION = (
     "Deterministic evidence check failed: {reasons}. If part of the collection "
     "failed, or the record or scanner finding does not pass, no other quote from "
     "it helps: conclude 'Not tested', or 'Exception' if what was read fails the "
-    "control. Otherwise quote a tested value or a scanner finding that passed. "
+    "control. Otherwise quote a tested value or a scanner finding that passed. If "
+    "another user or bucket fails and is in the control's scope, conclude "
+    "'Exception', unless the expected result states a numeric limit that the totals "
+    "meet: then keep the quote of the totals, and a supervisor decides. If the "
+    "control is about one that passes, quote that one from its name to the value, "
+    "with the line breaks and indentation of the record. "
     "From a root account summary that does not pass, only the value that does can "
     "be quoted."
 )
