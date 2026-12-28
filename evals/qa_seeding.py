@@ -36,6 +36,7 @@ from evals.pipeline import (
     model_calls,
 )
 from swarm.audit_flow import racm_test_plan
+from swarm.aws_identity import account_check_line
 
 THEME = "IAM and S3 baseline (QA seeding engagement)"
 
@@ -344,7 +345,9 @@ def real_reviewer() -> Reviewer:  # pragma: no cover - needs an LLM provider
             verbose=False,
         )
         description = (
-            task_cfg["description"].format(test_plan=test_plan)
+            task_cfg["description"].format(
+                test_plan=test_plan, aws_account_check=account_check_line([])
+            )
             + "\n\nCollected evidence (the evidence collector's output, verbatim):\n"
             + evidence
             + "\n\nWorking Papers under review (JSON):\n"

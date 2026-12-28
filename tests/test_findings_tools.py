@@ -41,7 +41,7 @@ def _line(raw: str, start: str) -> str:
 
 def _split(result: str) -> tuple[str, str]:
     head, raw = result.split("\nRaw Output: ", 1)
-    return head.removeprefix("Vault ID: "), raw
+    return head.split("\n")[0].removeprefix("Vault ID: "), raw
 
 
 # ─── Import Prowler Findings ─────────────────────────────────────────────────

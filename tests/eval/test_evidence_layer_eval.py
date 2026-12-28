@@ -445,7 +445,8 @@ def test_planted_scenario(scenario: Scenario, aws_env):
     scenario.plant(aws_env)
     output = _run_tool(scenario, aws_env)
 
-    vault_id, raw = output.removeprefix("Vault ID: ").split("\nRaw Output: ", 1)
+    head, raw = output.split("\nRaw Output: ", 1)
+    vault_id = head.split("\n")[0].removeprefix("Vault ID: ")
     actual = _actual(scenario, raw)
     ok = actual == scenario.expected
     _SCORECARD.append(

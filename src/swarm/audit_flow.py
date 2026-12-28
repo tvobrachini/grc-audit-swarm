@@ -1697,6 +1697,9 @@ class AuditFlow:
                     # Before recording evidence source or building/running the
                     # fieldwork crew (zero evidence/LLM calls on mismatch).
                     self._check_aws_account_identity(source, attempt=attempt)
+                    inputs["aws_account_check"] = aws_identity.account_check_line(
+                        self.state.approval_trail
+                    )
                 if phase == 2 and attempt == 1:
                     # Before the crew runs: it can fail after it has read AWS.
                     self._keep_evidence_source(source)

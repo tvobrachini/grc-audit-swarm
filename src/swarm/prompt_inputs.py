@@ -261,13 +261,28 @@ def planning_inputs(
     }
 
 
+# How the lines start that only the app may write (aws_identity.account_check_line,
+# evidence.collection_time_line).
+_APP_LINE_RE = re.compile(
+    r"\W*(?:AWS account check|(?:collection|import) time)\b", re.IGNORECASE
+)
+
+
+def _mark_app_lookalikes(text: str) -> str:
+    """Planning writes the RACM from client text, which may imitate those lines."""
+    return "\n".join(
+        f"(plan text) {line}" if _APP_LINE_RE.match(line) else line
+        for line in text.splitlines()
+    )
+
+
 def fieldwork_inputs(
     theme: str,
     racm_plan: Any,
     selected_tools: Sequence[str] = (),
     aws_regions: Sequence[str] = (),
 ) -> dict[str, Any]:
-    test_plan = racm_test_plan(racm_plan)
+    test_plan = _mark_app_lookalikes(racm_test_plan(racm_plan))
     scope_notes: list[str] = []
     if selected_tools:
         scope_notes.append(f"Allowed fieldwork tools: {', '.join(selected_tools)}.")

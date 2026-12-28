@@ -33,7 +33,7 @@ def _client(service):
 
 def _split(result: str) -> tuple[str, str]:
     head, raw = result.split("\nRaw Output: ", 1)
-    return head.removeprefix("Vault ID: "), raw
+    return head.split("\n")[0].removeprefix("Vault ID: "), raw
 
 
 def _user(name):
@@ -666,7 +666,10 @@ class TestFailedReads:
     def test_complete_record_has_no_notice(self, tmp_path, monkeypatch):
         client = _fake_client({"list_users": {"Users": []}})
         output, record = _run("list_iam_users_with_mfa", client, tmp_path, monkeypatch)
-        assert output.startswith(f"Vault ID: {record['vault_id']}\nRaw Output: {{")
+        vault_line, time_line, raw = output.split("\n", 2)
+        assert vault_line == f"Vault ID: {record['vault_id']}"
+        assert time_line.startswith("Collection time (written by the app): ")
+        assert raw.startswith("Raw Output: {")
         assert record["metadata"]["collection_status"] == "complete"
 
     def test_field_that_aws_omits_does_not_make_the_record_partial(
