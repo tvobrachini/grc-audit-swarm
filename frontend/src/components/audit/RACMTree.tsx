@@ -36,6 +36,13 @@ interface Control {
   assertions?: string[];
   ipe?: string[];
   testing_procedures: ControlTesting;
+  /** Absent if the control has none. */
+  tolerance?: {
+    max_failed_percent?: number | null;
+    max_failed_count?: number | null;
+    basis: string;
+    population: string;
+  };
 }
 
 interface Risk {
@@ -85,6 +92,11 @@ function Chip({
     </span>
   );
 }
+
+const POPULATION_NAME: Record<string, string> = {
+  all_iam_users: "IAM users",
+  all_s3_buckets: "S3 buckets",
+};
 
 const RATING_COLOR: Record<string, string> = {
   Low: "text-green-400",
@@ -190,6 +202,26 @@ function ControlCard({ control }: { control: Control }) {
                   {control.testing_procedures.period_of_reliance}
                 </p>
               )}
+            </div>
+          )}
+
+          {control.tolerance && (
+            <div className="space-y-1 px-3 py-2 border-b border-[var(--color-border)] text-[11px] text-[var(--color-text-secondary)]">
+              <p>
+                <span className="text-[var(--color-text-muted)]">Tolerance: </span>
+                {`At most ${
+                  control.tolerance.max_failed_percent != null
+                    ? `${control.tolerance.max_failed_percent}%`
+                    : control.tolerance.max_failed_count
+                } of all ${POPULATION_NAME[control.tolerance.population] ?? "members"} may fail`}
+              </p>
+              <p>
+                <span className="text-[var(--color-text-muted)]">Basis: </span>
+                {`"${control.tolerance.basis}"`}
+              </p>
+              <p className="text-[var(--color-text-muted)]">
+                Shown only: no check or conclusion uses it.
+              </p>
             </div>
           )}
 

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -34,6 +34,7 @@ from pydantic import (
     Field,
     ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -196,6 +197,30 @@ class ControlTesting(BaseModel):
     )
 
 
+def _known_population(value: Any) -> Any:
+    return value if value in ("all_iam_users", "all_s3_buckets") else "part"
+
+
+class Tolerance(BaseModel):
+    """How many members of a whole population may fail; see swarm.tolerance."""
+
+    max_failed_percent: float | None = Field(default=None, gt=0, lt=100)
+    max_failed_count: int | None = Field(default=None, ge=1)
+    # The words of the scope, the document or the reviewer that allow it.
+    basis: str
+    # "part": any other population. Code drops such a tolerance.
+    population: Annotated[
+        Literal["all_iam_users", "all_s3_buckets", "part"],
+        BeforeValidator(_known_population),
+    ]
+
+    @model_validator(mode="after")
+    def _one_limit(self) -> Tolerance:
+        if (self.max_failed_percent is None) == (self.max_failed_count is None):
+            raise ValueError("set max_failed_percent or max_failed_count, not both")
+        return self
+
+
 class Control(BaseModel):
     control_id: str = Field(
         ..., description="Unique immutable ID for the control (e.g. CTRL-001a)."
@@ -240,6 +265,17 @@ class Control(BaseModel):
     testing_procedures: ControlTesting = Field(
         ..., description="The exact testing procedures required."
     )
+    # Not in the JSON schema: the planning prompt does not offer it.
+    tolerance: SkipJsonSchema[Tolerance | None] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_tolerance(self, handler: Any) -> dict[str, Any]:
+        """Approvals seal a digest of the RACM: one without a tolerance keeps
+        the text it had before the field existed."""
+        data = handler(self)
+        if data.get("tolerance") is None:
+            data.pop("tolerance", None)
+        return data
 
 
 class Risk(BaseModel):

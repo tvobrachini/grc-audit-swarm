@@ -50,6 +50,7 @@ from swarm.schema import (
     RiskControlMatrixSchema,
     WorkingPaperSchema,
 )
+from swarm.tolerance import tolerance_text
 from swarm.trail import cancelled_approvals
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -231,6 +232,8 @@ RACM_HEADERS = [
     "Sample Size",
     "Sampling Method",
     "Period of Reliance",
+    "Tolerance (shown only)",
+    "Tolerance Basis",
 ]
 
 
@@ -268,6 +271,8 @@ def racm_xlsx(racm: RiskControlMatrixSchema, ctx: ExportContext) -> bytes:
                     _text(tp.sample_size),
                     _text(tp.sampling_method),
                     _text(tp.period_of_reliance),
+                    tolerance_text(c.tolerance) if c.tolerance else "",
+                    c.tolerance.basis if c.tolerance else "",
                 ]
             )
     _write_sheet(wb, "Controls", RACM_HEADERS, rows)
