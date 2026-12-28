@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+from speed import best_times  # type: ignore[import-not-found]
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -597,17 +598,17 @@ class TestMaskingSessionUnit:
     def test_many_distinct_json_names_is_fast(self):
         from swarm.masking import MaskingSession
 
-        def _run(n: int) -> tuple[float, str, str, MaskingSession]:
-            s = MaskingSession()
-            payload = json.dumps(
+        def _names(n: int) -> str:
+            return json.dumps(
                 [{"Name": f"resource-prod-{i:04d}-secret"} for i in range(n)]
             )
-            t0 = time.process_time()
-            masked = s.mask(payload)
-            return time.process_time() - t0, payload, masked, s
 
-        half, _, _, _ = _run(200)
-        full, payload, masked, s = _run(400)
+        payload = _names(400)
+        half, full = best_times(
+            lambda text: MaskingSession().mask(text), _names(200), payload
+        )
+        s = MaskingSession()
+        masked = s.mask(payload)
         # O(N^2) recompilation hits ~15s at N=400 (>5x ratio vs N=200).
         assert full < 5.0, f"N=400 took {full:.3f}s (N=200 took {half:.3f}s)"
         assert full < max(half * 3.5, 1.0), (
