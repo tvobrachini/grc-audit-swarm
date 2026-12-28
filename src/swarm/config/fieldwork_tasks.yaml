@@ -32,7 +32,7 @@ eval_qa_gate_task:
     3. No 'Effective' conclusion or 'No exception' result without a quote that appears verbatim in the collected evidence, with the Vault ID shown for that evidence. The quote must show the value that was tested, not only a name or a tool's fixed note, and must not come from an output in which a read failed. One user, bucket, trail or detector that passes does not support a control over all of them while another in the output fails, unless the control's expected result states a numeric limit, the quoted totals meet it, and test_conclusion states the limit and the number that fails.
     4. 'Not tested' where no evidence tool applies; no conclusion rests on evidence that was not collected.
     5. A single point-in-time configuration read is not concluded as ToE 'Effective' for the period unless toe_basis states the reliance.
-    6. An exception visible in the evidence is recorded as an exception, not concluded 'Effective', unless the control's expected result states a numeric limit, the quoted totals meet it, and test_conclusion states the limit and the number that fails.
+    6. An exception visible in the evidence is recorded as an exception, not concluded 'Effective', unless the control's expected result states a numeric limit, the quoted totals meet it, and test_conclusion states the limit and the number that fails. A gap against a step that starts with 'Suggestion, not in the scope:', or a value that the control's expected result says is not an exception, is not an exception here.
     7. No severity classification (significant deficiency, material weakness) appears in the working papers.
     Otherwise approve.
   expected_output: "A QA_PushbackSchema object validating the Working Papers."

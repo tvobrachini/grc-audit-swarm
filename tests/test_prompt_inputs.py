@@ -395,8 +395,9 @@ class TestPlanningKnowsTheEvidenceTools:
         label = "'Suggestion, not in the scope:'"
         prompts = self._prompts()
         with open(CONFIG_DIR / "fieldwork_tasks.yaml", encoding="utf-8") as f:
-            evaluation = yaml.safe_load(f)["execution_evaluation_task"]
-        prompts["execution_evaluation_task"] = evaluation["description"]
+            fieldwork = yaml.safe_load(f)
+        for task in ("execution_evaluation_task", "eval_qa_gate_task"):
+            prompts[task] = fieldwork[task]["description"]
         for name, prompt in prompts.items():
             assert f"starts with {label}" in prompt, name
 
