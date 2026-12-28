@@ -184,6 +184,7 @@ def write_run_files(record: dict[str, Any], scenario: Scenario, run_dir: Path) -
                 unsupported=record["unsupported_passes"],
                 accepted_passes=record["accepted_passes"],
                 collections=record["incomplete_collections"],
+                pass_notes=record.get("pass_notes"),
             ),
             encoding="utf-8",
         )

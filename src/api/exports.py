@@ -294,6 +294,7 @@ WORKING_PAPER_HEADERS = [
     "Vault ID",
     "Quote Verified in Vault",
     "Evidence Collection",
+    "Failures in the Cited Record",
     "Legacy Severity",
     "Reviewer Decision",
     "Reviewed By (declared)",
@@ -398,7 +399,11 @@ def working_papers_xlsx(
     view: EffectiveView | None = None,
     racm: RiskControlMatrixSchema | None = None,
 ) -> bytes:
-    from swarm.evidence import EvidenceAssuranceProtocol, collection_status
+    from swarm.evidence import (
+        EvidenceAssuranceProtocol,
+        collection_status,
+        failure_note,
+    )
 
     papers = with_missing_findings(papers, racm)
     wb = Workbook()
@@ -450,6 +455,11 @@ def working_papers_xlsx(
                 _text(
                     collection_status(f.vault_id_reference, session_id=ctx.session_id)
                 ),
+                (
+                    failure_note(f.vault_id_reference, session_id=ctx.session_id)
+                    if _text((record or f).result) == "No exception"
+                    else ""
+                ),
                 _text(f.legacy_severity),
                 _REVIEW_STATUS_TEXT[fv.review_status] if fv else "Not reviewed",
                 (
@@ -476,6 +486,12 @@ def working_papers_xlsx(
         "Evidence Collection is partial if some of the reads behind the cited "
         "record failed, and failed if nothing in it can be used as evidence. It "
         "is empty for a record that does not say or does not verify.",
+        "Failures in the Cited Record is counted by code for each No exception, "
+        "whatever the finding quotes; the control may not be about them. 'At "
+        "least' means that the record is not complete. It is empty for other "
+        "results and if the record shows none of the failures that code counts. "
+        "It does not cover the password policy, trails that log one region only "
+        "and Block Public Access settings that are off.",
         "Preliminary Deficiency is a fieldwork flag only. Deficiencies are "
         "classified at engagement level in the report's deficiency evaluation.",
         "ToD / ToE / Result show the conclusion of record: the AI draft, unless "
@@ -876,6 +892,24 @@ def _incomplete_collections_section(collections: Mapping[str, str]) -> list[str]
     return lines
 
 
+def _pass_notes_section(notes: Mapping[str, str]) -> list[str]:
+    """One line per "No exception" whose cited record also shows a failure."""
+    if not notes:
+        return []
+    return [
+        "## Failures in the Records That Passes Cite",
+        "",
+        "> Counted by code in the whole record, whatever the finding quotes. The "
+        "control may not be about them.",
+        "",
+        *(
+            sanitize_report(f"- **{_one_line(cid)}** — {note}.")
+            for cid, note in notes.items()
+        ),
+        "",
+    ]
+
+
 def _evidence_file_section(ctx: ExportContext) -> list[str]:
     return [
         "## Evidence Records",
@@ -1159,6 +1193,7 @@ def report_markdown(
     unsupported: Mapping[str, str] | None = None,
     accepted_passes: Collection[str] = (),
     collections: Mapping[str, str] | None = None,
+    pass_notes: Mapping[str, str] | None = None,
     cites_evidence: bool = False,
 ) -> str:
     """``unverified``: controls whose quote does not verify now, or None if the
@@ -1166,7 +1201,8 @@ def report_markdown(
     quote an override accepted. ``unsupported``: controls whose evidence cannot
     support their "No exception", with the reason; ``accepted_passes``: those an
     override accepted. ``collections``: controls whose cited record was not
-    collected in full, with its status. ``cites_evidence``: the findings cite
+    collected in full, with its status. ``pass_notes``: controls whose "No
+    exception" cites a record with a failure, with the sentence. ``cites_evidence``: the findings cite
     vault records, which the evidence export holds."""
     exec_summary_heading = (
         "## Executive Summary (AI-drafted summary)"
@@ -1230,6 +1266,7 @@ def report_markdown(
         *_unverified_quotes_section(unverified, accepted),
         *_unsupported_passes_section(unsupported or {}, accepted_passes),
         *_incomplete_collections_section(collections or {}),
+        *_pass_notes_section(pass_notes or {}),
         *(_evidence_file_section(ctx) if cites_evidence else []),
         *(_finding_review_section(view) if view else []),
         "## Approval Trail",
@@ -1287,6 +1324,7 @@ def oscal_json(
     from swarm.evidence import (
         EvidenceAssuranceProtocol,
         collection_status,
+        failure_note,
         read_evidence,
     )
     from swarm.oscal_ar import build_assessment_results
@@ -1317,6 +1355,7 @@ def oscal_json(
             vid, quote, session_id=ctx.session_id
         ),
         collection_status=lambda vid: collection_status(vid, session_id=ctx.session_id),
+        failure_note=lambda vid: failure_note(vid, session_id=ctx.session_id),
         text_exported=lambda vid: bool(
             (record := read_evidence(vid, session_id=ctx.session_id, cited=True))
             and record.verified
