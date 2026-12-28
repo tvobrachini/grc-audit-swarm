@@ -27,6 +27,7 @@ from flow_builders import (
     run_phase,
 )
 from openpyxl import load_workbook
+from test_oscal_ar import SCHEMA_PATH, _OscalValidator
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -35,7 +36,9 @@ from swarm.audit_flow import AuditFlow, UnverifiedEvidenceError
 from swarm.evidence import (
     EvidenceAssuranceProtocol,
     collection_status,
+    failing_members,
     incomplete_collections,
+    pass_notes,
     pass_objection,
     unsupported_passes,
     unverified_findings,
@@ -1047,6 +1050,162 @@ class TestOneGoodMemberOfAFailingPopulation:
         assert AuditFindingSchema(**counted).result == "Exception"
 
 
+_NOT_COUNTED = (
+    "failures not counted: the cited record cannot be read, or does not say that "
+    "it was collected in full"
+)
+
+
+class TestFailingMembersOfTheCitedRecord:
+    """Stated for every pass, from the record and not from the quote."""
+
+    @pytest.mark.parametrize(
+        ("tool", "reads", "text"),
+        [
+            ("list_iam_users_with_mfa", _NO_MFA_FOR_BOB, "1 user without MFA"),
+            (
+                "list_iam_users_with_mfa",
+                {"list_mfa_devices": {}},
+                "2 users without MFA",
+            ),
+            ("list_public_s3_buckets", _WEBSITE_IS_PUBLIC, "1 public bucket"),
+            (
+                "get_guardduty_detectors",
+                {
+                    "get_detector": _only(
+                        "detector-2", {"Status": "SUSPENDED"}, {"Status": "ENABLED"}
+                    )
+                },
+                "1 GuardDuty detector that is not enabled",
+            ),
+            (
+                "get_cloudtrail_trails",
+                {
+                    "get_trail_status": _only(
+                        "second", {"IsLogging": False}, {"IsLogging": True}
+                    ),
+                    "get_event_selectors": _only(
+                        "second",
+                        {"EventSelectors": [{"ReadWriteType": "ReadOnly"}]},
+                        {"EventSelectors": [{}]},
+                    ),
+                },
+                "1 trail that is not logging, 1 trail that does not log all "
+                "management events",
+            ),
+            (
+                "get_iam_access_analyzer",
+                {
+                    "list_analyzers": {
+                        "analyzers": [
+                            {"name": "one", "arn": "arn:one", "status": "ACTIVE"},
+                            {"name": "two", "arn": "arn:two", "status": "DISABLED"},
+                        ]
+                    }
+                },
+                "1 access analyzer that is not active",
+            ),
+            (
+                "get_kms_key_rotation",
+                {"get_key_rotation_status": {"KeyRotationEnabled": False}},
+                "2 KMS keys without automatic rotation",
+            ),
+            (
+                "get_access_key_age",
+                {"list_access_keys": {"AccessKeyMetadata": [_OLD_KEY]}},
+                "2 access keys older than the limit",
+            ),
+        ],
+    )
+    def test_counts_without_names(self, tool, reads, text):
+        record = _read(tool, reads)
+        assert failing_members(record["vault_id"]) == text
+        [finding] = _papers(record, "a quote that shows no failure").findings
+        shown = f"the cited record also shows {text}"
+        assert pass_notes([finding]) == {"CTRL-01": shown}
+        finding.result = "Exception"
+        assert pass_notes([finding]) == {}
+
+    @pytest.mark.parametrize("tool", aws_tools._test_tools, ids=lambda t: t.name)
+    def test_nothing_fails(self, tool):
+        with patch.object(aws_tools, "_boto_client", return_value=_Account()):
+            vault_id = tool.run("")[10:46]
+        assert failing_members(vault_id) == ""
+
+    def test_every_region_counts(self):
+        account = _Account()
+        account.READS = account.READS | {"get_detector": {"Status": "DISABLED"}}
+        with (
+            patch.object(aws_tools, "_boto_client", return_value=account),
+            aws_tools.aws_regions_context(["sa-east-1", "us-east-1"]),
+        ):
+            vault_id = aws_tools.get_guardduty_detectors.run("")[10:46]
+        assert failing_members(vault_id) == "4 GuardDuty detectors that are not enabled"
+
+    def test_scanner_findings(self, tmp_path, monkeypatch):
+        findings = [("c1", "PASS"), ("c1", "FAIL"), ("c2", "FAIL"), ("c3", "MANUAL")]
+        record = _prowler_record(tmp_path, monkeypatch, findings)
+        text = "2 scanner findings with the status FAIL, 1 with the status MANUAL"
+        assert failing_members(record["vault_id"]) == text
+        clean = _prowler_record(tmp_path, monkeypatch, [("c1", "PASS")])
+        assert failing_members(clean["vault_id"]) == ""
+        hub = _security_hub_record(["PASSED", "FAILED"], ["sa-east-1"])
+        text = "1 scanner finding with the status FAILED"
+        assert failing_members(hub["vault_id"]) == text
+
+    @pytest.mark.parametrize(
+        ("summary", "text"),
+        [
+            # v0.2.0 kept the status text of the file: it can hold any name.
+            ("2 findings parsed, 1 ACME PAYROLL, 1 PASS", "1 with another status"),
+            ("1 findings parsed, 1 PASS, 1 unparseable record(s) skipped", None),
+            (
+                "1 findings read (truncated at the configured limit; more findings "
+                "exist), 1 PASSED",
+                None,
+            ),
+        ],
+    )
+    def test_other_scanner_totals(self, summary, text):
+        record = EvidenceAssuranceProtocol.register_evidence(
+            f"Summary: {summary}",
+            "scanner",
+            metadata={"tool": "import_prowler_findings"},
+        )
+        found = failing_members(record["vault_id"])
+        assert found == (text and "1 scanner finding with another status")
+
+    def test_what_cannot_be_counted_is_not_read_as_no_failure(self):
+        partial = _denied_account()
+        old = EvidenceAssuranceProtocol.register_evidence(NAME_ONLY, "aws.s3")
+        other_audit = EvidenceAssuranceProtocol.register_evidence(
+            NAME_ONLY, "aws.s3", session_id="another"
+        )
+        deleted = _read("list_iam_users_with_mfa", _NO_MFA_FOR_BOB)
+        Path(_record_path(deleted)).unlink()
+        damaged = _read("list_iam_users_with_mfa", _NO_MFA_FOR_BOB)
+        Path(_record_path(damaged)).write_text("{")
+        for record in (partial, old, other_audit, deleted, damaged):
+            assert failing_members(record["vault_id"], session_id=SID) is None
+            [finding] = _papers(record, NAME_ONLY).findings
+            notes = pass_notes([finding], session_id=SID)
+            assert notes == {"CTRL-01": _NOT_COUNTED}
+
+    def test_older_record_that_shows_a_failure(self):
+        """Without a collection status a count is stated, but not its absence."""
+        for reads, text in (
+            (_NO_MFA_FOR_BOB, "1 user without MFA"),
+            ({}, None),
+        ):
+            new = _read("list_iam_users_with_mfa", reads)
+            old = EvidenceAssuranceProtocol.register_evidence(
+                new["raw_payload"],
+                "aws.iam",
+                metadata={"tool": "list_iam_users_with_mfa"},
+            )
+            assert failing_members(old["vault_id"]) == text
+
+
 def _prowler_record(tmp_path, monkeypatch, findings, form="ocsf"):
     """The record of a Prowler file with these (check, status) findings."""
     if form == "ocsf":
@@ -1399,6 +1558,11 @@ class TestReviewerSeesIt:
                 {"collection_status": "complete"},
             ),
             (old, NAME_ONLY, {}),
+            (
+                _read("list_public_s3_buckets", _WEBSITE_IS_PUBLIC),
+                '"Bucket": "payroll",\n      "Verdict": "NOT_PUBLIC"',
+                {"collection_status": "complete", "failing_members": "1 public bucket"},
+            ),
         ):
             body = {"vault_id": record["vault_id"], "exact_quote": quote}
             assert (
@@ -1442,6 +1606,35 @@ class TestReviewerSeesIt:
         log = json.dumps(oscal["results"][0]["assessment-log"])
         assert "Passes accepted against the evidence check: CTRL-01" in log
         assert "Unverified controls accepted" not in log
+
+    @pytest.mark.parametrize("deleted", [False, True])
+    def test_exports_state_the_failing_members(self, client, deleted):
+        record = _read("list_public_s3_buckets", _WEBSITE_IS_PUBLIC)
+        quote = '"Bucket": "payroll",\n      "Verdict": "NOT_PUBLIC"'
+        sid = self._session(_papers(record, quote))
+        trail = client.get(f"/api/sessions/{sid}").json()["trail_verification"]
+        note = "the cited record also shows 1 public bucket"
+        if deleted:
+            Path(_record_path(record)).unlink()
+            note = _NOT_COUNTED
+        url = f"/api/sessions/{sid}/export"
+
+        book = load_workbook(
+            io.BytesIO(client.get(f"{url}/working-papers.xlsx").content)
+        )
+        header, row = list(book["Findings"].iter_rows(values_only=True))[:2]
+        cell = dict(zip(header, row))["Failures in the Cited Record"]
+        assert cell == note
+        text = client.get(f"{url}/report.md").text
+        section = text.split("## Failures in the Records That Passes Cite")[1]
+        assert section.split("## ")[0].strip().endswith(f"- **CTRL-01** — {note}.")
+        oscal = client.get(f"{url}/oscal.json").json()
+        _OscalValidator(json.loads(SCHEMA_PATH.read_text())).validate(oscal)
+        [result] = oscal["assessment-results"]["results"]
+        assert f"{note[0].upper()}{note[1:]}." in result["observations"][0]["remarks"]
+        assert "website" not in cell + section + result["observations"][0]["remarks"]
+        after = client.get(f"/api/sessions/{sid}").json()["trail_verification"]
+        assert after == trail
 
     def test_design_only_pass_shows_both_gaps(self, client):
         """What was not tested and what could not be read are separate gaps."""
@@ -1500,4 +1693,5 @@ class TestReviewerSeesIt:
         papers = _papers(record, '"Verdict": "NOT_PUBLIC"')
         text = client.get(f"/api/sessions/{self._session(papers)}/export/report.md")
         assert "# GRC Audit Report" in text.text
+        assert "## Failures in the Records That Passes Cite" not in text.text
         assert "## Partial or Failed Evidence Collection" not in text.text

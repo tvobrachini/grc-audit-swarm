@@ -249,10 +249,12 @@ function FindingCard({
     session.session_id
   );
   const objection = result === "No exception" ? vaultCheck?.pass_objection : undefined;
+  const failing = result === "No exception" ? vaultCheck?.failing_members : undefined;
   // In the header: a "No exception" card starts collapsed.
   const warnings = [
     COLLECTION_WARNING[vaultCheck?.collection_status ?? ""],
     objection && 'Evidence does not support "No exception"',
+    failing && `The cited record also shows ${failing}`,
     uncheckable ? "Evidence could not be checked" : undefined,
   ].filter(Boolean);
 

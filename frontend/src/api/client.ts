@@ -288,6 +288,9 @@ export interface EvidenceCheck {
   /** How much of the record's collection succeeded: complete | partial |
    * failed. Absent for a record that does not say. */
   collection_status?: string;
+  /** What fails in the record, whatever is quoted, as counts without names:
+   * "1 user without MFA". Absent if nothing does or it cannot be told. */
+  failing_members?: string;
   /** Why the record and quote cannot support a "No exception"; completes a
    * sentence that starts with the conclusion. Absent when they can. */
   pass_objection?: string;

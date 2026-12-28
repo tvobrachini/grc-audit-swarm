@@ -56,6 +56,7 @@ def verify_evidence(req: VerifyEvidenceRequest) -> dict:
     try:
         from swarm.evidence import (
             collection_status,
+            failing_members,
             pass_objection,
         )
 
@@ -66,6 +67,7 @@ def verify_evidence(req: VerifyEvidenceRequest) -> dict:
             "collection_status": collection_status(
                 req.vault_id, session_id=req.session_id
             ),
+            "failing_members": failing_members(req.vault_id, session_id=req.session_id),
             "pass_objection": pass_objection(
                 req.vault_id, req.exact_quote, session_id=req.session_id
             ),

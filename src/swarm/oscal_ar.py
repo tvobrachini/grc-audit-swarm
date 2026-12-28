@@ -292,6 +292,7 @@ class _OscalBuildContext:
     markup: Callable[[str], str]
     verify_quote: Callable[[str, str], bool] | None
     collection_status: Callable[[str], str | None] | None
+    failure_note: Callable[[str], str] | None
     text_exported: Callable[[str], bool] | None
     evidence_lookup: Callable[[str], EvidenceMeta | None]
     view: EffectiveView | None
@@ -879,6 +880,13 @@ def _build_observations_and_findings(
             remarks.append(f"Basis for the ToE conclusion: {toe_basis}")
         elif toe and toe != "Not tested":
             remarks.append("ToE basis: Not recorded")
+        note = (
+            ctx.failure_note(vid)
+            if ctx.failure_note and result_of_record == FindingResult.NO_EXCEPTION
+            else ""
+        )
+        if note:
+            remarks.append(f"{note[0].upper()}{note[1:]}.")
         if result_of_record == FindingResult.NOT_TESTED:
             remarks.append(
                 "Not tested: no evidence covered this control. OSCAL finding "
@@ -1297,6 +1305,7 @@ def build_assessment_results(
     markup: Callable[[str], str] = lambda s: s,
     verify_quote: Callable[[str, str], bool] | None = None,
     collection_status: Callable[[str], str | None] | None = None,
+    failure_note: Callable[[str], str] | None = None,
     text_exported: Callable[[str], bool] | None = None,
     evidence_lookup: Callable[[str], EvidenceMeta | None] = vault_metadata,
     view: EffectiveView | None = None,
@@ -1316,7 +1325,8 @@ def build_assessment_results(
     field; the API passes its image-stripping sanitiser. ``verify_quote``
     re-checks each cited quote against the vault, as the working-papers
     export does; ``collection_status`` tells how much of a cited record was
-    collected, and ``text_exported`` whether the evidence export has its text.
+    collected, ``failure_note`` what else fails in the record a pass cites, and
+    ``text_exported`` whether the evidence export has its text.
     ``view`` is the session's effective view (AI drafts plus
     active reviewer decisions); ``decisions`` are all recorded decisions,
     folded into the document version. ``trail_verification``, when provided
@@ -1363,6 +1373,7 @@ def build_assessment_results(
         markup=markup,
         verify_quote=verify_quote,
         collection_status=collection_status,
+        failure_note=failure_note,
         text_exported=text_exported,
         evidence_lookup=evidence_lookup,
         view=view,

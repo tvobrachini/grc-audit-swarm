@@ -629,6 +629,7 @@ def run_scenario(
             flow._accepted_by_override("unsupported_passes")
         )
         record["incomplete_collections"] = flow.incomplete_collections()
+        record["pass_notes"] = flow.pass_notes()
         record["generation_runs"] = _dumps(state.generation_runs)
         record["kickoffs"] = list(getattr(crews, "kickoffs", []))
         record["citations"] = [

@@ -89,6 +89,24 @@ describe("FindingsBoard", () => {
     if (!badge) expect(screen.queryByText(/collection/)).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["No exception", true],
+    ["Exception", false],
+  ])("says what else fails in the record of a collapsed %s", async (result, shown) => {
+    vi.mocked(api.evidence.verify).mockResolvedValueOnce({
+      vault_id: "v1",
+      verified: true,
+      collection_status: "partial",
+      failing_members: "1 user without MFA",
+    });
+    renderWithClient(<FindingsBoard session={sessionWithFindings([{ ...passed, result }])} />);
+    const card = screen.getByRole("button", { name: /CTRL-001/ });
+    expect(await within(card).findByText(/^Partial collection/)).toBeVisible();
+    const text = "The cited record also shows 1 user without MFA";
+    if (shown) expect(within(card).getByText(text)).toBeVisible();
+    else expect(screen.queryByText(text)).not.toBeInTheDocument();
+  });
+
   it("shows the collection of a finding without a quote", async () => {
     vi.mocked(api.evidence.verify).mockResolvedValueOnce({
       vault_id: "v1",
