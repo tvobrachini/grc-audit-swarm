@@ -32,6 +32,7 @@ from flow_builders import (  # type: ignore[import-not-found]
 
 from swarm.crews._compat import interpolate_only
 from swarm.schema import AuditFindingSchema, QA_PushbackSchema
+from swarm.tools.aws_checks import collect_access_key_age
 from swarm.tools.scope import AVAILABLE_FIELDWORK_TOOLS
 
 CONFIG_DIR = Path(__file__).parent.parent / "src" / "swarm" / "config"
@@ -384,6 +385,20 @@ class TestPlanningKnowsTheEvidenceTools:
             label = t["label"]
             assert ("Read in: eu-west-1." in scoped[label]) is t["regional"], label
             assert ("Read in: the default region" in default[label]) is t["regional"]
+
+    def test_key_age_fact_states_the_limit_that_the_tool_applies(self):
+        applied = collect_access_key_age(MagicMock())["MaxAgeThresholdDays"]
+        fact = self._listed(self._prompts()["qa_gate_task"])["Get IAM Access Key Age"]
+        assert f"verdict fails if an active key is above {applied} days" in fact
+
+    def test_every_prompt_uses_the_same_label_for_a_suggestion(self):
+        label = "'Suggestion, not in the scope:'"
+        prompts = self._prompts()
+        with open(CONFIG_DIR / "fieldwork_tasks.yaml", encoding="utf-8") as f:
+            evaluation = yaml.safe_load(f)["execution_evaluation_task"]
+        prompts["execution_evaluation_task"] = evaluation["description"]
+        for name, prompt in prompts.items():
+            assert f"starts with {label}" in prompt, name
 
     def test_qa_sees_the_scope_it_compares_the_criteria_with(self):
         prompt = self._prompts()["qa_gate_task"]

@@ -244,8 +244,8 @@ def evidence_tool_facts(
 ) -> str:
     """One line per evidence tool that Fieldwork gets for this audit.
 
-    The text is the tool's own description, the one the evidence collector sees,
-    so Planning and Fieldwork cannot disagree about what a tool reads.
+    The text is the tool's own description. Only the planning prompts show it to a
+    model: Fieldwork runs every selected tool without asking one.
     """
     regions = ", ".join(aws_regions) or "the default region of the environment"
     lines: list[str] = []

@@ -20,6 +20,7 @@ from swarm.crews._compat import tool
 from swarm.evidence import EvidenceAssuranceProtocol, _redact_account_ids
 from swarm.evidence import app_version as _app_version
 from swarm.tools.aws_checks import (
+    ACCESS_KEY_MAX_AGE_DAYS,
     collect_access_key_age,
     collect_cloudtrail_trails,
     collect_guardduty_detectors,
@@ -251,8 +252,9 @@ def make_aws_tools(session_id: str | None):
         bucket ACL grants to AllUsers/AuthenticatedUsers, and account- and
         bucket-level Block Public Access. Each bucket gets a Verdict of PUBLIC,
         NOT_PUBLIC or UNKNOWN (a read was denied), with reasons. A grant that Block
-        Public Access makes ineffective does not make a bucket public. Access point
-        policies and object ACLs are not read. Essential for data security audit.
+        Public Access makes ineffective does not make a bucket public. Does not
+        show access point policies, object ACLs or cross-account access granted by a
+        policy that AWS does not class as public. Essential for data security audit.
         """
         return _collect_and_register(
             "s3",
@@ -284,7 +286,7 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get IAM Access Key Age")
     def get_access_key_age(context: str = "") -> str:
-        """Lists IAM user access keys and evaluates key age against the 90-day rotation threshold. Essential for CIS 1.14 and NIST SP 800-53 IA-5(1)/AC-2. Gives each key's age in days. Does not show when a key was last used."""
+        """Lists IAM user access keys with each key's age in days. Its verdict fails if an active key is above {max_age_days} days, whatever the scope says. Essential for CIS 1.14 and NIST SP 800-53 IA-5(1)/AC-2. Does not show when a key was last used."""
         return _collect_and_register(
             "iam",
             collect_access_key_age,
@@ -295,9 +297,13 @@ def make_aws_tools(session_id: str | None):
             session_id=session_id,
         )
 
+    get_access_key_age.description = get_access_key_age.description.format(
+        max_age_days=ACCESS_KEY_MAX_AGE_DAYS
+    )
+
     @tool("Get CloudTrail Trails")
     def get_cloudtrail_trails(context: str = "") -> str:
-        """Checks CloudTrail trails for multi-region logging of all management events and log file validation. Essential for CIS 3.1/3.2 and NIST SP 800-53 AU-2/AU-9/AU-12. Does not read data events, log retention or the log bucket."""
+        """Checks CloudTrail trails for multi-region logging of all management events and log file validation. Its verdict needs log file validation too, whatever the scope says. Essential for CIS 3.1/3.2 and NIST SP 800-53 AU-2/AU-9/AU-12. Does not read data events, log retention or the log bucket."""
         return _collect_and_register(
             "cloudtrail",
             collect_cloudtrail_trails,
@@ -342,7 +348,7 @@ def make_aws_tools(session_id: str | None):
 
     @tool("Get IAM Access Analyzer")
     def get_iam_access_analyzer(context: str = "") -> str:
-        """Checks IAM Access Analyzer status and active external-access findings count in the configured region. Essential for CIS 1.20 and NIST SP 800-53 AC-2/AC-6."""
+        """Checks IAM Access Analyzer status and active external-access findings count in the configured region. Its verdict fails while any finding is active, whatever the scope says. Essential for CIS 1.20 and NIST SP 800-53 AC-2/AC-6."""
         return _collect_and_register(
             "accessanalyzer",
             collect_iam_access_analyzer,
