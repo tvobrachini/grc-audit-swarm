@@ -112,7 +112,7 @@ All are from a `DEMO_MODE=1` run. The findings and report text are fixed demo co
 
 ![Gate 1: the RACM awaiting planning approval, with the frameworks referenced in the sidebar](docs/screenshots/gate-1-planning-review-racm.png)
 
-Gate 1: the RACM drafted by planning, waiting for a human to approve it before fieldwork starts.
+Gate 1: the RACM drafted by planning, waiting for a human to approve it before fieldwork starts. The strip under the title shows the audit period and the limits the audit was created with.
 
 </td>
 <td width="50%">
@@ -135,13 +135,13 @@ Gate 3: the draft report, awaiting the final approval before issuance.
 
 ![The completed audit, its full approval trail, and the export buttons](docs/screenshots/completed-approval-trail-and-exports.png)
 
-Completed audit: the full approval trail and the export buttons for the RACM, working papers, report and OSCAL results.
+Completed audit: the full approval trail and the export buttons for the RACM, working papers, evidence, report and OSCAL results.
 
 </td>
 </tr>
 </table>
 
-More screenshots (QA rejection / retry / override, control attributes, return-for-rework) and the sample RACM, working papers, report and OSCAL exports they came from: [docs/sample-run/](docs/sample-run/).
+More screenshots (QA rejection / retry / override, control attributes, return-for-rework): [docs/screenshots/](docs/screenshots/). Sample RACM, working papers, report and OSCAL exports from a separate demo run: [docs/sample-run/](docs/sample-run/).
 
 ---
 
