@@ -1154,7 +1154,7 @@ def _build_assessment_log(
                 ("unverified_controls", "Unverified controls accepted"),
                 (
                     "unsupported_passes",
-                    "Passes accepted without supporting evidence",
+                    "Passes accepted against the evidence check",
                 ),
                 ("missing_findings", "Controls without a working paper accepted"),
                 ("self_review_reason", "Self-review reason"),

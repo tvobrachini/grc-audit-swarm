@@ -17,6 +17,14 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - CloudTrail, KMS, GuardDuty, IAM Access Analyzer and Security Hub are read once per region into one evidence record, with a section per region. If a region cannot be read, the record is partial and supports no "No exception". CloudTrail event selectors are still read in a trail's home region, which can be outside the chosen ones.
 - A FAIL in any region refuses a "No exception", whatever is quoted. A region with no KMS key to test does not block one that quotes a region that passed.
 
+**Audit scope in the UI**
+- The New Audit form has a field for the audit period and a collapsed section "Scope and data limits" for terms to mask, the AWS account ID, AWS regions and evidence tools. It names an invalid region before sending; the server's refusal does not say which one it was.
+- The account ID leaves the form at launch and is kept nowhere in the browser. After a failed launch it has to be entered again, or the account check given up with a button. A limit that the server does not support blocks the launch until it is removed.
+- The confirmation that the text has no unmasked client data is cleared when a launch succeeds, also in a form that was opened again meanwhile.
+- A strip under the audit's title shows the period, regions, tools, number of masked terms, and the expected and observed account fingerprints. The trail pane shows each AWS account check with its result; only `matched` is shown as a match.
+- An action refused because the trail does not verify (409) shows the server's message in full.
+- Passes that a QA override accepted are described as passes the evidence check does not accept, no longer as passes without supporting evidence: some of their quotes are true but show a failing record.
+
 **Removed unused code**
 - Deleted the optional System-1 decision engine (`src/swarm/decision_engine.py`) and its `typesafe` extra, the unused sampling tables and seeded selection, the PoLL jury and cross-family selector helpers, the unused probe, line-indexed quote, surgical-retry, research-hint and state-machine alias helpers, and the unused frontend CSS and API wrappers. The AICPA minimum sample-size floor, model-family detection and disjoint-family check stay.
 
@@ -56,13 +64,20 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Partial evidence**
 - A "No exception" is refused when any read behind the AWS record it cites failed. Before, a finding could pass on `"Bucket": "acme-payroll-2026"` when every other S3 read was denied. Correct passes are refused too, such as "a compliant trail exists" when another trail could not be read: collect again with the permission, conclude "Not tested", or override. Exceptions are not affected.
 - It is also refused when its quote shows no tested value (only a name, an ARN, an ID, a region or a tool's fixed note), or contains a verdict other than PASS or NOT_PUBLIC.
+- It is also refused, whatever is quoted, when the overall verdict of the AWS record is FAIL or UNKNOWN. Before, `"KeyRotationEnabled": false` from a failing KMS record passed. A root account summary that fails still supports a pass on the value that is right (root MFA or no root access keys).
+- From Prowler and Security Hub findings, a "No exception" has to quote at least one finding with the status PASS or PASSED and no finding, check total or `Summary:` line with another status. Before, a `[FAILED]` line, the totals or the title passed. Scanner records stored earlier are checked too.
+- Both rules apply to audits that already exist: one waiting at Gate 2 can be refused there, and `report.md` of a completed one lists such a pass under "Passes the Evidence Check Does Not Accept".
 - The crew gets one retry with the reason. After that the fieldwork is QA-rejected. A supervisor's override records these controls in their own trail field, `unsupported_passes`, and does not waive the check that the quote verifies.
 - Gate 2 applies the same check to the conclusion of record, so a pass that a reviewer withdrew does not block. Audits already waiting at Gate 2 with such a pass are refused there until the fieldwork is returned for rework or a reviewer's challenge withdraws the pass.
-- AWS evidence records now also say when their collection was complete. Records without a collection status (older records, scanner imports, demo data) are treated as before.
-- Partial and failed collection is shown on the findings board, in the weak-evidence summary at Gate 3, in `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json`. `report.md` lists passes without supporting evidence in their own section. `POST /api/evidence/verify` returns `collection_status` and `pass_objection` when there is one.
+- AWS evidence records now also say when their collection was complete. Records without a collection status (older AWS records, demo data) are treated as before.
+- Partial and failed collection is shown on the findings board, in the weak-evidence summary at Gate 3, in `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json`. `report.md` lists passes that the evidence check does not accept in their own section. `POST /api/evidence/verify` returns `collection_status` and `pass_objection` when there is one.
+
+**Evaluation answer key v1.2.0**
+- One keyword was added to v1.1.0: a control such as "Access to the billing system is reviewed quarterly" is matched to the access review area. Scenarios and expected outcomes are the same. The owner signed it off on 2026-12-27 (`answer_key.v1.2.signoff.md`) and it is now the default. v1.1.0 and v1.0.0 can still be selected with `--answer-key`.
+- A wrong pass on a control that names both a setting and a review of the access to it can now show as a possible false pass, checked by hand, instead of a false pass.
 
 **Evaluation answer key v1.1.0**
-- `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. The owner signed it off on 2026-12-25 (`answer_key.v1.1.signoff.md`) and it is now the default. v1.0.0 is unchanged and can still be selected with `--answer-key`.
+- `evals/scenarios/answer_key.v1.1.yaml` covers the six AWS reads that v1.0.0 predates: a disabled root MFA and a missing CloudTrail trail are exceptions, while log review stays Not tested. The owner signed it off on 2026-12-25 (`answer_key.v1.1.signoff.md`) and it was the default until v1.2.0. v1.0.0 is unchanged and can still be selected with `--answer-key`.
 - In s01 the key accepts Material Weakness when one evaluation covers both the password policy and user MFA, and the report lists it for a check by hand. For either one alone it is still wrong.
 - The harness runs all nine AWS reads, and an AWS tool added without an answer-key update fails a test.
 
