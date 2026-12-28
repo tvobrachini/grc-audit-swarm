@@ -72,8 +72,8 @@ export interface TrailEntry {
 
 /** Result of recomputing the approval trail's hash chain
  * (GET /api/sessions/{id}/trail/verify). `status` is one of ok |
- * legacy_unchained | broken | truncated | anchor_mismatch | unkeyed |
- * key_unavailable | artifact_changed | decision_changed | approval_missing.
+ * legacy_unchained | broken | truncated | anchor_mismatch |
+ * anchor_unreadable | unkeyed | key_unavailable | artifact_changed | decision_changed | approval_missing.
  * `ok` is true only for "ok". */
 export interface TrailVerification {
   ok: boolean;

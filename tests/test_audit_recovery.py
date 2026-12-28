@@ -514,7 +514,17 @@ def test_approval_stands_when_only_its_anchor_fails(client, executor, monkeypatc
     assert _stored(sid)["status"] == _detail(client, sid)["status"] == "RUNNING_PHASE_2"
 
 
-@pytest.fixture(params=["not JSON", "a list", "damaged entry", "bad count", "denied"])
+@pytest.fixture(
+    params=[
+        "not JSON",
+        "a list",
+        "damaged entry",
+        "bad count",
+        "empty hash",
+        "non-ASCII hash",
+        "denied",
+    ]
+)
 def damage_anchors(request, monkeypatch):
     """Make the anchor file unreadable; returns what it holds, or None (denied)."""
 
@@ -534,7 +544,9 @@ def damage_anchors(request, monkeypatch):
             "not JSON": '{"cut',
             "a list": "[]",
             "damaged entry": json.dumps({sid: None}),
-            "bad count": json.dumps({sid: {"count": "x", "head_hash": "ab"}}),
+            "bad count": json.dumps({sid: {"count": "x", "head_hash": "a" * 64}}),
+            "empty hash": json.dumps({sid: {"count": 1, "head_hash": ""}}),
+            "non-ASCII hash": json.dumps({sid: {"count": 1, "head_hash": "é" * 64}}),
         }[request.param]
         path.write_text(text)
         return text
@@ -578,6 +590,15 @@ def test_unreadable_anchor_stops_actions_and_exports(client, executor, damage_an
     assert repository.FlowRepository().save(sid, flow)
     if left is not None:
         assert Path(session_manager._anchors_path()).read_text() == left
+
+
+def test_new_audit_is_anchored_from_the_start(client, executor):
+    """The UI says so when an intact trail is not anchored."""
+    body = {"theme": "S3", "business_context": "C", "prepared_by": "Pat"}
+    body["scope_no_client_data_confirmed"] = True
+    r = client.post("/api/sessions", headers=AUTH, json=body)
+    result = _detail(client, r.json()["session_id"])["trail_verification"]
+    assert result["status"] == "ok" and result["anchored"] is True
 
 
 def test_unreadable_anchor_does_not_hide_a_changed_trail(client):

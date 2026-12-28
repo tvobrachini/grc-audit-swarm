@@ -19,6 +19,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 from collections.abc import Mapping, Sequence
@@ -267,6 +268,9 @@ def _load_anchors() -> dict:
     return data
 
 
+_HASH_RE = re.compile(r"[0-9a-f]{64}")
+
+
 def _anchor_in(anchors: dict, thread_id: str) -> dict | None:
     """The session's anchor, or None if it has none. Raises TrailAnchorError if
     its entry is not one that :func:`save_trail_anchor` writes."""
@@ -277,7 +281,7 @@ def _anchor_in(anchors: dict, thread_id: str) -> dict | None:
         not isinstance(anchor, dict)
         or type(anchor.get("count")) is not int
         or anchor["count"] < 1
-        or not isinstance(anchor.get("head_hash"), str)
+        or not _HASH_RE.fullmatch(str(anchor.get("head_hash")))
     ):
         raise TrailAnchorError("has a damaged entry for this audit")
     return anchor
