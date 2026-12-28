@@ -3,6 +3,7 @@ one does not change."""
 
 import io
 import json
+from datetime import UTC, datetime
 
 import pytest
 from flow_builders import APPROVED, crew_result, make_flow, make_racm, run_phase
@@ -16,6 +17,7 @@ from swarm.prompt_inputs import racm_summary, racm_test_plan
 from swarm.schema import RiskControlMatrixSchema, Tolerance
 from swarm.trail import artifact_digest, changed_since_approval
 
+TODAY = datetime.now(UTC).date().isoformat()
 BASIS = "at least 95% of IAM users must have MFA"
 FIVE_PERCENT = {
     "max_failed_percent": 5,
@@ -38,11 +40,13 @@ def _racm(**changes):
     return racm
 
 
-def _planned(racm, context="", note=None):
+def _planned(racm, context="", *notes):
     """The flow at Gate 1 after planning drafted ``racm``."""
     flow = make_flow(1)
-    if note:
+    for note in filter(None, notes):
+        trail = flow.state.approval_trail
         flow = AuditFlow(initial_status="WAITING_HUMAN_GATE_1")
+        flow.state.approval_trail = trail
         flow.return_for_rework(1, "Lea", note)
     flow.state.business_context = context
     run_phase(flow, 1, [crew_result(1, APPROVED, racm)])
@@ -115,7 +119,7 @@ def _document(text):
             None,
             "the uploaded document",
         ),
-        ({}, "", f"Allow this: {BASIS}", "the rework note of Lea"),
+        ({}, "", f"Allow this: {BASIS}", f"the rework note of Lea of {TODAY}"),
         (
             {
                 "max_failed_percent": None,
@@ -158,6 +162,76 @@ def test_tolerance_that_is_dropped(changes, context, reason):
     assert "CTRL-01" in dossier and reason in dossier
 
 
+@pytest.mark.parametrize(
+    ("limit", "basis", "text", "kept"),
+    [
+        ("5%", "5% may lack MFA", "at most 0.5% may lack MFA", False),
+        ("5%", "95% must have MFA", "99.95% must have MFA", False),
+        ("5%", "5% may lack MFA", "at most 15% may lack MFA", False),
+        ("5%", "users without MFA: 5%", "Xusers without MFA: 5%", False),
+        (5, "users without MFA: 5", "users without MFA: 5.5", False),
+        (5, "users without MFA: 5", "users without MFA: 5 Percent", False),
+        (10, "users without MFA: 10", "users without MFA: 10 000", False),
+        (500, "500 may lack MFA", "1 500 may lack MFA", False),
+        # One clean match is enough.
+        ("5%", "5% may lack MFA", "15% may lack MFA; 5% may lack MFA.", True),
+        (5, "at most 5% may fail", None, False),
+        (5, "at most 5 percent may fail", None, False),
+        (1, "at most 1,000 may fail", None, False),
+        (1000, "at most 1,000 may fail", None, True),
+        (1000, "at most 1.000 may fail", None, True),
+        (1, "at most 1 000% may fail", None, False),
+        ("2.5%", "at most 2,5% may fail", None, True),
+        ("50%", "at most 0.050% may fail", None, False),
+        ("50%", "at most 50 per cent may fail", None, True),
+        # Drafted the wrong way round.
+        ("95%", BASIS, None, False),
+    ],
+)
+def test_number_in_the_basis(limit, basis, text, kept):
+    percent = float(limit[:-1]) if isinstance(limit, str) else None
+    count = None if percent else limit
+    racm = _racm(max_failed_percent=percent, max_failed_count=count, basis=basis)
+    flow = _planned(racm, text or basis)
+    assert (_tolerance(flow) is not None) == kept
+    if limit == "95%":
+        assert "more than 50% may fail" in flow.state.current_human_dossier
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "5%",
+        {},
+        "none",
+        [],
+        {"max_failed_percent": 5},
+        FIVE_PERCENT | {"max_failed_count": 1},
+    ],
+)
+def test_malformed_tolerance_does_not_reject_the_plan(value):
+    data = make_racm().model_dump(mode="json")
+    data["risks"][0]["controls"][0]["tolerance"] = value
+    racm = RiskControlMatrixSchema.model_validate_json(json.dumps(data))
+    assert artifact_digest(racm) == artifact_digest(make_racm())
+    dossier = _planned(racm).state.current_human_dossier
+    assert "CTRL-01 (it cannot be read)" in dossier
+
+
+def test_later_note_may_withdraw_it():
+    later = "A later Gate 1 note exists: check that it does not withdraw it"
+    withdrawn = "No tolerance after all."
+    for context, notes, shown in (
+        ("", [BASIS], False),
+        ("", [BASIS, withdrawn], True),
+        ("", [withdrawn, BASIS], False),
+        (BASIS, [withdrawn], True),
+        (BASIS, [], False),
+    ):
+        flow = _planned(_racm(), context, *notes)
+        assert (later in flow.state.current_human_dossier) == shown
+
+
 def test_only_a_return_of_planning_at_gate_1_is_a_basis():
     flow = make_flow(1)
     for entry in (
@@ -180,12 +254,21 @@ def test_qa_override_checks_it_too():
 
 
 def test_racm_xlsx():
-    context = ExportContext("s", "Audit", "WAITING_HUMAN_GATE_1")
+    gate_1 = ExportContext("s", "Audit", "WAITING_HUMAN_GATE_1")
+    rejected = ExportContext("s", "Audit", "QA_REJECTED_PHASE_1")
     rows = []
-    for racm in (_racm(), make_racm()):
+    for racm, context in (
+        (_racm(), gate_1),
+        (make_racm(), gate_1),
+        (_racm(), rejected),
+    ):
         sheet = load_workbook(io.BytesIO(racm_xlsx(racm, context)))["Controls"]
         header, row = sheet.iter_rows(values_only=True)
         rows.append(dict(zip(header, row, strict=True)))
-    assert rows[0]["Tolerance (shown only)"] == "At most 5% of all IAM users may fail"
+    assert rows[0]["Tolerance (shown only)"] == (
+        "At most 5% of all IAM users may fail. Shown only: no check or conclusion "
+        "uses it."
+    )
+    assert rows[2]["Tolerance (shown only)"].endswith("uses it. Not checked yet.")
     assert rows[0]["Tolerance Basis"] == BASIS
     assert not rows[1]["Tolerance (shown only)"] and not rows[1]["Tolerance Basis"]

@@ -32,6 +32,8 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
+    ValidationError,
     ValidationInfo,
     field_validator,
     model_serializer,
@@ -221,6 +223,13 @@ class Tolerance(BaseModel):
         return self
 
 
+def _readable_tolerance(value: Any) -> Tolerance | None:
+    try:
+        return None if value is None else Tolerance.model_validate(value)
+    except ValidationError:
+        return None
+
+
 class Control(BaseModel):
     control_id: str = Field(
         ..., description="Unique immutable ID for the control (e.g. CTRL-001a)."
@@ -266,7 +275,19 @@ class Control(BaseModel):
         ..., description="The exact testing procedures required."
     )
     # Not in the JSON schema: the planning prompt does not offer it.
-    tolerance: SkipJsonSchema[Tolerance | None] = None
+    tolerance: Annotated[
+        SkipJsonSchema[Tolerance | None], BeforeValidator(_readable_tolerance)
+    ] = None
+    # It had one that is malformed: no reason to refuse the plan. Not stored.
+    _unreadable_tolerance: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _note_unreadable_tolerance(cls, data: Any, handler: Any) -> Control:
+        control = handler(data)
+        if isinstance(data, dict) and data.get("tolerance") is not None:
+            control._unreadable_tolerance = control.tolerance is None
+        return control
 
     @model_serializer(mode="wrap")
     def _omit_unset_tolerance(self, handler: Any) -> dict[str, Any]:

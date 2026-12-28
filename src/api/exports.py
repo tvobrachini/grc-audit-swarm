@@ -271,7 +271,18 @@ def racm_xlsx(racm: RiskControlMatrixSchema, ctx: ExportContext) -> bytes:
                     _text(tp.sample_size),
                     _text(tp.sampling_method),
                     _text(tp.period_of_reliance),
-                    tolerance_text(c.tolerance) if c.tolerance else "",
+                    (
+                        f"{tolerance_text(c.tolerance)}. Shown only: no check or "
+                        "conclusion uses it."
+                        # Checked on the way to Gate 1.
+                        + (
+                            " Not checked yet."
+                            if ctx.status.endswith("PHASE_1")
+                            else ""
+                        )
+                        if c.tolerance
+                        else ""
+                    ),
                     c.tolerance.basis if c.tolerance else "",
                 ]
             )

@@ -19,8 +19,19 @@ it.each([
   const risk = { risk_id: "R1", description: "Access", regulatory_mapping: [], controls: [control] };
   renderWithClient(<RACMTree session={makeSession({ racm_plan: { risks: [risk] } })} />);
   fireEvent.click(screen.getByRole("button", { name: /CTRL-01/ }));
+  expect(screen.queryByText(/Not checked yet/)).not.toBeInTheDocument();
   if (text) {
     expect(screen.getByText(text)).toBeVisible();
     expect(screen.getByText(`"${basis}"`)).toBeVisible();
   } else expect(screen.queryByText(/Tolerance/)).not.toBeInTheDocument();
+});
+
+it.each(["QA_REJECTED_PHASE_1", "ERROR_PHASE_1"])("marks a tolerance as not checked at %s", (status) => {
+  const tolerance = { max_failed_percent: 5, population: "all_iam_users", basis };
+  const testing_procedures = { test_of_design: [], test_of_effectiveness: [] };
+  const control = { control_id: "CTRL-01", description: "MFA", testing_procedures, tolerance };
+  const risk = { risk_id: "R1", description: "Access", regulatory_mapping: [], controls: [control] };
+  renderWithClient(<RACMTree session={makeSession({ status, racm_plan: { risks: [risk] } })} />);
+  fireEvent.click(screen.getByRole("button", { name: /CTRL-01/ }));
+  expect(screen.getByText(/^Not checked yet/)).toBeVisible();
 });

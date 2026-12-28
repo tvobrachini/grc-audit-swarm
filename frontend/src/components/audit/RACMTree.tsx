@@ -104,7 +104,7 @@ const RATING_COLOR: Record<string, string> = {
   High: "text-red-400",
 };
 
-function ControlCard({ control }: { control: Control }) {
+function ControlCard({ control, planChecked }: { control: Control; planChecked: boolean }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<ProcedureTab>("tod");
 
@@ -220,6 +220,7 @@ function ControlCard({ control }: { control: Control }) {
                 {`"${control.tolerance.basis}"`}
               </p>
               <p className="text-[var(--color-text-muted)]">
+                {!planChecked && "Not checked yet. "}
                 Shown only: no check or conclusion uses it.
               </p>
             </div>
@@ -279,7 +280,7 @@ function ControlCard({ control }: { control: Control }) {
   );
 }
 
-function RiskRow({ risk }: { risk: Risk }) {
+function RiskRow({ risk, planChecked }: { risk: Risk; planChecked: boolean }) {
   const [open, setOpen] = useState(true);
 
   return (
@@ -340,7 +341,7 @@ function RiskRow({ risk }: { risk: Risk }) {
             </p>
           )}
           {risk.controls.map((ctrl) => (
-            <ControlCard key={ctrl.control_id} control={ctrl} />
+            <ControlCard key={ctrl.control_id} control={ctrl} planChecked={planChecked} />
           ))}
         </div>
       )}
@@ -396,7 +397,14 @@ export function RACMTree({ session }: Props) {
             RACM not yet available
           </div>
         ) : (
-          risks.map((risk) => <RiskRow key={risk.risk_id} risk={risk} />)
+          risks.map((risk) => (
+            <RiskRow
+              key={risk.risk_id}
+              risk={risk}
+              // Code checks tolerances on the way to Gate 1.
+              planChecked={!session.status.endsWith("PHASE_1")}
+            />
+          ))
         )}
       </div>
 
