@@ -45,7 +45,7 @@ def _assert_linear(function, half, full):
             start = time.process_time()
             function(text)
             runs.append(time.process_time() - start)
-    assert min(times[full]) < 1.0
+    assert min(times[full]) < 0.5
     assert min(times[full]) < 3 * min(times[half])
 
 

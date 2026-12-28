@@ -234,14 +234,17 @@ def test_agents_check_fails_and_shows_the_output_when_one_test_process_fails(
     (fake_bin / "uv").write_text(
         "#!/bin/sh\n"
         'case "$*" in *test_b.py*) echo "FAILED test_b"; echo "1 failed"; exit 1;; esac\n'
-        'echo "1 passed"\n',
+        'case "$*" in *test_*) sleep 0.3; printf "%05000d in 1s\\n" 0;; esac\n',
         encoding="utf-8",
     )
     result, _ = _run_check(repo, fake_bin, log_file)
 
     assert result.returncode == 1
-    assert "FAILED test_b" in result.stdout
-    assert "FAILED: run_tests" in result.stdout
+    # The stop hook shows only the end of the output, and test_b fails first.
+    shown = result.stdout[-4000:]
+    assert "FAILED test_b" in shown
+    assert "Failed test files:\ntests/test_b.py\n" in shown
+    assert "FAILED: run_tests" in shown
 
 
 def test_agents_check_fails_when_there_are_no_test_files(tmp_path: Path) -> None:

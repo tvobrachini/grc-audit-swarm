@@ -8,11 +8,12 @@ fail=0
 step() { echo "== $*"; "$@" || { echo "FAILED: $*"; fail=1; }; }
 
 # Four pytest processes take the test files one at a time, so the suite fits the hook's time limit.
-# The slow evaluation files go first, or the last of them would run alone at the end. The whole output
-# is printed only on failure. `python -m` puts the repo root on the import path, which some test files
-# need when they run on their own.
+# The slow evaluation files go first, or the last of them would run alone at the end. The output of
+# files that fail comes last, because the hook shows only the end. `python -m` puts the repo root on
+# the import path, which some test files need when they run on their own. Test files that disturb each
+# other are not noticed here; CI runs the suite in one process.
 run_tests() {
-  local f slow=() rest=()
+  local f slow=() rest=() failed rc
   while IFS= read -r -d '' f; do
     case "$f" in
       *eval*|*answer_key*) slow+=("$f") ;;
@@ -20,10 +21,19 @@ run_tests() {
     esac
   done < <(find tests -name 'test_*.py' -print0 | sort -z)
   [ $((${#slow[@]} + ${#rest[@]})) -gt 0 ] || { echo "no test files found"; return 1; }
-  printf '%s\0' "${slow[@]}" "${rest[@]}" | xargs -0 -n 1 -P 4 bash -c '
-    out=$(uv run --frozen python -m pytest -q -x -p no:cacheprovider "$@" 2>&1); rc=$?
-    if [ "$rc" -eq 0 ]; then echo "$1: $(grep -E " in [0-9.]+s" <<<"$out" | tail -n 1)"; else printf "%s\n" "$out"; fi
-    exit "$rc"' _
+  failed=$(mktemp -d) || return 1
+  printf '%s\0' "${slow[@]}" "${rest[@]}" | failed="$failed" xargs -0 -n 1 -P 4 bash -c '
+    out=$(uv run --frozen python -m pytest -q -x -p no:cacheprovider "$1" 2>&1) && {
+      echo "$1: $(grep -E " in [0-9.]+s" <<<"$out" | tail -n 1)"; exit 0; }
+    printf "%s\n" "$out" >"$failed/$$"; echo "$1" >"$failed/$$.name"; exit 1' _
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    find "$failed" -type f ! -name '*.name' -exec tail -n 40 {} +
+    echo "Failed test files:"
+    find "$failed" -name '*.name' -exec cat {} +
+  fi
+  rm -rf "$failed"
+  return "$rc"
 }
 
 # A running sandboxed command puts empty read-only placeholder files (.bashrc, .mcp.json, ...) in
