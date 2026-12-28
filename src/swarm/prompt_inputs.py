@@ -40,6 +40,7 @@ __all__ = [
     "racm_test_plan",
     "reporting_inputs",
     "scope_string",
+    "without_app_mark",
 ]
 
 
@@ -286,6 +287,19 @@ def planning_inputs(
     }
 
 
+# In the lines that only the app writes (aws_identity.account_check_line,
+# evidence.collection_time_line).
+_APP_MARK_RE = re.compile(r"written[\W_]*by[\W_]*the[\W_]*app(?![^\W_])", re.IGNORECASE)
+
+
+def without_app_mark(text: str) -> str:
+    """Reword the app's mark in text that may come from the client or a model.
+
+    Not for evidence: a quote has to match it.
+    """
+    return _APP_MARK_RE.sub("said to be from the app", text)
+
+
 def fieldwork_inputs(
     theme: str,
     racm_plan: Any,
@@ -301,8 +315,8 @@ def fieldwork_inputs(
     if scope_notes:
         test_plan = f"{test_plan}\n\nScope constraints: {' '.join(scope_notes)}"
     return {
-        # The working papers' theme field.
-        "theme": theme,
+        # The working papers' theme field, on one line in the prompt.
+        "theme": " ".join(theme.split()),
         # Compact per-control test plan (attributes, steps, population,
         # sample, period) shared by the collector, evaluator and QA.
         "test_plan": test_plan,

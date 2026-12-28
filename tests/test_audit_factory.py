@@ -727,6 +727,7 @@ class TestEndToEndAuditFactoryPipeline:
                 {
                     "theme": "AWS IAM",
                     "test_plan": "Control CTRL-01: Inspect policy",
+                    "aws_account_check": "AWS account check: not checked.",
                     "qa_feedback": "",
                 },
             ),

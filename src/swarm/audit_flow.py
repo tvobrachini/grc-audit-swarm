@@ -52,6 +52,7 @@ from swarm.prompt_inputs import (  # noqa: F401 (re-exported for backwards compa
     racm_test_plan,
     reporting_inputs,
     scope_string,
+    without_app_mark,
 )
 from swarm.provenance import (  # noqa: F401 (re-exported for backwards compat)
     enforce_cross_family,
@@ -1706,6 +1707,11 @@ class AuditFlow:
                     # Before recording evidence source or building/running the
                     # fieldwork crew (zero evidence/LLM calls on mismatch).
                     self._check_aws_account_identity(source, attempt=attempt)
+                    for key, text in inputs.items():
+                        inputs[key] = without_app_mark(str(text))
+                    inputs["aws_account_check"] = aws_identity.account_check_line(
+                        self.state.approval_trail
+                    )
                 if phase == 2 and attempt == 1:
                     # Before the crew runs: it can fail after it has read AWS.
                     self._keep_evidence_source(source)

@@ -34,6 +34,7 @@ from swarm.evidence import (
     WHOLE_LINES,
     EvidenceAssuranceProtocol,
     _redact_account_ids,
+    collection_time_line,
 )
 from swarm.evidence import app_version as _app_version
 from swarm.tools.findings_checks import (
@@ -127,6 +128,7 @@ def _register_and_format(
         )
     return (
         f"{head}\n"
+        f"{collection_time_line(vault_record['vault_id'], imported=True)}\n"
         f"Raw Output: {UNTRUSTED_BEGIN}\n"
         f"{_redact_account_ids(raw_output)}\n"
         f"{UNTRUSTED_END}"

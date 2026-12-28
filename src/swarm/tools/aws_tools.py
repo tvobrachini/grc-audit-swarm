@@ -17,7 +17,11 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from swarm.crews._compat import tool
-from swarm.evidence import EvidenceAssuranceProtocol, _redact_account_ids
+from swarm.evidence import (
+    EvidenceAssuranceProtocol,
+    _redact_account_ids,
+    collection_time_line,
+)
 from swarm.evidence import app_version as _app_version
 from swarm.tools.aws_checks import (
     ACCESS_KEY_MAX_AGE_DAYS,
@@ -215,7 +219,10 @@ def _collect_and_register(
         )
     elif failed:
         head = f"{head}\n{_PARTIAL_NOTICE}"
-    return f"{head}\nRaw Output: {_redact_account_ids(raw_output)}"
+    return (
+        f"{head}\n{collection_time_line(vault_id)}\n"
+        f"Raw Output: {_redact_account_ids(raw_output)}"
+    )
 
 
 def make_aws_tools(session_id: str | None):
