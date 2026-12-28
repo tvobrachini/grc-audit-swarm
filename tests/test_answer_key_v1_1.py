@@ -1,4 +1,4 @@
-"""Answer key v1.1, the default: it covers every AWS read the agent has, it
+"""Answer key v1.1: it covers every AWS read the agent has, it
 agrees with what those reads return for each planted account, and a report says
 whether the key it used is signed off. Offline: moto and replay fixtures only."""
 
@@ -263,11 +263,10 @@ def test_access_key_rotation_is_reported_unmatched():
 # ── A report says whether its key is signed off ──────────────────────────────
 
 
-def test_key_is_signed_off_and_is_the_default():
+def test_key_is_signed_off():
     assert (KEY.status, KEY.reviewed_by) == ("REVIEWED", "Tiago (tvobrachini)")
     assert KEY.review_status() != UNREVIEWED_BANNER
-    assert DEFAULT_ANSWER_KEY == KEY_PATH
-    assert load_answer_key().version == "1.1.0"
+    assert KEY.version == "1.1.0"
 
 
 def test_v1_is_unchanged_and_can_still_be_selected(tmp_path):
