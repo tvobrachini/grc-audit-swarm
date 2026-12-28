@@ -106,6 +106,8 @@ STATUS_APPROVAL_MISSING = "approval_missing"
 # is not the anchored head: the trail was rewritten or truncated and then
 # extended past the anchor (the anchor store refuses to follow such a trail).
 STATUS_ANCHOR_MISMATCH = "anchor_mismatch"
+# Set by the API, not by verify_trail: the anchor to compare with cannot be read.
+STATUS_ANCHOR_UNREADABLE = "anchor_unreadable"
 
 # Statuses that mean the recorded trail (or what it approved) was changed.
 # Exports refuse these; legacy / unkeyed / key-unavailable trails are only

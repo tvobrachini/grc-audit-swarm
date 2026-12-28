@@ -142,6 +142,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - A human action that cannot be saved returns 503 and changes nothing, so the same request works later. One that fails before that, for example while the approval is being recorded, changes nothing either.
 - An action on an audit with a stored part that cannot be read returns 409, and the stored data is kept. Before, the action overwrote it.
 - An API process that was stopped but is still finishing a phase can no longer overwrite approvals recorded by the process that replaced it: a save whose approval trail lacks stored entries is refused.
+- A trail anchor file that cannot be read stops actions, exports and new audits with a 503 that names the file, and nothing is changed. The trail is shown as `anchor_unreadable`. Before, a file without read permission gave a bare 500, and a damaged one counted as no anchor: approvals were accepted, the trail was shown as intact, and a file holding `[]` was overwritten.
 - An approval that is saved but whose trail anchor is not stands, and an export waits for an action that is being saved.
 - The status of a phase that ends changes after its reason and summary are in place, so an action at that moment cannot lose the QA rejection reason.
 - One malformed stored session no longer breaks the audit list. It is left out of the list and logged.

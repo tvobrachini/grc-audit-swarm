@@ -501,11 +501,105 @@ def test_stopped_process_does_not_overwrite_its_successor(client, executor, chai
     assert _detail(client, sid)["trail_verification"]["status"] == "ok"
 
 
-def test_approval_stands_when_only_its_anchor_fails(client, executor):
-    sid = _audit(1)
-    session_manager._save({sid: "junk"}, session_manager._anchors_path())
+def test_approval_stands_when_only_its_anchor_fails(client, executor, monkeypatch):
+    sid, real = _audit(1), session_manager._save
+
+    def save(data, path=None):
+        if path:
+            raise OSError(28, "No space left on device")
+        real(data, path)
+
+    monkeypatch.setattr(session_manager, "_save", save)
     assert _act(client, sid, "approve", gate_number=1).status_code == 200
     assert _stored(sid)["status"] == _detail(client, sid)["status"] == "RUNNING_PHASE_2"
+
+
+@pytest.fixture(params=["not JSON", "a list", "damaged entry", "bad count", "denied"])
+def damage_anchors(request, monkeypatch):
+    """Make the anchor file unreadable; returns what it holds, or None (denied)."""
+
+    def damage(sid: str) -> str | None:
+        path = Path(session_manager._anchors_path())
+        if request.param == "denied":  # chmod does not stop root, as in a container
+            real = open
+
+            def denied(file, *args, **kwargs):
+                if str(file) == str(path):
+                    raise PermissionError(13, "Permission denied", str(file))
+                return real(file, *args, **kwargs)
+
+            monkeypatch.setattr(session_manager, "open", denied, raising=False)
+            return None
+        text = {
+            "not JSON": '{"cut',
+            "a list": "[]",
+            "damaged entry": json.dumps({sid: None}),
+            "bad count": json.dumps({sid: {"count": "x", "head_hash": "ab"}}),
+        }[request.param]
+        path.write_text(text)
+        return text
+
+    return damage
+
+
+def test_unreadable_anchor_stops_actions_and_exports(client, executor, damage_anchors):
+    sid = _audit(1)
+    sessions_file = Path(session_manager.SESSIONS_PATH)
+    stored, state = sessions_file.read_text(), get_flow(sid).state.model_copy(deep=True)
+    left = damage_anchors(sid)
+
+    export = f"/api/sessions/{sid}/export/racm.xlsx"
+    for response in (
+        _act(client, sid, "approve", gate_number=1),
+        _act(client, sid, "return", phase=1, notes="Again"),
+        client.get(export, headers=AUTH),
+    ):
+        assert response.status_code == 503, response.text
+        detail = response.json()["detail"]
+        assert "trail_anchors.json" in detail and "TRAIL_ANCHORS_PATH" in detail
+        assert "backup" in detail
+        assert str(sessions_file.parent) not in detail
+    executor.submit.assert_not_called()
+
+    # The audit can still be viewed, but not as verified, live or from disk.
+    for _ in range(2):
+        verify = client.get(f"/api/sessions/{sid}/trail/verify", headers=AUTH).json()
+        for result in (verify, _detail(client, sid)["trail_verification"]):
+            assert result["ok"] is False and result["anchored"] is False
+            assert result["status"] == "anchor_unreadable"
+            assert "trail_anchors.json" in result["detail"]
+        assert get_flow(sid) is None or get_flow(sid).state == state
+        remove_flow(sid)
+
+    # A save that is not a reviewer's action, as at startup, keeps the file too.
+    flow = repository.FlowRepository().load(sid).flow
+    assert sessions_file.read_text() == stored
+    audit_trail.append_entry(flow.state.approval_trail, {"action": "x", "human": ""})
+    assert repository.FlowRepository().save(sid, flow)
+    if left is not None:
+        assert Path(session_manager._anchors_path()).read_text() == left
+
+
+def test_unreadable_anchor_does_not_hide_a_changed_trail(client):
+    sid = _audit(1)
+    data = session_manager._load()
+    data[sid]["state_snapshot"]["approval_trail"][0]["human"] = "Eve"
+    session_manager._save(data)
+    Path(session_manager._anchors_path()).write_text("{")
+    result = client.get(f"/api/sessions/{sid}/trail/verify", headers=AUTH).json()
+    assert result["status"] == "broken"
+
+
+@pytest.mark.parametrize("text", ["{", "[]"])
+def test_no_audit_is_created_beside_an_unreadable_anchor_file(client, executor, text):
+    anchors = Path(session_manager._anchors_path())
+    anchors.write_text(text)
+    body = {"theme": "S3", "business_context": "C", "prepared_by": "Pat"}
+    body["scope_no_client_data_confirmed"] = True
+    r = client.post("/api/sessions", headers=AUTH, json=body)
+    assert r.status_code == 503 and "trail_anchors.json" in r.json()["detail"]
+    assert session_manager._load() == {} and anchors.read_text() == text
+    executor.submit.assert_not_called()
 
 
 def test_action_on_an_audit_no_longer_stored_fails(client, executor, monkeypatch):

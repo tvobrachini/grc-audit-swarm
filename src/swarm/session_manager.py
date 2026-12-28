@@ -47,6 +47,25 @@ class StaleSnapshotError(RuntimeError):
     """The stored approval trail has entries the snapshot to save lacks."""
 
 
+class TrailAnchorError(RuntimeError):
+    """The trail anchor file, or an audit's entry in it, cannot be read.
+
+    Never the same as "no anchor": the trail cannot be checked then.
+    """
+
+    def __init__(self, reason: str) -> None:
+        # The file name only: the message goes to the client, the path to the log.
+        name = os.path.basename(_anchors_path())
+        logger.error("Trail anchors file %s: %s", _anchors_path(), reason)
+        super().__init__(
+            f"The trail anchor file {name} (TRAIL_ANCHORS_PATH) {reason}, so the "
+            "approval trail cannot be checked against it. Nothing can be approved, "
+            "recorded or exported until this is fixed. Check that the API may read "
+            "the file, or restore it from a backup. Do not delete it: entries "
+            "missing from the end of a trail could then no longer be noticed."
+        )
+
+
 def _read_file() -> dict:
     """Parse the sessions file. Raises FileNotFoundError or _CorruptSessionsFile."""
     try:
@@ -233,24 +252,44 @@ def _anchors_path() -> str:
 
 
 def _load_anchors() -> dict:
+    """Raises TrailAnchorError unless the file is a readable map or missing."""
     try:
         with open(_anchors_path(), "r", encoding="utf-8") as f:
             data = json.load(f)
     except FileNotFoundError:
         return {}
-    except (ValueError, UnicodeDecodeError):
-        logger.error("Trail anchors file %s is unreadable", _anchors_path())
-        raise
-    return data if isinstance(data, dict) else {}
+    except OSError as exc:
+        raise TrailAnchorError(f"cannot be opened ({exc.strerror})") from exc
+    except (ValueError, RecursionError) as exc:  # JSONDecodeError ⊂ ValueError
+        raise TrailAnchorError("is damaged (not valid JSON)") from exc
+    if not isinstance(data, dict):
+        raise TrailAnchorError("is damaged (not a JSON object)")
+    return data
+
+
+def _anchor_in(anchors: dict, thread_id: str) -> dict | None:
+    """The session's anchor, or None if it has none. Raises TrailAnchorError if
+    its entry is not one that :func:`save_trail_anchor` writes."""
+    if thread_id not in anchors:
+        return None
+    anchor = anchors[thread_id]
+    if (
+        not isinstance(anchor, dict)
+        or type(anchor.get("count")) is not int
+        or anchor["count"] < 1
+        or not isinstance(anchor.get("head_hash"), str)
+    ):
+        raise TrailAnchorError("has a damaged entry for this audit")
+    return anchor
 
 
 def get_trail_anchor(thread_id: str) -> dict | None:
-    """``{"count", "head_hash", "updated_at"}`` for the session, if anchored."""
-    try:
-        anchor = _load_anchors().get(thread_id)
-    except (ValueError, UnicodeDecodeError):
-        return None
-    return anchor if isinstance(anchor, dict) else None
+    """``{"count", "head_hash", "updated_at"}`` for the session, if anchored.
+
+    Raises:
+        TrailAnchorError: if the anchor file or the session's entry is unreadable.
+    """
+    return _anchor_in(_load_anchors(), thread_id)
 
 
 def save_trail_anchor(thread_id: str, trail: Sequence[Mapping[str, Any]]) -> bool:
@@ -268,6 +307,10 @@ def save_trail_anchor(thread_id: str, trail: Sequence[Mapping[str, Any]]) -> boo
     A refused anchor stays where it was, so :func:`swarm.trail.verify_trail`
     keeps reporting ``truncated`` / ``anchor_mismatch`` for such a trail.
     Returns True when the anchor was written (or already current).
+
+    Raises:
+        TrailAnchorError: if the anchor file or the session's entry is
+            unreadable; the file is left as it is.
     """
     from swarm import trail as audit_trail
 
@@ -276,12 +319,8 @@ def save_trail_anchor(thread_id: str, trail: Sequence[Mapping[str, Any]]) -> boo
         return False
     with _LOCK:
         anchors = _load_anchors()
-        current = anchors.get(thread_id) or {}
-        try:
-            current_count = max(int(current.get("count", 0) or 0), 0)
-        except (TypeError, ValueError):
-            current_count = 0
-        current_head = str(current.get("head_hash", "") or "")
+        current = _anchor_in(anchors, thread_id) or {"count": 0, "head_hash": ""}
+        current_count, current_head = current["count"], current["head_hash"]
         if count < current_count:
             logger.error(
                 "Not moving trail anchor for %s back from %d to %d entries",
