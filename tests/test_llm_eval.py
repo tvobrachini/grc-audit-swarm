@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import boto3
 import pytest
@@ -185,6 +186,42 @@ def test_simulated_account_never_uses_real_credentials(monkeypatch, tmp_path):
         assert "AWS_PROFILE" not in os.environ
     assert os.environ["AWS_ACCESS_KEY_ID"] == "callers-own-key-id"
     assert os.environ["AWS_PROFILE"] == "production"
+
+
+@pytest.mark.parametrize("name", ["AWS_PROFILE", "AWS_DEFAULT_PROFILE"])
+def test_simulated_account_reads_no_aws_profile_files(monkeypatch, tmp_path, name):
+    """Neither a profile that does not exist nor files that botocore cannot parse."""
+    config = {"AWS_CONFIG_FILE": "config", "AWS_SHARED_CREDENTIALS_FILE": "credentials"}
+    for variable, file in config.items():
+        (tmp_path / file).write_text("not an ini file")
+        monkeypatch.setenv(variable, str(tmp_path / file))
+    monkeypatch.setenv(name, "no-such-profile")
+    monkeypatch.setenv("EVIDENCE_VAULT_PATH", str(tmp_path / "vault"))
+    before = dict(os.environ)
+    with simulated_account({}):
+        assert name not in os.environ
+        for variable in config:
+            assert os.environ[variable] == os.devnull
+        collect_evidence()
+    assert dict(os.environ) == before
+
+
+def test_simulated_account_ignores_endpoint_variants(monkeypatch):
+    """moto does not answer for the dual-stack and FIPS host names."""
+    monkeypatch.setenv("AWS_USE_DUALSTACK_ENDPOINT", "true")
+    monkeypatch.setenv("AWS_USE_FIPS_ENDPOINT", "true")
+    # Reached only by a request that moto does not answer: it must not leave.
+    with (
+        patch(
+            "botocore.httpsession.URLLib3Session.send",
+            side_effect=AssertionError("a request would leave this machine"),
+        ),
+        simulated_account({}),
+    ):
+        for service in ("iam", "s3", "s3control", "sts", "cloudtrail", "kms"):
+            endpoint = boto3.client(service).meta.endpoint_url
+            assert endpoint.endswith(".amazonaws.com"), endpoint
+            assert "fips" not in endpoint and "dualstack" not in endpoint
 
 
 def test_the_evidence_does_not_name_the_simulator_as_the_caller(

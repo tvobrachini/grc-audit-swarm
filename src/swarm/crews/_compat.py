@@ -10,7 +10,9 @@ interface compatibility with existing unit tests and phase adapters.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, TypeVar
@@ -45,6 +47,25 @@ def interpolate_only(input_string: str | None, inputs: dict[str, Any]) -> str:
         return "" if val is None else str(val)
 
     return _PLACEHOLDER_RE.sub(_replace, input_string)
+
+
+# Task name -> text added to the end of that task's prompt.
+_previous_drafts: ContextVar[Mapping[str, str]] = ContextVar(
+    "previous_drafts", default={}
+)
+
+
+@contextmanager
+def previous_drafts(drafts: Mapping[str, str]) -> Iterator[None]:
+    """Show tasks their own previous draft in the crews run inside this block.
+
+    Not a crew input: those reach every task, and the text would be interpolated.
+    """
+    token = _previous_drafts.set(drafts)
+    try:
+        yield
+    finally:
+        _previous_drafts.reset(token)
 
 
 class NativeTool:
@@ -270,6 +291,8 @@ class Crew:
                         ctx_blobs.append(
                             f"=== Context from {ct_name} ===\n{completed_by_name[ct_name].raw}"
                         )
+            if t_name in _previous_drafts.get():
+                ctx_blobs.append(_previous_drafts.get()[t_name])
             context_str = "\n\n".join(ctx_blobs)
 
             tools = getattr(agent, "tools", None) or []

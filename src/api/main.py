@@ -20,6 +20,7 @@ from api.routers import config, evidence, exports, imports, phases, sessions
 from api.scope_document import MAX_UPLOAD_BYTES
 from swarm.demo import demo_mode_enabled
 from swarm.evidence import app_version, redact_error_text
+from swarm.session_manager import TrailAnchorError
 from swarm.tools.findings_checks import MAX_PROWLER_FILE_BYTES
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,12 @@ async def reviewer_auth_error(request: Request, exc: ReviewerAuthError):
         content={"detail": exc.detail, "code": exc.code},
         headers=exc.headers,
     )
+
+
+@app.exception_handler(TrailAnchorError)
+async def trail_anchor_error(request: Request, exc: TrailAnchorError):
+    """An action or export that needs the trail anchor, which cannot be read."""
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @app.exception_handler(RequestValidationError)

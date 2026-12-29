@@ -20,7 +20,8 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Plans that the evidence tools can test**
 - Planning and its QA review get the descriptions of the evidence tools selected for the audit, with the AWS regions they read. The text is the description in each tool's code, which now also says what the tool does not cover and where its verdict uses a fixed criterion. No fieldwork model sees it: Fieldwork runs every selected tool without a model call.
 - The planning prompt asks for one control for what the tools can show in full and another for documents, walkthroughs, approvals and reviews. Before, one control could mix both, so fieldwork had to conclude "Not tested" on a setting it had read. A requirement that no tool covers still gets a control.
-- Expected results come from the standard stated in the scope, or from a named framework if the scope states none. A stricter criterion is named in a follow-up step that starts with "Suggestion, not in the scope:" and never decides a conclusion. The reviewer at Gate 1 can return the plan to make it a control.
+- Expected results come from the standard stated in the scope, or from a framework chosen for the audit if the scope states none. If neither gives a criterion, the control stays and is planned to end as "Not tested".
+- A control that the scope does not ask for needs a criterion from a chosen framework and has to concern the audit's theme. Anything else, and any criterion stricter than the scope, is named in a follow-up step that starts with "Suggestion, not in the scope:" and never decides a conclusion. The reviewer at Gate 1 can return the plan to make it a control. Before, a plan could hold controls from frameworks that were not chosen, and these ended as rated exceptions.
 - Where one setting makes another ineffective, such as a public grant that is blocked, the plan asks the working paper to name both. Where a tool's fixed verdict differs from the scope's standard, the values are compared with the scope.
 - The planning QA review now also gets the scope text, with any uploaded document, and checks these rules. They are instructions to a model: no code check enforces them.
 
@@ -68,6 +69,9 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - A control with an effective design whose operation was not tested is shown as "No exception (design only; operation not tested)", and one with effective operation whose design was not tested as "No exception (operation only; design not tested)", in the sign-off table of `report.md`, the spreadsheets, the OSCAL finding title and the findings board. The stored result and the OSCAL `result` prop stay "No exception".
 - Gate 3 needs a scope limitation for a key control tested for design or operation only, as for one not tested at all. An Exception still needs none: it is reported as a deficiency. Audits already completed verify and export as before.
 
+**Rules for the Executive Summary**
+- The prompt of the summary writer now has rules for the points on which summaries were rejected: mention every deficiency with its proposed classification, state only what was read, keep the exact term for what was tested, and use SOX terms only where the report does. In rehearsals, summaries were rejected for claims wider than the evidence, such as "no lasting record" for a CloudTrail read that returned no trail.
+
 **Collection time and account check in the Fieldwork prompts**
 - The drafting model and the QA model now see when each evidence record was collected (UTC) and, in fixed words, how the AWS account check ended: matched, not compared because no expected account was set, not checked, or mismatch. For Prowler and Security Hub findings the time is that of the import, not of the scan. Before, QA could reject a correct reading because the account ID was hidden and the output had no timestamp. Code writes both outside the stored evidence, so a quote of them does not verify and stored records do not change. Account IDs and fingerprints stay out of these lines.
 
@@ -88,6 +92,10 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **Tolerance in the RACM (shown only)**
 - A control can have a tolerance: the percentage or number of all IAM users that may be without MFA, or of all S3 buckets that may be public, with the quote that allows it. Code removes one whose quote is not in the scope, the uploaded document or a reviewer's Gate 1 rework note, and the text at Gate 1 says so. It is shown in the plan and in `racm.xlsx` (new columns "Tolerance (shown only)" and "Tolerance Basis"). No check or conclusion uses it, and the planning prompt does not offer it yet. Approvals of existing audits stay valid.
+
+**The automatic retry keeps its previous draft**
+- After a QA rejection in Planning or Reporting, the automatic retry now sees the draft that was rejected and is told to change only what the rejection names and what must change with it. Before, it wrote everything again, and most objections in second reviews were about newly written text. An error that the first review missed now stays in the text (see docs/LIMITATIONS.md).
+- Fieldwork, a retry or rework started by a person, and drafting with Ollama or Groq work as before.
 
 **Evaluation answer key v1.2.0**
 - One keyword was added to v1.1.0: a control such as "Access to the billing system is reviewed quarterly" is matched to the access review area. Scenarios and expected outcomes are the same. The owner signed it off on 2026-12-27 (`answer_key.v1.2.signoff.md`) and it is now the default. v1.1.0 and v1.0.0 can still be selected with `--answer-key`.
@@ -142,6 +150,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - A human action that cannot be saved returns 503 and changes nothing, so the same request works later. One that fails before that, for example while the approval is being recorded, changes nothing either.
 - An action on an audit with a stored part that cannot be read returns 409, and the stored data is kept. Before, the action overwrote it.
 - An API process that was stopped but is still finishing a phase can no longer overwrite approvals recorded by the process that replaced it: a save whose approval trail lacks stored entries is refused.
+- A trail anchor file that cannot be read stops actions, exports and new audits with a 503 that names the file, and nothing is changed. The trail is shown as `anchor_unreadable`, and the trail pane says when an intact trail has no anchor. Before, a file without read permission gave a bare 500, and a damaged one counted as no anchor: approvals were accepted, the trail was shown as intact, and a file holding `[]` was overwritten.
 - An approval that is saved but whose trail anchor is not stands, and an export waits for an action that is being saved.
 - The status of a phase that ends changes after its reason and summary are in place, so an action at that moment cannot lose the QA rejection reason.
 - One malformed stored session no longer breaks the audit list. It is left out of the list and logged.
@@ -158,6 +167,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Feedback from QA or a reviewer now tells the drafting tasks not to mention the feedback or earlier drafts. In Reporting, where several tasks get it, each is also told to apply only the items about its own document. An Executive Summary had ended with a note listing the rework items.
 
 **Evaluation**
+- The evaluation never reads the user's AWS config and credentials files. Before, it stopped with an error when `AWS_DEFAULT_PROFILE` named a profile that does not exist. It also ignores `AWS_USE_DUALSTACK_ENDPOINT` and `AWS_USE_FIPS_ENDPOINT`, which sent its calls to real AWS host names.
 - `evals/run.py` says INCOMPLETE and exits with code 3 when a run does not finish. It used to exit with 0 and print only the false-pass rate.
 - The console and the report show, beside the false passes, the control areas that should fail but are missing or wrongly "Not tested", and the rejections the harness overrode. The Markdown report holds every error text and rejection reason, and the console shows why a run stopped as soon as it ends.
 - The evaluation stops when the provider refuses a request (HTTP 401, 402 or 403, or that error code in an HTTP 200 reply), as for a bad key or no credit, and names the scenarios it did not run.

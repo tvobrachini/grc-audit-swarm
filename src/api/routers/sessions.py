@@ -2,9 +2,10 @@ import logging
 import re
 import traceback
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
@@ -71,6 +72,7 @@ from swarm.schema import (
     WorkingPaperSchema,
 )
 from swarm.session_manager import (
+    TrailAnchorError,
     delete_session,
     get_session,
     get_trail_anchor,
@@ -79,7 +81,12 @@ from swarm.session_manager import (
 )
 from swarm.state.repository import FlowRepository
 from swarm.tools.scope import normalize_aws_regions, normalize_selected_tools
-from swarm.trail import SYSTEM_IDENTITY_SOURCE, verify_trail
+from swarm.trail import (
+    STATUS_ANCHOR_UNREADABLE,
+    SYSTEM_IDENTITY_SOURCE,
+    TAMPER_STATUSES,
+    verify_trail,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -277,19 +284,38 @@ def _prepared_by(data: dict[str, Any], flow: AuditFlow | None) -> str:
     return str(snapshot.get("prepared_by") or data.get("prepared_by") or "")
 
 
+def _verification(
+    session_id: str, verify: Callable[..., dict[str, Any]]
+) -> TrailVerification:
+    """``verify`` against the session's anchor, to show it. An unreadable anchor
+    does not hide the audit, but its trail is then never ``ok``."""
+    try:
+        return TrailVerification(**verify(anchor=get_trail_anchor(session_id)))
+    except TrailAnchorError as exc:
+        result = verify(anchor=None)
+        if result["status"] not in TAMPER_STATUSES:
+            result |= {
+                "ok": False,
+                "status": STATUS_ANCHOR_UNREADABLE,
+                "detail": str(exc),
+            }
+        return TrailVerification(**result)
+
+
 def _snapshot_verification(session_id: str, data: dict[str, Any]) -> TrailVerification:
     snapshot = data.get("state_snapshot") or {}
-    return TrailVerification(
-        **verify_trail(
+    return _verification(
+        session_id,
+        partial(
+            verify_trail,
             snapshot.get("approval_trail") or [],
-            anchor=get_trail_anchor(session_id),
             artifacts={
                 f: snapshot.get(f)
                 for f in ("racm_plan", "working_papers", "final_report")
             },
             decisions=snapshot.get("review_decisions") or [],
             status=snapshot.get("status") or data.get("status"),
-        )
+        ),
     )
 
 
@@ -399,9 +425,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             prepared_by=_prepared_by(data, flow),
             self_review=self_review,
             self_review_reason=self_review_reason,
-            trail_verification=TrailVerification(
-                **flow.verify_trail(anchor=get_trail_anchor(session_id))
-            ),
+            trail_verification=_verification(session_id, flow.verify_trail),
             generation_runs=[
                 GenerationRunSummary(**r.model_dump()) for r in s.generation_runs
             ],
@@ -606,7 +630,8 @@ def _action(session_id: str) -> Iterator[AuditFlow]:
     """The flow, locked for one human action, which is undone if anything raises.
 
     409 if the trail does not verify: every action adds to it, and an entry on a
-    broken chain (for example under another key) would break it for good.
+    broken chain (for example under another key) would break it for good. 503
+    (``TrailAnchorError``) if its anchor cannot be read.
 
     Submit a phase only after this block: by then the action is saved, so an
     error must not undo it, and the job takes the lock itself.
@@ -848,6 +873,7 @@ def _create_and_launch(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    get_trail_anchor(session_id)  # raises, before anything is stored, if unreadable
     # Stamp RUNNING_PHASE_1 synchronously so polls see correct state immediately
     flow.begin_phase_1()
     set_flow(session_id, flow)
@@ -1330,4 +1356,4 @@ def verify_session_trail(session_id: str) -> TrailVerification:
     flow = get_flow(session_id)
     if data.get("state_snapshot") or flow is None:
         return _snapshot_verification(session_id, data)
-    return TrailVerification(**flow.verify_trail(anchor=get_trail_anchor(session_id)))
+    return _verification(session_id, flow.verify_trail)
