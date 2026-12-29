@@ -237,7 +237,12 @@ def test_tolerance_that_is_dropped(changes, context, reason):
             "In 2026: 3%. So at most 5 IAM users may fail. 7",
             True,
         ),
+        (5, "at most 5 users out of twenty may fail", None, False),
+        (5, "at most 5 users in Twenty-five may fail", None, False),
+        (5, "at most 5 users, or a tenth of them", None, False),
+        (5, "at most 5 users in eighteen may fail", None, False),
         (5, "at most 5 accounts may fail", None, True),
+        (5, "the check is performed: 5 users of the tenant may fail", None, True),
         # Drafted the wrong way round.
         ("95%", BASIS, None, False),
     ],

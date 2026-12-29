@@ -49,10 +49,15 @@ _COUNTED = {
     "iam_users_without_mfa": r"(?:(?:IAM )?users?|accounts?|exceptions?|failures?)",
     "public_s3_buckets": r"(?:(?:S3 )?buckets?|exceptions?|failures?)",
 }
-# Words that make it a share even so.
+# Words that make it a share even so, and numbers in words.
+_SHARE_WORDS = """
+pct per every each ratio out half third quarter fifth sixth seventh eighth ninth tenth
+one two three four five six seven eight nine ten eleven twelve thirteen fourteen
+fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy
+eighty ninety twentieth dozen hundred hundredth thousand thousandth million
+"""
 _SHARE_RE = re.compile(
-    r"[%％‰]|per[ -]?cent|\b(?:pct|per|every|each|ratio|dozen|hundred|thousand|million)",
-    re.IGNORECASE,
+    rf"[%％‰]|per[ -]?cent|\b(?:{'|'.join(_SHARE_WORDS.split())})s?\b", re.IGNORECASE
 )
 _SENTENCE_END_RE = re.compile(r"[.;!?](?= \W*[A-Z\d]|$)")
 
