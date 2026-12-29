@@ -93,6 +93,10 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Tolerance in the RACM (shown only)**
 - A control can have a tolerance: the percentage or number of all IAM users or all S3 buckets that may fail, with the quote that allows it. Code removes one whose quote is not in the scope, the uploaded document or a reviewer's Gate 1 rework note, and the text at Gate 1 says so. It is shown in the plan and in `racm.xlsx` (new columns "Tolerance (shown only)" and "Tolerance Basis"). No check or conclusion uses it, and the planning prompt does not offer it yet. Approvals of existing audits stay valid.
 
+**The automatic retry keeps its previous draft**
+- After a QA rejection in Planning or Reporting, the automatic retry now sees the draft that was rejected and is told to change only what the rejection names and what must change with it. Before, it wrote everything again, and most objections in second reviews were about newly written text. An error that the first review missed now stays in the text (see docs/LIMITATIONS.md).
+- Fieldwork, a retry or rework started by a person, and drafting with Ollama or Groq work as before.
+
 **Evaluation answer key v1.2.0**
 - One keyword was added to v1.1.0: a control such as "Access to the billing system is reviewed quarterly" is matched to the access review area. Scenarios and expected outcomes are the same. The owner signed it off on 2026-12-27 (`answer_key.v1.2.signoff.md`) and it is now the default. v1.1.0 and v1.0.0 can still be selected with `--answer-key`.
 - A wrong pass on a control that names both a setting and a review of the access to it can now show as a possible false pass, checked by hand, instead of a false pass.

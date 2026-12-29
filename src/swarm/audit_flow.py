@@ -16,6 +16,7 @@ from swarm.client_evidence import (
     may_go_to_a_model,
     prompts_hold,
 )
+from swarm.crews._compat import previous_drafts
 from swarm.crews.fieldwork_crew import FieldworkCrew
 from swarm.crews.planning_crew import PlanningCrew
 from swarm.crews.reporting_crew import ReportingCrew, assemble_final_report
@@ -48,6 +49,7 @@ from swarm.prompt_inputs import (  # noqa: F401 (re-exported for backwards compa
     fieldwork_inputs,
     findings_index,
     planning_inputs,
+    previous_draft_texts,
     racm_summary,
     racm_test_plan,
     reporting_inputs,
@@ -183,6 +185,10 @@ _QA_FEEDBACK = {
         " IMPORTANT: A previous draft was rejected — fix all issues: {reason}",
     ),
 }
+
+# Too little room for a second copy of the draft: Ollama cuts a prompt that is too
+# long without an error, and Groq's free tier refuses it.
+_NO_ROOM_FOR_DRAFT = frozenset({"ollama", "groq"})
 
 
 # Text carrying a reviewer's return-for-rework notes into the same per-phase
@@ -1698,6 +1704,7 @@ class AuditFlow:
         incomplete = False
         linter_rejected = False
         artifact: Any = None
+        drafts: dict[str, str] = {}
         # Generation provenance for this attempted run (ADR-010): started
         # now, filled in as the run progresses, and never removed even if
         # every attempt fails.
@@ -1737,7 +1744,12 @@ class AuditFlow:
                     if phase == 2
                     else nullcontext()
                 )
-                with prompts_hold(source), masking_context(mask_session), regions_ctx:
+                with (
+                    prompts_hold(source),
+                    masking_context(mask_session),
+                    previous_drafts(drafts),
+                    regions_ctx,
+                ):
                     result = build_crew().kickoff(inputs=inputs)
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic
@@ -1799,6 +1811,16 @@ class AuditFlow:
                     + feedback_template.format(reason=rejection)
                     + _FEEDBACK_RULES[phase]
                 )
+                # Only this run's draft: a retry or rework by a person starts anew.
+                if gen_run.provider in _NO_ROOM_FOR_DRAFT:
+                    logger.info(
+                        "%s retry does not get its previous draft: %s may not have "
+                        "room for it",
+                        label,
+                        gen_run.provider,
+                    )
+                elif not gen_run.demo_mode:
+                    drafts = previous_draft_texts(phase, artifact)
         else:
             logger.error(
                 "%s QA rejected again after auto-retry — no further retries; "
