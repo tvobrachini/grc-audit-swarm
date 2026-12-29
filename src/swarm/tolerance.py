@@ -224,16 +224,24 @@ def within_limit(tolerance: Tolerance, failed: int, total: int) -> bool:
     return failed * 100 <= Decimal(str(tolerance.max_failed_percent)) * total
 
 
-def tolerated_failures(
+def _failures(
     finding: AuditFindingSchema, tolerance: Tolerance | None, session_id: str | None
-) -> Tolerated | None:
-    """The failures in the cited record, if there are any and the limit covers them."""
+) -> tuple[int, int] | None:
+    """(failed, total) of the cited record, or None without a failure."""
     if tolerance is None:
         return None
     counts = population_counts(
         finding.vault_id_reference, tolerance.measure, session_id=session_id
     )
-    if counts is None or counts[0] == 0 or not within_limit(tolerance, *counts):
+    return counts if counts and counts[0] else None
+
+
+def tolerated_failures(
+    finding: AuditFindingSchema, tolerance: Tolerance | None, session_id: str | None
+) -> Tolerated | None:
+    """The failures in the cited record, if there are any and the limit covers them."""
+    counts = _failures(finding, tolerance, session_id)
+    if tolerance is None or counts is None or not within_limit(tolerance, *counts):
         return None
     failed, total = counts
     return Tolerated(failed=failed, total=total, limit=_limit_text(tolerance))
@@ -245,20 +253,23 @@ def with_tolerated(
     session_id: str | None,
 ) -> WorkingPaperSchema:
     """``papers`` with the block of each "No exception" written from its record,
-    and none from the model."""
+    and none from the model. With more failures than the limit it is an Exception.
+    """
     findings = []
     for f in papers.findings:
-        block = None
+        counts = block = None
         if f.result == FindingResult.NO_EXCEPTION:
-            block = tolerated_failures(f, tolerances.get(f.control_id), session_id)
-        update: dict[str, Any] = {"tolerated": block}
-        if block:
-            update |= {"exceptions_noted": block.failed, "items_tested": block.total}
-        elif f.tolerated is None:
+            tolerance = tolerances.get(f.control_id)
+            counts = _failures(f, tolerance, session_id)
+            block = tolerated_failures(f, tolerance, session_id)
+        if f.tolerated is None and counts is None:
             findings.append(f)
             continue
-        elif f.result == FindingResult.NO_EXCEPTION:
-            # Its exceptions are no longer covered.
+        update: dict[str, Any] = {"tolerated": block}
+        if counts:
+            update |= {"exceptions_noted": counts[0], "items_tested": counts[1]}
+        if block is None and f.result == FindingResult.NO_EXCEPTION:
+            # Its exceptions are not covered, or not any more.
             update |= {
                 "result": FindingResult.EXCEPTION,
                 "preliminary_deficiency": True,

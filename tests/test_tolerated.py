@@ -143,7 +143,6 @@ def test_block_has_the_numbers_of_the_record():
 @pytest.mark.parametrize(
     ("record", "context"),
     [
-        ({"failed": 2}, BASIS),  # 10%
         ({"failed": 0}, BASIS),
         ({"unknown": 1}, BASIS),
         ({"status": "partial"}, BASIS),
@@ -208,6 +207,35 @@ def test_one_good_member_without_a_tolerance(record, quote, tolerance):
     flow = _flow(finding, tolerance=False)
     assert flow.unsupported_passes() == {}
     assert flow.state.status == "WAITING_HUMAN_GATE_2"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"exact_quote_from_evidence": '"UserName": "u7",\n      "MFA_Enabled": "Yes"'},
+        {"toe_conclusion": "Effective"},
+        {"tolerated": ONE_OF_20, "exceptions_noted": 1},
+    ],
+)
+def test_more_failures_than_the_limit_are_an_exception(fields):
+    """So that withdrawing 2 of 20 is not milder than withdrawing 1 of 20."""
+    quote = {"exact_quote_from_evidence": '"without_mfa": 2'}
+    flow = _flow(_finding(_users(2), **quote | fields))
+    finding = _drafted(flow)
+    assert (finding.result, finding.tolerated) == ("Exception", None)
+    assert (finding.exceptions_noted, finding.items_tested) == (2, 20)
+    assert finding.preliminary_deficiency is True
+    AuditFindingSchema.model_validate(finding.model_dump())
+    flow.record_decision(
+        decision_type="challenge",
+        subject_id="CTRL-01",
+        decided_by="Lea",
+        rationale="The policy does not cover administrators.",
+        values={"tod_conclusion": "Not tested"},
+    )
+    [finding] = flow.effective_working_papers().findings
+    assert (finding.result, finding.preliminary_deficiency) == ("Exception", True)
 
 
 def test_forged_numbers_are_replaced():
