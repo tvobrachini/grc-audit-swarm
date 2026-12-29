@@ -404,7 +404,7 @@ def _migrate_legacy_severity(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-class Tolerated(BaseModel):
+class CountedFailures(BaseModel):
     """Failures that the tolerance of the control covers. Written by code only, see
     swarm.tolerance."""
 
@@ -413,9 +413,9 @@ class Tolerated(BaseModel):
     limit: str
 
 
-def _readable_tolerated(value: Any) -> Tolerated | None:
+def _readable_counted_failures(value: Any) -> CountedFailures | None:
     try:
-        return None if value is None else Tolerated.model_validate(value)
+        return None if value is None else CountedFailures.model_validate(value)
     except ValidationError:
         return None
 
@@ -424,13 +424,13 @@ def _derive_result(
     tod: DesignConclusion,
     toe: OperatingConclusion,
     exceptions: int | None,
-    tolerated: Tolerated | None = None,
+    counted: CountedFailures | None = None,
 ) -> FindingResult:
     untested = (
         tod == DesignConclusion.NOT_TESTED and toe == OperatingConclusion.NOT_TESTED
     )
-    # Without a pass that rests on them, tolerated failures are exceptions again.
-    if tolerated and tolerated.failed == exceptions and not untested:
+    # Without a pass that rests on them, counted failures are exceptions again.
+    if counted and counted.failed == exceptions and not untested:
         exceptions = 0
     if (
         tod == DesignConclusion.INEFFECTIVE
@@ -524,16 +524,17 @@ class AuditFindingSchema(BaseModel):
         ),
     )
     # Not in the JSON schema: code writes it, and removes one from a model.
-    tolerated: Annotated[
-        SkipJsonSchema[Tolerated | None], BeforeValidator(_readable_tolerated)
+    counted_failures: Annotated[
+        SkipJsonSchema[CountedFailures | None],
+        BeforeValidator(_readable_counted_failures),
     ] = None
 
     @model_serializer(mode="wrap")
-    def _omit_unset_tolerated(self, handler: Any) -> dict[str, Any]:
+    def _omit_unset_counted_failures(self, handler: Any) -> dict[str, Any]:
         """As for Control: papers without it keep the digest they were sealed with."""
         data = handler(self)
-        if data.get("tolerated") is None:
-            data.pop("tolerated", None)
+        if data.get("counted_failures") is None:
+            data.pop("counted_failures", None)
         return data
 
     @model_validator(mode="before")
@@ -545,13 +546,16 @@ class AuditFindingSchema(BaseModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> AuditFindingSchema:
-        if self.tolerated and self.tolerated.failed != self.exceptions_noted:
+        if (
+            self.counted_failures
+            and self.counted_failures.failed != self.exceptions_noted
+        ):
             raise ValueError(
                 f"{self.control_id}: exceptions_noted={self.exceptions_noted} is not "
-                f"the number of tolerated failures ({self.tolerated.failed})"
+                f"the number of counted failures ({self.counted_failures.failed})"
             )
         if (
-            self.tolerated is None
+            self.counted_failures is None
             and self.toe_conclusion == OperatingConclusion.EFFECTIVE
             and (self.exceptions_noted or 0) > 0
         ):
@@ -564,7 +568,7 @@ class AuditFindingSchema(BaseModel):
             self.tod_conclusion,
             self.toe_conclusion,
             self.exceptions_noted,
-            self.tolerated,
+            self.counted_failures,
         )
         if self.result is None:
             self.result = derived

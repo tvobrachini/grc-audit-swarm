@@ -16,11 +16,11 @@ from typing import Any
 from swarm.evidence import population_counts
 from swarm.schema import (
     AuditFindingSchema,
+    CountedFailures,
     FindingResult,
     OperatingConclusion,
     RiskControlMatrixSchema,
     Tolerance,
-    Tolerated,
     WorkingPaperSchema,
 )
 
@@ -242,18 +242,18 @@ def _failures(
     return counts if counts and counts[0] else None
 
 
-def tolerated_failures(
+def counted_failures(
     finding: AuditFindingSchema, tolerance: Tolerance | None, session_id: str | None
-) -> Tolerated | None:
+) -> CountedFailures | None:
     """The failures in the cited record, if there are any and the limit covers them."""
     counts = _failures(finding, tolerance, session_id)
     if tolerance is None or counts is None or not within_limit(tolerance, *counts):
         return None
     failed, total = counts
-    return Tolerated(failed=failed, total=total, limit=_limit_text(tolerance))
+    return CountedFailures(failed=failed, total=total, limit=_limit_text(tolerance))
 
 
-def with_tolerated(
+def with_counted_failures(
     papers: WorkingPaperSchema,
     tolerances: Mapping[str, Tolerance],
     session_id: str | None,
@@ -267,11 +267,11 @@ def with_tolerated(
         if f.result == FindingResult.NO_EXCEPTION:
             tolerance = tolerances.get(f.control_id)
             counts = _failures(f, tolerance, session_id)
-            block = tolerated_failures(f, tolerance, session_id)
-        if f.tolerated is None and counts is None:
+            block = counted_failures(f, tolerance, session_id)
+        if f.counted_failures is None and counts is None:
             findings.append(f)
             continue
-        update: dict[str, Any] = {"tolerated": block}
+        update: dict[str, Any] = {"counted_failures": block}
         if counts:
             update |= {"exceptions_noted": counts[0], "items_tested": counts[1]}
         if block is None and f.result == FindingResult.NO_EXCEPTION:

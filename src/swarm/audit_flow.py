@@ -108,9 +108,9 @@ from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat
 )
 from swarm.tolerance import (
     check_tolerances,
+    counted_failures,
     proven_tolerances,
-    tolerated_failures,
-    with_tolerated,
+    with_counted_failures,
 )
 from swarm.tools.findings_checks import read_prowler_file
 from swarm.tools.scope import (
@@ -939,13 +939,13 @@ class AuditFlow:
     def _check_evidence_for_gate_2(self) -> None:
         # Counted again from the records; no override waives it.
         papers = self.effective_working_papers()
-        blocks = [f for f in (papers.findings if papers else []) if f.tolerated]
+        blocks = [f for f in (papers.findings if papers else []) if f.counted_failures]
         tolerances = self._proven_tolerances() if blocks else {}
         wrong = [
             f.control_id
             for f in blocks
-            if f.tolerated
-            != tolerated_failures(f, tolerances.get(f.control_id), self.session_id)
+            if f.counted_failures
+            != counted_failures(f, tolerances.get(f.control_id), self.session_id)
         ]
         if wrong:
             raise UnverifiedEvidenceError(
@@ -1787,7 +1787,7 @@ class AuditFlow:
                 qa_output = adapter.get(qa_task).pydantic
                 artifact = artifact_from(adapter)
                 if phase == 2 and artifact is not None:
-                    artifact = with_tolerated(
+                    artifact = with_counted_failures(
                         artifact, self._proven_tolerances(), self.session_id
                     )
             except Exception as exc:

@@ -562,8 +562,10 @@ def lint_distortion_traps(
     # Trap 3: Design-vs-Operating Confusion (PCAOB AS 2201 / IIA 14.3)
     if finding.toe_conclusion == OperatingConclusion.EFFECTIVE:
         basis = (finding.toe_basis or "").strip()
-        # Code writes the size of the population into a tolerated finding.
-        is_snapshot = (finding.items_tested in (None, 1) or finding.tolerated) and (
+        # Code writes the size of the population into a finding with counted failures.
+        is_snapshot = (
+            finding.items_tested in (None, 1) or finding.counted_failures
+        ) and (
             control is None
             or control.nature == ControlNature.AUTOMATED
             or (
@@ -795,7 +797,7 @@ def lint_working_papers(
                 dev_rate > tolerable_deviation_rate
                 and f.toe_conclusion == OperatingConclusion.EFFECTIVE
                 and not (
-                    f.tolerated
+                    f.counted_failures
                     and ctrl
                     and ctrl.tolerance
                     and within_limit(ctrl.tolerance, f.exceptions_noted, f.items_tested)

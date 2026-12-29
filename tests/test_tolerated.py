@@ -112,7 +112,7 @@ def test_papers_sealed_before_the_block_existed():
     }
     assert changed_since_approval([approval], {"working_papers": papers}) == []
     for text in (papers.model_dump_json(), json.dumps(papers.model_json_schema())):
-        assert "tolerated" not in text
+        assert "counted_failures" not in text
 
 
 @pytest.mark.parametrize("failed", [0, 1])
@@ -125,7 +125,7 @@ def test_without_a_tolerance_nothing_changes(failed):
 def test_block_has_the_numbers_of_the_record():
     flow = _flow(_finding(_users(), exceptions_noted=0, items_tested=2))
     finding = _drafted(flow)
-    assert finding.tolerated.model_dump() == ONE_OF_20
+    assert finding.counted_failures.model_dump() == ONE_OF_20
     assert (finding.exceptions_noted, finding.items_tested) == (1, 20)
     assert finding.result == "No exception"
     # Shown, not accepted: the evidence check refuses the pass.
@@ -153,9 +153,9 @@ def test_block_has_the_numbers_of_the_record():
     ],
 )
 def test_a_block_from_the_model_is_not_kept(record, context):
-    forged = {"tolerated": ONE_OF_20, "exceptions_noted": 1, "items_tested": 20}
+    forged = {"counted_failures": ONE_OF_20, "exceptions_noted": 1, "items_tested": 20}
     finding = _drafted(_flow(_finding(_users(**record), **forged), context=context))
-    assert finding.tolerated is None
+    assert finding.counted_failures is None
     # Its own number stays, and is an exception without the block.
     assert (finding.result, finding.exceptions_noted) == ("Exception", 1)
     AuditFindingSchema.model_validate(finding.model_dump())
@@ -183,7 +183,7 @@ def test_quoting_one_good_member_does_not_pass_the_others(
 ):
     monkeypatch.setenv("AUDIT_STRICT_LINTER", strict)
     flow = _flow(_finding(record(), exact_quote_from_evidence=quote), **tolerance)
-    assert _drafted(flow).tolerated.model_dump() == ONE_OF_20
+    assert _drafted(flow).counted_failures.model_dump() == ONE_OF_20
     reason = "the 'No exception' has 1 of 20 failures, within the limit of 5%"
     assert flow.unsupported_passes() == {"CTRL-01": reason}
     assert flow.state.status == "QA_REJECTED_PHASE_2"
@@ -215,7 +215,7 @@ def test_one_good_member_without_a_tolerance(record, quote, tolerance):
         {},
         {"exact_quote_from_evidence": '"UserName": "u7",\n      "MFA_Enabled": "Yes"'},
         {"toe_conclusion": "Effective"},
-        {"tolerated": ONE_OF_20, "exceptions_noted": 1},
+        {"counted_failures": ONE_OF_20, "exceptions_noted": 1},
     ],
 )
 def test_more_failures_than_the_limit_are_an_exception(fields):
@@ -223,7 +223,7 @@ def test_more_failures_than_the_limit_are_an_exception(fields):
     quote = {"exact_quote_from_evidence": '"without_mfa": 2'}
     flow = _flow(_finding(_users(2), **quote | fields))
     finding = _drafted(flow)
-    assert (finding.result, finding.tolerated) == ("Exception", None)
+    assert (finding.result, finding.counted_failures) == ("Exception", None)
     assert (finding.exceptions_noted, finding.items_tested) == (2, 20)
     assert finding.preliminary_deficiency is True
     AuditFindingSchema.model_validate(finding.model_dump())
@@ -239,9 +239,9 @@ def test_more_failures_than_the_limit_are_an_exception(fields):
 
 
 def test_forged_numbers_are_replaced():
-    forged = {"tolerated": ONE_OF_20 | {"failed": 3}, "exceptions_noted": 3}
+    forged = {"counted_failures": ONE_OF_20 | {"failed": 3}, "exceptions_noted": 3}
     finding = _drafted(_flow(_finding(_users(), **forged)))
-    assert finding.tolerated.model_dump() == ONE_OF_20
+    assert finding.counted_failures.model_dump() == ONE_OF_20
     assert finding.exceptions_noted == 1
 
 
@@ -260,7 +260,7 @@ def test_gate_2_counts_again(change, refused):
     flow = _flow(_finding(_users()))
     if change == "block":
         finding = _drafted(flow)
-        finding.tolerated.total = 40
+        finding.counted_failures.total = 40
     flow.override_qa_rejection(2, "Lea", "Accepted: within the policy")
     approve_earlier_gates(flow, 2)
     if change == "record":
@@ -277,7 +277,7 @@ def test_gate_2_counts_again(change, refused):
 def test_schema_needs_the_real_number():
     for wrong in ({"exceptions_noted": 2}, {"exceptions_noted": None}):
         with pytest.raises(ValidationError):
-            _finding("v", tolerated=ONE_OF_20, **wrong)
+            _finding("v", counted_failures=ONE_OF_20, **wrong)
     with pytest.raises(ValidationError):
         _finding("v", exceptions_noted=1, result="No exception")
 
@@ -288,7 +288,7 @@ def test_linters_use_the_limit(percent, rule):
     racm.risks[0].controls[0].tolerance = Tolerance(
         max_failed_percent=percent, basis=BASIS, measure="iam_users_without_mfa"
     )
-    fields = {"tolerated": ONE_OF_20, "exceptions_noted": 1, "items_tested": 20}
+    fields = {"counted_failures": ONE_OF_20, "exceptions_noted": 1, "items_tested": 20}
     finding = _finding("v", toe_conclusion="Effective", **fields)
     report = linters.lint_working_papers(
         WorkingPaperSchema(theme="IAM", findings=[finding]),
@@ -314,7 +314,7 @@ def test_a_withdrawn_pass_has_no_block():
     )
     flow.state.business_context = "Fintech"
     [finding] = flow.effective_working_papers().findings
-    assert (finding.result, finding.tolerated) == ("Exception", None)
+    assert (finding.result, finding.counted_failures) == ("Exception", None)
     assert finding.exceptions_noted == 1
     assert finding.preliminary_deficiency is True
     AuditFindingSchema.model_validate(finding.model_dump())
