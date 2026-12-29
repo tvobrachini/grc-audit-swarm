@@ -251,6 +251,14 @@ const BADGE_CONFIG: Record<
       "The entry at the separately anchored position no longer matches the " +
       "anchored hash: the trail was cut back and extended, or rewritten.",
   },
+  anchor_unreadable: {
+    label: "Trail not checked (anchor unreadable)",
+    icon: ShieldQuestion,
+    color: "text-amber-400 border-amber-700/40 bg-amber-900/10",
+    tooltip:
+      "The separately stored anchor cannot be read, so it is not known whether " +
+      "entries were removed from the end.",
+  },
   unkeyed: {
     label: "Trail unkeyed",
     icon: ShieldAlert,
@@ -314,8 +322,15 @@ function VerificationBadge({ verification }: { verification: TrailVerification }
       <div>
         <p className="font-semibold">{cfg.label}</p>
         <p className="mt-0.5 text-[11px] opacity-80">{cfg.tooltip}</p>
-        {verification.status === "approval_missing" && (
+        {["approval_missing", "anchor_unreadable"].includes(verification.status) && (
           <p className="mt-0.5 text-[11px] opacity-80">{verification.detail}</p>
+        )}
+        {/* A new audit is anchored when it is created, so this is an exception. */}
+        {verification.ok && !verification.anchored && verification.entries > 0 && (
+          <p className="mt-0.5 text-[11px] opacity-80">
+            Not anchored: there is no separately stored anchor to compare with, so
+            entries removed from the end would not be noticed.
+          </p>
         )}
         {verification.first_broken_index != null && (
           <p className="mt-0.5 text-[11px] opacity-80">

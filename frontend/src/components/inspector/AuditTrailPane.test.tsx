@@ -153,6 +153,34 @@ describe("AuditTrailPane", () => {
     expect(screen.getByText(detail)).toBeInTheDocument();
   });
 
+  it("shows an unreadable anchor in amber, with what to do", () => {
+    const detail = "The trail anchor file trail_anchors.json cannot be opened.";
+    render(
+      <AuditTrailPane
+        session={makeSession({
+          trail_verification: verification({ status: "anchor_unreadable", detail }),
+        })}
+      />
+    );
+    const label = screen.getByText("Trail not checked (anchor unreadable)");
+    expect(label.closest("[title]")).toHaveClass("text-amber-400");
+    expect(screen.getByText(detail)).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ status: "ok", ok: true, anchored: false }, true],
+    [{ status: "ok", ok: true, anchored: true }, false],
+    [{ status: "ok", ok: true, anchored: false, entries: 0 }, false],
+    [{ status: "legacy_unchained", anchored: false }, false],
+  ])("says that an intact trail is not anchored: %o", (fields, shown) => {
+    render(
+      <AuditTrailPane
+        session={makeSession({ trail_verification: verification(fields) })}
+      />
+    );
+    expect(screen.queryAllByText(/^Not anchored:/)).toHaveLength(shown ? 1 : 0);
+  });
+
   it("renders an 'anchor_mismatch' badge", () => {
     const session = makeSession({
       trail_verification: verification({ status: "anchor_mismatch" }),

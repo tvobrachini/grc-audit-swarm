@@ -124,7 +124,8 @@ class ReturnForReworkRequest(BaseModel):
 class TrailVerification(BaseModel):
     """Result of recomputing the approval trail's hash chain.
 
-    ``status``: ok | legacy_unchained | broken | truncated | unkeyed |
+    ``status``: ok | legacy_unchained | broken | truncated | anchor_mismatch |
+    anchor_unreadable | unkeyed |
     key_unavailable | artifact_changed | decision_changed | approval_missing.
     ``ok`` is true only for ``ok``.
     """
