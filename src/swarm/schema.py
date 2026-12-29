@@ -413,6 +413,13 @@ class CountedFailures(BaseModel):
     limit: str
     above_limit: bool
 
+    @property
+    def text(self) -> str:
+        return (
+            f"{self.failed} of {self.total} failures, "
+            f"{'more than' if self.above_limit else 'within'} the limit of {self.limit}"
+        )
+
 
 def _readable_counted_failures(value: Any) -> CountedFailures | None:
     try:

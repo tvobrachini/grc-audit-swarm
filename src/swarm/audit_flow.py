@@ -1401,8 +1401,7 @@ class AuditFlow:
                 f"{', '.join(unsupported)}."
             )
             above = [
-                f"{f.control_id}: {block.failed} of {block.total} failures, above the "
-                f"limit of {block.limit}"
+                f"{f.control_id}: {block.text}"
                 for f in getattr(artifact, "findings", [])
                 if (block := f.counted_failures) and block.above_limit
             ]

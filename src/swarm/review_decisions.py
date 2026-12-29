@@ -696,6 +696,8 @@ class FindingView(BaseModel):
     scope_limitation: DecisionRef | None = None
     differs_from_draft: bool = False
     review_required_for_gate_2: bool = False
+    # The failures that code counted in the cited record, with the limit.
+    counted_failures: str | None = None
 
 
 class Classification(BaseModel):
@@ -807,6 +809,7 @@ def _finding_views(
                 review_required_for_gate_2=policy.finding_needs_review(
                     draft.result, keys.get(f.control_id)
                 ),
+                counted_failures=f.counted_failures and f.counted_failures.text,
             )
         )
     return views

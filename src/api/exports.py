@@ -391,6 +391,10 @@ def _draft_text(view: FindingView) -> str:
     )
 
 
+# After "Exceptions Noted", only in papers with counted failures: others export as
+# before.
+_COUNTED_HEADER = "Failures and Tolerance"
+
 RACM_CROSSWALK_HEADERS = [
     "Risk ID",
     "Regulatory Mapping",
@@ -428,6 +432,17 @@ def working_papers_xlsx(
     sources = identity_sources(view)
     mixed = len(sources) > 1
     headers = list(WORKING_PAPER_HEADERS)
+    crosswalk_headers = list(RACM_CROSSWALK_HEADERS)
+    any_counted = any(f.counted_failures for f in papers.findings)
+    if any_counted:
+        for names in (headers, crosswalk_headers):
+            names.insert(names.index("Exceptions Noted") + 1, _COUNTED_HEADER)
+
+    def counted(f: AuditFindingSchema) -> list[str]:
+        if not any_counted:
+            return []
+        return [f.counted_failures.text if f.counted_failures else ""]
+
     if sources == {"authenticated"}:
         headers[headers.index("Reviewed By (declared)")] = "Reviewed By (authenticated)"
     elif mixed:
@@ -459,6 +474,7 @@ def working_papers_xlsx(
                 toe_basis,
                 _text(f.items_tested),
                 _text(f.exceptions_noted),
+                *counted(f),
                 _result_text(record or f),
                 _yes_no(
                     record.preliminary_deficiency
@@ -521,6 +537,12 @@ def working_papers_xlsx(
         "a reviewer's challenge withdrew a conclusion (the draft is then shown "
         "under 'AI Draft'). " + identity_note(sources),
     ]
+    if any_counted:
+        notes.append(
+            f"{_COUNTED_HEADER} is counted by code in the cited record of a 'No "
+            "exception' and compared with the tolerance of the control. It stays "
+            "when a supervisor accepts the pass or a reviewer withdraws it."
+        )
     if any(f.legacy_severity for f in papers.findings):
         notes.append(
             "Legacy Severity: these findings were recorded before ToD/ToE "
@@ -556,12 +578,13 @@ def working_papers_xlsx(
                     _text(tp.sample_size) if tp else "",
                     _text(f.items_tested),
                     _text(f.exceptions_noted),
+                    *counted(f),
                     record.tod_conclusion if record else _text(f.tod_conclusion),
                     record.toe_conclusion if record else _text(f.toe_conclusion),
                     _result_text(record or f),
                 ]
             )
-        _write_sheet(wb, "RACM Crosswalk", RACM_CROSSWALK_HEADERS, crosswalk_rows)
+        _write_sheet(wb, "RACM Crosswalk", crosswalk_headers, crosswalk_rows)
     _write_sheet(
         wb,
         "Export Info",

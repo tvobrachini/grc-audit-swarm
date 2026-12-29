@@ -134,6 +134,9 @@ export interface FindingView {
   scope_limitation: DecisionRef | null;
   differs_from_draft: boolean;
   review_required_for_gate_2: boolean;
+  /** "2 of 20 failures, more than the limit of 5%": what code counted for a
+   * control with a tolerance. Absent on older servers. */
+  counted_failures?: string | null;
 }
 
 export interface Classification {
