@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from swarm.schema import (
+    DeficiencyEvaluationSetSchema,
     DeficiencyScale,
     DesignConclusion,
     FindingResult,
@@ -408,7 +409,17 @@ def previous_draft_texts(phase: int, artifact: Any) -> dict[str, str]:
         draft = artifact.model_dump_json(exclude_none=True)
         return {"racm_drafting_task": _draft_text(_KEEP_DRAFT + _KEEP_RISKS, draft)}
     instruction = _KEEP_DRAFT + _FOLLOW_CONTEXT
-    return {
+    drafts = {
         "drafting_task": _draft_text(instruction, artifact.detailed_report),
         "executive_summary_task": _draft_text(instruction, artifact.executive_summary),
     }
+    if artifact.deficiency_scale is not None:
+        # In the form in which the model writes it. Nothing in its context is rewritten.
+        evaluation = DeficiencyEvaluationSetSchema(
+            deficiency_scale=artifact.deficiency_scale,
+            evaluations=artifact.deficiency_evaluations,
+        )
+        drafts["deficiency_evaluation_task"] = _draft_text(
+            _KEEP_DRAFT, evaluation.model_dump_json()
+        )
+    return drafts
