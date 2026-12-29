@@ -286,7 +286,7 @@ class TestDeficiencyScale:
         assert "ICFR deficiency scale" in guidance
         assert (
             "which financial data or dependent controls the gap can affect, whether "
-            "that access was evidenced, and which tested control, if any, mitigates it"
+            "that was evidenced, and which tested control, if any, mitigates it"
         ) in guidance
         assert "say which classification each answer would give" in guidance
         assert guidance.endswith("Still propose one classification.")
