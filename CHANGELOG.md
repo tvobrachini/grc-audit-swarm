@@ -73,6 +73,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **Rules for the Executive Summary**
 - The prompt of the summary writer now has rules for the points on which summaries were rejected: mention every deficiency with its proposed classification, state only what was read, keep the exact term for what was tested, and use SOX terms only where the report does. In rehearsals, summaries were rejected for claims wider than the evidence, such as "no lasting record" for a CloudTrail read that returned no trail.
+- It is also told to say briefly when the report says that a proposed classification depends on something that was not evidenced. The QA review is told to reject a summary that leaves this out.
 
 **Reasons for a SOX classification**
 - For SOX / ICFR scopes, the deficiency evaluation is told to state what decides between Control Deficiency and Significant Deficiency: the financial data or dependent controls that the gap can affect, whether that was evidenced, and the tested control, if any, that mitigates it. If a deciding fact was not evidenced, it names the fact and the classification that each answer would give, and still proposes one. No rating criteria were added, and the text for other scopes is the same.
@@ -109,6 +110,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **The automatic retry keeps its previous draft**
 - After a QA rejection in Planning or Reporting, the automatic retry now sees the draft that was rejected and is told to change only what the rejection names and what must change with it. Before, it wrote everything again, and most objections in second reviews were about newly written text. An error that the first review missed now stays in the text (see docs/LIMITATIONS.md).
+- In Reporting the deficiency evaluation is shown its previous version too. Before, the retry wrote it again without it, and in a rehearsal two limitations that it had stated were lost.
 - Fieldwork, a retry or rework started by a person, and drafting with Ollama or Groq work as before.
 
 **Evaluation answer key v1.2.0**
