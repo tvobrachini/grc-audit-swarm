@@ -90,6 +90,10 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - AWS evidence records now also say when their collection was complete. Records without a collection status (older AWS records, demo data) are treated as before.
 - Partial and failed collection is shown on the findings board, in the weak-evidence summary at Gate 3, in `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json`. `report.md` lists passes that the evidence check does not accept in their own section. `POST /api/evidence/verify` returns `collection_status` and `pass_objection` when there is one.
 
+**What Gate 1 shows about a plan**
+- Above the approval button, Gate 1 now names every risk from the Risk Specialist's list that has no control in the plan, and lists all suggestions with the control that holds them. Code compares the risk IDs; no model is asked. Before, a risk could be left out without a word, and suggestions were only in the third tab of a closed control card.
+- For information only: it blocks no approval and is not part of what an approval seals. For plans made before this, the risk list was not stored and Gate 1 says so.
+
 **Tolerance in the RACM (shown only)**
 - A control can have a tolerance: the percentage or number of all IAM users that may be without MFA, or of all S3 buckets that may be public, with the quote that allows it. Code removes one whose quote is not in the scope, the uploaded document or a reviewer's Gate 1 rework note, and the text at Gate 1 says so. It is shown in the plan and in `racm.xlsx` (new columns "Tolerance (shown only)" and "Tolerance Basis"). No check or conclusion uses it, and the planning prompt does not offer it yet. Approvals of existing audits stay valid.
 

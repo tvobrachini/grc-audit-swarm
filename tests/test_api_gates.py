@@ -32,6 +32,7 @@ from api.job_store import get_flow, remove_flow, set_flow
 from swarm import session_manager
 from swarm.audit_flow import AuditFlow
 from swarm.state.repository import FlowRepository
+from swarm.trail import artifact_digest
 
 AUTH = {"Authorization": "Bearer test-token"}
 DEL = {"deleted_by": "J. Rivera"}  # who deletes a draft (required)
@@ -94,6 +95,29 @@ def _approve(client, sid, gate=1, human="alice"):
         headers=AUTH,
         json={"gate_number": gate, "human_id": human},
     )
+
+
+@pytest.mark.parametrize("cache", [True, False])
+def test_detail_names_a_risk_left_out_of_the_plan(client, executor, cache):
+    sid = _new_session("WAITING_HUMAN_GATE_1", racm=False)
+    flow = get_flow(sid)
+    flow.state.racm_plan = make_racm()
+    flow.state.listed_risks = {"RISK-01": "Buckets", "RISK-02": "Late detection"}
+    FlowRepository().save(sid, flow)
+    if not cache:
+        remove_flow(sid)
+    detail = client.get(f"/api/sessions/{sid}", headers=AUTH).json()
+    assert detail["plan_notes"] == {
+        "risks_without_control": [{"id": "RISK-02", "text": "Late detection"}],
+        "risk_list_known": True,
+        "suggestions": [],
+    }
+    # It blocks nothing, also after a reload, and is not in what is sealed.
+    assert _approve(client, sid).status_code == 200
+    entry = client.get(f"/api/sessions/{sid}", headers=AUTH).json()["approval_trail"][
+        -1
+    ]
+    assert entry["artifact_digest"] == artifact_digest(make_racm())
 
 
 class TestApproveIdempotency:
