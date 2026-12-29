@@ -41,7 +41,7 @@ interface Control {
     max_failed_percent?: number | null;
     max_failed_count?: number | null;
     basis: string;
-    population: string;
+    measure: string;
   };
 }
 
@@ -93,9 +93,9 @@ function Chip({
   );
 }
 
-const POPULATION_NAME: Record<string, string> = {
-  all_iam_users: "IAM users",
-  all_s3_buckets: "S3 buckets",
+const MEASURE_TEXT: Record<string, string> = {
+  iam_users_without_mfa: "IAM users may be without MFA",
+  public_s3_buckets: "S3 buckets may be public",
 };
 
 const RATING_COLOR: Record<string, string> = {
@@ -213,7 +213,7 @@ function ControlCard({ control, planChecked }: { control: Control; planChecked: 
                   control.tolerance.max_failed_percent != null
                     ? `${control.tolerance.max_failed_percent}%`
                     : control.tolerance.max_failed_count
-                } of all ${POPULATION_NAME[control.tolerance.population] ?? "members"} may fail`}
+                } of all ${MEASURE_TEXT[control.tolerance.measure] ?? "members may fail"}`}
               </p>
               <p>
                 <span className="text-[var(--color-text-muted)]">Basis: </span>

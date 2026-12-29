@@ -68,7 +68,7 @@ def _flow(finding, tolerance=True, context=f"Policy: {BASIS}."):
     flow.state.racm_plan = make_racm()
     if tolerance:
         flow.state.racm_plan.risks[0].controls[0].tolerance = Tolerance(
-            max_failed_percent=5, basis=BASIS, population="all_iam_users"
+            max_failed_percent=5, basis=BASIS, measure="iam_users_without_mfa"
         )
     papers = WorkingPaperSchema(theme="IAM", findings=[finding])
     run_phase(flow, 2, [crew_result(2, APPROVED, papers)] * 2)
@@ -151,8 +151,8 @@ def test_forged_numbers_are_replaced():
 def test_other_record_has_no_counts():
     record = EvidenceAssuranceProtocol.register_evidence("{}", "x", metadata={})
     for vault_id in (record["vault_id"], "gone", ""):
-        assert population_counts(vault_id, "all_iam_users") is None
-    assert population_counts(_users(), "all_s3_buckets") is None
+        assert population_counts(vault_id, "iam_users_without_mfa") is None
+    assert population_counts(_users(), "public_s3_buckets") is None
 
 
 @pytest.mark.parametrize(
@@ -189,7 +189,7 @@ def test_schema_needs_the_real_number():
 def test_linters_use_the_limit(percent, rule):
     racm = make_racm()
     racm.risks[0].controls[0].tolerance = Tolerance(
-        max_failed_percent=percent, basis=BASIS, population="all_iam_users"
+        max_failed_percent=percent, basis=BASIS, measure="iam_users_without_mfa"
     )
     fields = {"tolerated": ONE_OF_20, "exceptions_noted": 1, "items_tested": 20}
     finding = _finding("v", toe_conclusion="Effective", **fields)

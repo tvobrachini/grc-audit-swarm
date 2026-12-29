@@ -1741,14 +1741,14 @@ def _aws_failures(tool: str, payload: str, complete: bool) -> str | None:
     return ", ".join(texts) if texts or complete else None
 
 
-# Population -> the tool that lists all of it, the list, its number in the Summary,
+# Measure -> the tool that lists all of it, the list, its number in the Summary,
 # the field that was tested, and the value that fails and the one that passes.
 _POPULATION_RECORDS = {
-    "all_iam_users": (
+    "iam_users_without_mfa": (
         "list_iam_users_with_mfa",
         *("Users", "users", "MFA_Enabled", "No", "Yes"),
     ),
-    "all_s3_buckets": (
+    "public_s3_buckets": (
         "list_public_s3_buckets",
         *("Buckets", "buckets", "Verdict", "PUBLIC", "NOT_PUBLIC"),
     ),
@@ -1756,14 +1756,12 @@ _POPULATION_RECORDS = {
 
 
 def population_counts(
-    vault_id: str, population: str, *, session_id: str | None = None
+    vault_id: str, measure: str, *, session_id: str | None = None
 ) -> tuple[int, int] | None:
     """(failed, total) of a whole population from its record, or None unless the
     record verifies, was collected in full and has a result for every member."""
     try:
-        tool, list_key, total_key, field, fails, passes = _POPULATION_RECORDS[
-            population
-        ]
+        tool, list_key, total_key, field, fails, passes = _POPULATION_RECORDS[measure]
         verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
         if verified is None:
             return None

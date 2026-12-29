@@ -199,22 +199,15 @@ class ControlTesting(BaseModel):
     )
 
 
-def _known_population(value: Any) -> Any:
-    return value if value in ("all_iam_users", "all_s3_buckets") else "part"
-
-
 class Tolerance(BaseModel):
-    """How many members of a whole population may fail; see swarm.tolerance."""
+    """How many of all users or buckets may fail a test; see swarm.tolerance."""
 
     max_failed_percent: float | None = Field(default=None, gt=0, lt=100)
     max_failed_count: int | None = Field(default=None, ge=1)
     # The words of the scope, the document or the reviewer that allow it.
     basis: str
-    # "part": any other population. Code drops such a tolerance.
-    population: Annotated[
-        Literal["all_iam_users", "all_s3_buckets", "part"],
-        BeforeValidator(_known_population),
-    ]
+    # What fails, not only of whom: the numbers of a record are about one thing.
+    measure: Literal["iam_users_without_mfa", "public_s3_buckets"]
 
     @model_validator(mode="after")
     def _one_limit(self) -> Tolerance:

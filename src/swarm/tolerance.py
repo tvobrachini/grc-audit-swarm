@@ -1,6 +1,6 @@
-"""The tolerance of a control ("at most 5% of all IAM users may fail"): its text,
-the check that its basis was written by a person and not by a model, and the
-failures in the evidence that it covers.
+"""The tolerance of a control ("at most 5% of all IAM users may be without
+MFA"): its text, the check that its basis was written by a person and not by a
+model, and the failures in the evidence that it covers.
 
 It accepts nothing: ``evidence.pass_objection`` refuses a pass with such failures.
 """
@@ -8,7 +8,7 @@ It accepts nothing: ``evidence.pass_objection`` refuses a pass with such failure
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -23,7 +23,10 @@ from swarm.schema import (
     WorkingPaperSchema,
 )
 
-_POPULATION_NAMES = {"all_iam_users": "IAM users", "all_s3_buckets": "S3 buckets"}
+_MEASURES = {
+    "iam_users_without_mfa": ("IAM users", "without MFA"),
+    "public_s3_buckets": ("S3 buckets", "public"),
+}
 _MIN_BASIS_LENGTH = 15
 # How api.scope_document marks an uploaded document in the business context. No
 # text of the document can hold these markers.
@@ -38,60 +41,82 @@ _NUMBER_RE = re.compile(
     rf"(?!\d|[.,]\d)({_PERCENT})?"
 )
 
-# What makes a number something else than a plain count: a percentage, a range, a
-# fraction, an ID or thousands. For a count, a doubt drops the tolerance.
-_SHARE = r"(?i:[%％‰]|per[ -]?cent|pct)"
+# A plain count: the number, directly followed by what is counted or at the end of
+# its sentence.
 _JOINED = "[-\u2010-\u2015\u2212/'’]"
-_NOT_COUNT_AFTER = (
-    rf"(?: ?\([^)]*\))? ?(?:{_JOINED}|{_SHARE}|(?i:k\b|thousand|hundred|million))"
+_COUNTED = {
+    "iam_users_without_mfa": r"(?:(?:IAM )?users?|accounts?|exceptions?|failures?)",
+    "public_s3_buckets": r"(?:(?:S3 )?buckets?|exceptions?|failures?)",
+}
+# Words that make it a share even so.
+_SHARE_RE = re.compile(
+    r"[%％‰]|per[ -]?cent|\b(?:pct|per|every|each|ratio|dozen|hundred|thousand|million)",
+    re.IGNORECASE,
 )
+_SENTENCE_END_RE = re.compile(r"[.;!?](?= \W*[A-Z\d]|$)")
 
 
 def _limit_text(tolerance: Tolerance) -> str:
     percent = tolerance.max_failed_percent
-    return str(tolerance.max_failed_count) if percent is None else f"{percent:g}%"
+    if percent is None:
+        return str(tolerance.max_failed_count)
+    return f"{Decimal(str(percent)).normalize():f}%"
 
 
 def tolerance_text(tolerance: Tolerance) -> str:
-    limit = _limit_text(tolerance)
-    name = _POPULATION_NAMES.get(tolerance.population, "part of a population")
-    return f"At most {limit} of all {name} may fail"
+    members, failure = _MEASURES[tolerance.measure]
+    return f"At most {_limit_text(tolerance)} of all {members} may be {failure}"
 
 
-def _states_limit(tolerance: Tolerance) -> bool:
-    """Whether the basis has the number: of a percentage, also what must pass."""
-    percent = tolerance.max_failed_percent
-    basis = " ".join(tolerance.basis.split())
-    if percent is None:
-        if re.search(_SHARE, basis):
-            return False
-        wanted = {Decimal(tolerance.max_failed_count or 0)}
-    else:
-        wanted = {Decimal(str(percent)), 100 - Decimal(str(percent))}
-    for found in _NUMBER_RE.finditer(basis):
-        whole, number, sign = found.groups(default="")
-        if percent is None:
-            before, after = basis[: found.start()], basis[found.end() :]
-            if re.search(_JOINED + "$", before) or re.match(_NOT_COUNT_AFTER, after):
-                continue
-        elif not sign:
-            continue
-        if Decimal(re.sub("[., ]", "", whole) or number.replace(",", ".")) in wanted:
-            return True
-    return False
+def _states_percent(percent: float, basis: str) -> bool:
+    """Whether the basis has the percentage that may fail, or that must pass."""
+    wanted = {Decimal(str(percent)), 100 - Decimal(str(percent))}
+    return any(
+        sign and not whole and Decimal(number.replace(",", ".")) in wanted
+        for whole, number, sign in _NUMBER_RE.findall(basis)
+    )
 
 
-def _holds(text: str, basis: str) -> bool:
-    """Whether the text has the basis, not cut out of a word or a number."""
-    return bool(
-        re.search(
-            r"(?<!\w)(?<!\d[.,])(?!(?<=\d )\d{3}(?!\d))"
-            + rf"(?!(?<={_JOINED})\d)"
-            + re.escape(basis)
-            + r"(?!\w|[.,]\d)"
-            + rf"(?!(?<=\d)(?: \d{{3}}(?!\d)|{_NOT_COUNT_AFTER}))",
-            text,
-        )
+def _states_count(tolerance: Tolerance, sentence: str) -> bool:
+    """Whether the sentence has the count, and no other number or share: "5 users
+    per 100" is not 5. A correct one can be refused, a wrong one must not pass."""
+    counted = _COUNTED[tolerance.measure]
+    sentence = re.sub(r"\bS3 (?=buckets?\b)", "", sentence)
+    found = re.search(
+        rf"(?<![\w.,])(?<!{_JOINED})([1-9]\d{{0,2}}(?:[., ]\d{{3}})+|\d+)"
+        rf"(?= (?i:{counted})\b|[.;!?]?$)",
+        sentence,
+    )
+    if not found or _SHARE_RE.search(sentence):
+        return False
+    others = sentence[: found.start()] + sentence[found.end() :]
+    return not re.search(r"\d", others) and (
+        int(re.sub("[., ]", "", found[1])) == tolerance.max_failed_count
+    )
+
+
+def _places(text: str, basis: str) -> Iterable[str]:
+    """The sentence around each place where the text has the basis, not cut out of
+    a word or a number."""
+    ends = [0, *(m.end() for m in _SENTENCE_END_RE.finditer(text)), len(text)]
+    for place in re.finditer(
+        r"(?<!\w)(?<!\d[.,])(?!(?<=\d )\d{3}(?!\d))"
+        + rf"(?!(?<={_JOINED})\d)"
+        + re.escape(basis)
+        + r"(?!\w|[.,]\d)",
+        text,
+    ):
+        first = max(end for end in ends if end <= place.start())
+        last = min(end for end in ends if end >= place.end())
+        yield text[first:last].strip()
+
+
+def _proves(tolerance: Tolerance, text: str, basis: str) -> bool:
+    if tolerance.max_failed_percent is not None:
+        return _states_percent(tolerance.max_failed_percent, basis)
+    # The number has to be in the quote; what it means can be next to it.
+    return bool(re.search(r"\d", re.sub("S3", "", basis))) and any(
+        _states_count(tolerance, sentence) for sentence in _places(text, basis)
     )
 
 
@@ -130,7 +155,7 @@ def check_tolerances(
     the reviewer at Gate 1 has to know ("" without a tolerance).
 
     Code cannot tell whether the basis is about this control, nor whether the
-    control covers the whole population: that is the reviewer's judgement.
+    control covers all users or buckets: that is the reviewer's judgement.
     """
     sources = [
         (name, " ".join(text.split()))
@@ -144,22 +169,21 @@ def check_tolerances(
                 dropped.append(f"{control.control_id} (it cannot be read)")
             continue
         basis = " ".join(tolerance.basis.split())
-        found = [i for i, (_, text) in enumerate(sources) if _holds(text, basis)]
-        if tolerance.population not in _POPULATION_NAMES:
-            reason = "it covers only part of a population"
-        elif len(basis) < _MIN_BASIS_LENGTH or not found:
+        found = [i for i, (_, text) in enumerate(sources) if any(_places(text, basis))]
+        proven = [i for i in found if _proves(tolerance, sources[i][1], basis)]
+        if len(basis) < _MIN_BASIS_LENGTH or not found:
             reason = (
                 "its basis was not found in the scope, the uploaded document or a "
                 "reviewer's rework note"
             )
-        elif not _states_limit(tolerance):
+        elif not proven:
             reason = "its basis does not state the limit"
         elif (tolerance.max_failed_percent or 0) > 50:
             # "at least 95% must have MFA" drafted as "95% may fail".
             reason = "more than 50% may fail"
         else:
-            name = sources[found[-1]][0]
-            if any(n.startswith(_NOTE) for n, _ in sources[found[-1] + 1 :]):
+            name = sources[proven[-1]][0]
+            if any(n.startswith(_NOTE) for n, _ in sources[proven[-1] + 1 :]):
                 name += (
                     ". A later Gate 1 note exists: check that it does not withdraw it"
                 )
@@ -206,7 +230,7 @@ def tolerated_failures(
     if tolerance is None:
         return None
     counts = population_counts(
-        finding.vault_id_reference, tolerance.population, session_id=session_id
+        finding.vault_id_reference, tolerance.measure, session_id=session_id
     )
     if counts is None or counts[0] == 0 or not within_limit(tolerance, *counts):
         return None
