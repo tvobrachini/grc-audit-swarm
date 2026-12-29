@@ -1,7 +1,12 @@
 """Gate 1 names the risks that got no control, and lists the suggestions."""
 
+from unittest.mock import patch
+
 import pytest
 from flow_builders import (  # type: ignore[import-not-found]
+    APPROVED,
+    crew_result,
+    make_flow,
     make_racm,
 )
 
@@ -114,3 +119,15 @@ def test_a_suggestion_in_other_words_is_shown_in_full(text, shown):
 
 def test_no_plan_no_notes():
     assert plan_notes(None, {"RISK-01": "Public buckets"}) is None
+
+
+def test_planning_goes_on_without_a_risk_list():
+    result = crew_result(1, APPROVED, make_racm())
+    result.tasks_output = [t for t in result.tasks_output if t.name != "weighting_task"]
+    flow = make_flow(1)
+    with patch("swarm.audit_flow.PlanningCrew") as crew:
+        crew.return_value.crew.return_value.kickoff.return_value = result
+        flow.generate_planning()
+    assert flow.state.status == "WAITING_HUMAN_GATE_1"
+    notes = plan_notes(flow.state.racm_plan, flow.state.listed_risks)
+    assert notes is not None and not notes.risk_list_known

@@ -1759,7 +1759,11 @@ class AuditFlow:
                 # A retry that is shown its draft keeps that draft's risks and IDs,
                 # not those of the new list, where an ID can be another risk.
                 if phase == 1 and not drafts:
-                    risks = listed_risks(adapter.get("weighting_task").raw)
+                    # Shown only, so a crew without the list (a replay) may go on.
+                    lists = [
+                        t for t in result.tasks_output if t.name == "weighting_task"
+                    ]
+                    risks = listed_risks(lists[-1].raw) if lists else {}
             except Exception as exc:
                 logger.error(
                     "%s %s failed\n%s",
