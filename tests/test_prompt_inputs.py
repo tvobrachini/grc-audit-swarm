@@ -423,13 +423,14 @@ class TestPlanningKnowsTheEvidenceTools:
         assert rules["racm_drafting_task"] == rules["qa_gate_task"]
         rule = rules["qa_gate_task"][0]
         assert "removing access when a person leaves or changes role" in rule
-        assert rule.endswith("These parts count as stated requirements.")
+        assert "stated requirements but set no criterion themselves" in rule
 
     def test_qa_gives_one_fix_that_passes_its_own_checks(self):
         prompt = self._prompts()["qa_gate_task"]
         assert "one fix per objection, not a choice" in prompt
         checks = re.findall(r"^(\d+)\. ", prompt, flags=re.MULTILINE)
         assert f"passes checks {checks[0]}-{checks[-1]} against" in prompt
+        assert prompt.rstrip().endswith("If no check fails, approve it.")
 
     def test_qa_sees_the_scope_it_compares_the_criteria_with(self):
         prompt = self._prompts()["qa_gate_task"]
