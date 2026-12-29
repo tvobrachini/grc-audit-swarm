@@ -14,7 +14,10 @@ from swarm.schema import RiskControlMatrixSchema
 
 # One line of the Risk Specialist's list: "1. RISK-01 | Short title | Likelihood H | ...".
 _LISTED_RE = re.compile(r"[\W\d]*(RISK-\d+)\W*\|\s*([^|]*[^|\s])\s*(?:\||$)", re.I)
-_SUGGESTION_RE = re.compile(r"\W*suggestion\b[^:]{0,40}:\s*", re.I)
+_LISTED_ID_RE = re.compile(r"RISK-\d+\W*\|", re.I)
+_SUGGESTION_RE = re.compile(r"[\W\d]*(?:step\b[\W\d]*)?suggestions?\b", re.I)
+# The wording the planning prompt asks for. Any other is shown in full.
+_USUAL_PREFIX_RE = re.compile(r"^\W*suggestion, not in the scope:[\s*]*", re.I)
 
 
 class PlanNote(BaseModel):
@@ -39,7 +42,11 @@ def listed_risks(text: str) -> dict[str, str]:
         if not re.search(r"\w", line):
             continue
         match = _LISTED_RE.match(line)
-        if match is None or match[1].upper() in risks:
+        if (
+            match is None
+            or len(_LISTED_ID_RE.findall(line)) > 1
+            or _key(match[1]) in map(_key, risks)
+        ):
             return {}
         risks[match[1].upper()] = match[2]
     return risks
@@ -65,7 +72,10 @@ def plan_notes(
         risks_without_control=[n for key, n in risks.items() if key not in covered],
         risk_list_known=bool(listed),
         suggestions=[
-            PlanNote(id=control.control_id, text=step.step_description[match.end() :])
+            PlanNote(
+                id=control.control_id,
+                text=_USUAL_PREFIX_RE.sub("", step.step_description, count=1),
+            )
             for risk in racm.risks
             for control in risk.controls
             for steps in (
@@ -74,6 +84,6 @@ def plan_notes(
                 control.testing_procedures.substantive_testing or [],
             )
             for step in steps
-            if (match := _SUGGESTION_RE.match(step.step_description))
+            if _SUGGESTION_RE.match(step.step_description)
         ],
     )

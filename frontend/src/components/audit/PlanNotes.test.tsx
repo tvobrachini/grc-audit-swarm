@@ -18,7 +18,7 @@ it("lists uncovered risks and suggestions before the approval button", () => {
   const [risk, suggestion] = within(panel()).getAllByRole("listitem");
   expect(risk).toHaveTextContent("RISK-02 Late detection");
   expect(suggestion).toHaveTextContent("CTRL-01 Check MFA Delete");
-  expect(within(panel()).queryByText("Every listed risk has a control.")).toBeNull();
+  expect(within(panel()).queryByText(/^Every risk ID in the list has a control/)).toBeNull();
   const approve = screen.getByRole("button", { name: "Approve & Proceed" });
   expect(panel().compareDocumentPosition(approve)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 });
@@ -26,10 +26,10 @@ it("lists uncovered risks and suggestions before the approval button", () => {
 it("says that every listed risk is covered only if the list is known", () => {
   const none = { risks_without_control: [], suggestions: [] };
   const { unmount } = show({ ...none, risk_list_known: true });
-  expect(within(panel()).getByText("Every listed risk has a control.")).toBeVisible();
+  expect(within(panel()).getByText(/^Every risk ID in the list has a control/)).toBeVisible();
   unmount();
   show({ ...none, risk_list_known: false });
-  expect(within(panel()).queryByText("Every listed risk has a control.")).toBeNull();
+  expect(within(panel()).queryByText(/^Every risk ID in the list has a control/)).toBeNull();
   expect(within(panel()).getByText(/cannot be named here/)).toBeVisible();
 });
 

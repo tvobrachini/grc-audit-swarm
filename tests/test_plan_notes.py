@@ -17,7 +17,7 @@ def _named(racm, listed):
 
 def test_reads_the_risk_list():
     text = (
-        "1. RISK-01 | Public buckets | Likelihood H | Impact H | Rated high.\n\n"
+        "1. RISK-01 | Public buckets | Likelihood H | Impact H | Worse with RISK-02.\n\n"
         " **RISK-02** | Late detection | Likelihood: M\n"
         "- risk-03 | Title only"
     )
@@ -35,6 +35,9 @@ def test_reads_the_risk_list():
         "RISK-01 | A | H\nRisk two: no control stated",
         "RISK-01 | A | H\nRISK-01 | B | H",
         "RISK-01",
+        "RISK-1 | A | H\nRISK-01 | B | H",
+        "RISK-01 | A | H | why. RISK-02 | B | H | why",
+        "RISK-01 | A | H | why\\nRISK-02 | B | H | why",
     ],
 )
 def test_a_list_that_cannot_be_read_in_full_is_not_used(text):
@@ -83,8 +86,30 @@ def test_lists_the_suggestions_of_every_step_list():
     assert notes is not None
     assert [(s.id, s.text) for s in notes.suggestions] == [
         ("CTRL-01", "check MFA Delete: on or off"),
-        ("CTRL-01", "RISK-02 was left out"),
+        ("CTRL-01", "suggestion: RISK-02 was left out"),
     ]
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("**Suggestion, not in the scope:** check X", "check X"),
+        ("4. Suggestion, not in the scope: check X", None),
+        ("Step 4: Suggestion, not in the scope: check X", None),
+        ("Suggestions, not in the scope: check X", None),
+        ("Suggestion, not in the scope. Check X", None),
+        ("Suggestion, not in the scope - check MFA: on", None),
+        ("Suggestion, not in the scope (CIS AWS Benchmark v3.0, 2.1.2): X", None),
+    ],
+)
+def test_a_suggestion_in_other_words_is_shown_in_full(text, shown):
+    racm = make_racm()
+    racm.risks[0].controls[0].testing_procedures.substantive_testing = [
+        ControlTestStep(step_description=text, expected_result="For information")
+    ]
+    notes = plan_notes(racm, None)
+    assert notes is not None
+    assert [s.text for s in notes.suggestions] == [shown or text]
 
 
 def test_no_plan_no_notes():

@@ -91,7 +91,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Partial and failed collection is shown on the findings board, in the weak-evidence summary at Gate 3, in `working-papers.xlsx` (new column "Evidence Collection"), `report.md` and `oscal.json`. `report.md` lists passes that the evidence check does not accept in their own section. `POST /api/evidence/verify` returns `collection_status` and `pass_objection` when there is one.
 
 **What Gate 1 shows about a plan**
-- Above the approval button, Gate 1 now names every risk from the Risk Specialist's list that has no control in the plan, and lists all suggestions with the control that holds them. Code compares the risk IDs; no model is asked. Before, a risk could be left out without a word, and suggestions were only in the third tab of a closed control card.
+- Above the approval button, Gate 1 now names the risks that have no control, from the risk list the plan was drafted from, and lists the suggestions with the control that holds them. Code compares the risk IDs; no model is asked. Before, a risk could be left out without a word, and suggestions were only in the third tab of a closed control card.
 - For information only: it blocks no approval and is not part of what an approval seals. For plans made before this, the risk list was not stored and Gate 1 says so.
 
 **Tolerance in the RACM (shown only)**

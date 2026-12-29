@@ -20,7 +20,11 @@ export function PlanNotes({ notes }: { notes: Notes }) {
             risk that was left out of the plan cannot be named here.
           </p>
         ) : (
-          risks.length === 0 && <p>Every listed risk has a control.</p>
+          <p className="text-[var(--color-text-muted)]">
+            {risks.length === 0 && "Every risk ID in the list has a control. "}
+            Compared by ID with the risk list this plan was drafted from. If the plan was
+            corrected in an automatic retry, risks that came up only then are not compared.
+          </p>
         )}
       </div>
       <div className="space-y-1">
@@ -30,8 +34,8 @@ export function PlanNotes({ notes }: { notes: Notes }) {
         <NoteList items={suggestions} idClass="text-violet-400" />
         <p className="text-[var(--color-text-muted)]">
           {suggestions.length > 0
-            ? "For information: they decide no conclusion. To make one a control, return the plan for rework."
-            : "The plan makes none."}
+            ? "For information: fieldwork is told not to base a conclusion on them. To make one a control, return the plan for rework."
+            : 'No test step starts with "Suggestion".'}
         </p>
       </div>
     </section>
