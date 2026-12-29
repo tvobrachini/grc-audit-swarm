@@ -410,6 +410,10 @@ class TestPlanningKnowsTheEvidenceTools:
         assert rules["racm_drafting_task"] == rules["qa_gate_task"]
         assert "framework chosen for this audit" in rules["qa_gate_task"][0]
 
+    def test_an_area_that_the_theme_names_gets_a_control(self):
+        for name, prompt in self._prompts().items():
+            assert "An area that the theme names, such as" in prompt, name
+
     def test_qa_sees_the_scope_it_compares_the_criteria_with(self):
         prompt = self._prompts()["qa_gate_task"]
         for text in ("AWS S3", "Fintech storing customer data", "CIS AWS"):
