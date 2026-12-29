@@ -201,7 +201,8 @@ def check_tolerances(
     if kept:
         note += (
             f" Tolerance to review: {'; '.join(kept)}. Check that the basis is about "
-            "this control. It is shown only and changes no conclusion."
+            "this control. Counted failures within the limit still need a supervisor's "
+            "override; more than the limit make a pass an Exception."
         )
     if dropped:
         note += f" Tolerance dropped by code: {'; '.join(dropped)}."

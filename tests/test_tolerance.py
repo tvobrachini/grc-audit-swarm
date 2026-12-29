@@ -136,7 +136,9 @@ def _document(text):
 def test_basis_that_is_found(changes, context, note, source):
     flow = _planned(_racm(**changes), context, note)
     assert _tolerance(flow) is not None
-    assert f"CTRL-01 (basis in {source})" in flow.state.current_human_dossier
+    dossier = flow.state.current_human_dossier
+    assert f"CTRL-01 (basis in {source})" in dossier
+    assert "more than the limit make a pass an Exception" in dossier
 
 
 @pytest.mark.parametrize(
@@ -344,10 +346,11 @@ def test_racm_xlsx():
         sheet = load_workbook(io.BytesIO(racm_xlsx(racm, context)))["Controls"]
         header, row = sheet.iter_rows(values_only=True)
         rows.append(dict(zip(header, row, strict=True)))
-    assert rows[0]["Tolerance (shown only)"] == (
-        "At most 5% of all IAM users may be without MFA. Shown only: a pass with "
-        "counted failures within the limit needs a supervisor's override."
+    assert rows[0]["Tolerance"] == (
+        "At most 5% of all IAM users may be without MFA. A pass with counted "
+        "failures within the limit needs a supervisor's override; more are an "
+        "Exception."
     )
-    assert rows[2]["Tolerance (shown only)"].endswith("override. Not checked yet.")
+    assert rows[2]["Tolerance"].endswith("Exception. Not checked yet.")
     assert rows[0]["Tolerance Basis"] == BASIS
-    assert not rows[1]["Tolerance (shown only)"] and not rows[1]["Tolerance Basis"]
+    assert not rows[1]["Tolerance"] and not rows[1]["Tolerance Basis"]
