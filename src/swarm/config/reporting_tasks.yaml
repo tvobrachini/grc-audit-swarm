@@ -26,7 +26,7 @@ drafting_task:
   expected_output: "A detailed drafting of the technical report."
 
 executive_summary_task:
-  description: "Consume the Audit Report. Distill the most significant deficiencies (by their proposed classification) and any scope limitations into a succinct Executive Summary. If the Audit Report describes the audit period as assumed or as stated in the uploaded document, say so wherever you state it.{tone_qa_feedback}"
+  description: "Consume the Audit Report. Distill the deficiencies with the highest proposed classification and any scope limitations into a succinct Executive Summary. If the Audit Report describes the audit period as assumed or as stated in the uploaded document, say so wherever you state it. Head each deficiency with its title from the Audit Report and state only what was read: that a read returned no result does not show that nothing exists elsewhere. State a good result only for the items and the date that were read, never for the company, the system or all data, and claim no effect, cause, age or required standard that the report does not state. Use the words 'significant deficiency' and 'material weakness' only where the deficiency scale in the report uses them.{tone_qa_feedback}"
   expected_output: "Board-ready Executive Summary overview."
 
 tone_qa_task:
