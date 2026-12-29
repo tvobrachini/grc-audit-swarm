@@ -4,6 +4,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from swarm.masking import normalize_mask_terms
+from swarm.plan_notes import PlanNotes
 from swarm.review_decisions import EffectiveView
 from swarm.review_policy import MAX_SELF_REVIEW_REASON
 from swarm.tools.scope import normalize_aws_regions, normalize_selected_tools
@@ -290,6 +291,7 @@ class SessionDetail(BaseModel):
     frameworks: list[str]
     current_human_dossier: str
     racm_plan: dict[str, Any] | None
+    plan_notes: PlanNotes | None = None
     working_papers: dict[str, Any] | None
     final_report: dict[str, Any] | None
     approval_trail: list[dict[str, str]]

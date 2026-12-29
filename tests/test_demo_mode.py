@@ -298,6 +298,10 @@ class TestFlow:
         events = []
         flow.generate_planning(event_callback=events.append)
         assert flow.state.status == "WAITING_HUMAN_GATE_1"
+        assert flow.state.racm_plan is not None
+        assert list(flow.state.listed_risks or {}) == [
+            r.risk_id for r in flow.state.racm_plan.risks
+        ]
         flow.begin_phase_2("alice")
         flow.generate_fieldwork(event_callback=events.append)
         assert flow.state.status == "WAITING_HUMAN_GATE_2"
