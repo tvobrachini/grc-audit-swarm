@@ -30,7 +30,7 @@ executive_summary_task:
   expected_output: "Board-ready Executive Summary overview."
 
 tone_qa_task:
-  description: "Review the Audit Report, the Executive Summary and the observation descriptions in the OSCAL section against the deficiency evaluation. Reject with a rejection_reason if the language is subjective, inflammatory or confusing; if a deficiency is minimised or overstated relative to its proposed classification; if a classification is presented as final rather than proposed; or if SOX terms (significant deficiency, material weakness) are used when the deficiency scale is a risk rating. Otherwise, approve it."
+  description: "Review the Audit Report, the Executive Summary and the observation descriptions in the OSCAL section against the deficiency evaluation. Reject with a rejection_reason if the language is subjective, inflammatory or confusing; if a deficiency is minimised or overstated relative to its proposed classification; if a classification is presented as final rather than proposed; if the Audit Report leaves out a limitation that the deficiency evaluation states, such as a deciding fact that was not evidenced, or the Executive Summary leaves out one on which a proposed classification depends (a short mention is enough); or if SOX terms (significant deficiency, material weakness) are used when the deficiency scale is a risk rating. When you reject, give one fix per objection, not a choice, and make sure the fix itself passes all these checks against the deficiency evaluation. If no check fails, approve it."
   expected_output: "A QA_PushbackSchema object validating the report tone and completeness."
 
 generate_oscal_sar_task:

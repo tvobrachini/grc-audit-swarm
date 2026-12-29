@@ -181,7 +181,12 @@ def deficiency_scale_guidance(scale: DeficiencyScale) -> str:
             "material misstatement (magnitude High) is not prevented or detected "
             "on a timely basis; a Significant Deficiency is less severe but "
             "merits the attention of those charged with governance; otherwise "
-            "it is a Control Deficiency."
+            "it is a Control Deficiency. Between Control Deficiency and "
+            "Significant Deficiency, state: which financial data or dependent "
+            "controls the gap can affect, whether that was evidenced, and "
+            "which tested control, if any, mitigates it. If a deciding fact was "
+            "not evidenced, name it and say which classification each answer "
+            "would give. Still propose one classification."
         )
     return (
         f"deficiency_scale = '{scale}' (the scope is not ICFR). Rate each "
