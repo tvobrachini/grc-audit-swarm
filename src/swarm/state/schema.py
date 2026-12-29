@@ -78,6 +78,9 @@ class AuditState(BaseModel):
 
     # Artifact payloads saved after each phase — typed for schema validation on load
     racm_plan: RiskControlMatrixSchema | None = None
+    # Risk ID -> title in the list that racm_plan was drafted from (swarm.plan_notes).
+    # Empty: it could not be read. None: a plan from before this field existed.
+    listed_risks: dict[str, str] | None = None
     working_papers: WorkingPaperSchema | None = None
     final_report: FinalReportSchema | None = None
 

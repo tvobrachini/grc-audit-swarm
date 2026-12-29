@@ -662,7 +662,13 @@ class DemoCrew:
         """Task name -> its output: a schema object, or text."""
         theme = str(inputs.get("theme", ""))
         if self.phase == 1:
-            return {_ARTIFACT_TASK[1]: demo_racm(theme)}
+            racm = demo_racm(theme)
+            return {
+                "weighting_task": "\n".join(
+                    f"{r.risk_id} | {r.description}" for r in racm.risks
+                ),
+                _ARTIFACT_TASK[1]: racm,
+            }
         if self.phase == 2:
             return {
                 _ARTIFACT_TASK[2]: demo_working_papers(

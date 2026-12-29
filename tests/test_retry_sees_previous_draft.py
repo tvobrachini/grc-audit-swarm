@@ -132,6 +132,35 @@ def test_plan_retry_gets_the_whole_rejected_plan(models):
     assert SHOWN not in flow.state.model_dump_json()
 
 
+class RiskLists(dict):
+    """The Risk Specialist's answer differs per attempt, with the same IDs."""
+
+    def __init__(self, models):
+        self.models = models
+
+    def get(self, role, default=None):
+        lists = {
+            1: "RISK-01 | Buckets | H\nRISK-02 | First list | H |",
+            2: "RISK-01 | Logs | H\nRISK-02 | Second list | H\nRISK-03 | Keys | H |",
+        }
+        return lists[self.models.attempt] if role == "weighting_task" else default
+
+
+@pytest.mark.parametrize("verdict", [OK, WEAK])
+@pytest.mark.parametrize("shown, title", [(True, "First list"), (False, "Second list")])
+def test_the_plan_keeps_the_risk_list_it_was_drafted_from(
+    models, monkeypatch, shown, title, verdict
+):
+    if not shown:
+        monkeypatch.setenv("OLLAMA_MODEL", "llama3")
+        monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    models.verdicts, models.texts = [WEAK, verdict], RiskLists(models)
+    flow = _run(make_flow(1), 1)
+    assert models.shown() == ({(2, RACM)} if shown else set())
+    assert flow.state.listed_risks is not None
+    assert flow.state.listed_risks["RISK-02"] == title
+
+
 def test_each_report_writer_gets_its_own_text(models):
     flow = _run(make_flow(3), 3)
     assert flow.state.status == "WAITING_HUMAN_GATE_3"

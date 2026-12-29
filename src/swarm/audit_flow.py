@@ -42,6 +42,7 @@ from swarm.masking import (
     normalize_mask_terms,
     should_mask,
 )
+from swarm.plan_notes import listed_risks
 from swarm.prompt_inputs import (  # noqa: F401 (re-exported for backwards compat)
     deficiency_scale_for_scope,
     deficiency_scale_guidance,
@@ -1746,6 +1747,7 @@ class AuditFlow:
         linter_rejected = False
         artifact: Any = None
         drafts: dict[str, str] = {}
+        risks: dict[str, str] | None = None
         # Generation provenance for this attempted run (ADR-010): started
         # now, filled in as the run progresses, and never removed even if
         # every attempt fails.
@@ -1799,6 +1801,14 @@ class AuditFlow:
                     artifact = with_counted_failures(
                         artifact, self._proven_tolerances(), self.session_id
                     )
+                # A retry that is shown its draft keeps that draft's risks and IDs,
+                # not those of the new list, where an ID can be another risk.
+                if phase == 1 and not drafts:
+                    # Shown only, so a crew without the list (a replay) may go on.
+                    lists = [
+                        t for t in result.tasks_output if t.name == "weighting_task"
+                    ]
+                    risks = listed_risks(lists[-1].raw) if lists else {}
             except Exception as exc:
                 logger.error(
                     "%s %s failed\n%s",
@@ -1880,6 +1890,8 @@ class AuditFlow:
             # accept an artifact from a previous run of this phase.
             try:
                 setattr(self.state, field, artifact)
+                if phase == 1:
+                    self.state.listed_risks = risks
             except Exception:
                 logger.warning("Rejected %s draft failed validation", field)
                 setattr(self.state, field, None)
@@ -1918,6 +1930,8 @@ class AuditFlow:
             return False
         try:
             setattr(self.state, field, artifact)
+            if phase == 1:
+                self.state.listed_risks = risks
         except Exception as exc:
             logger.error(
                 "%s artifact failed validation\n%s",
