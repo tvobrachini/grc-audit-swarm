@@ -538,6 +538,14 @@ class AuditFindingSchema(BaseModel):
             data.pop("counted_failures", None)
         return data
 
+    def __repr_args__(self) -> Any:
+        """The same for the repr, which the version of the OSCAL export digests."""
+        return [
+            (name, value)
+            for name, value in super().__repr_args__()
+            if name != "counted_failures" or value is not None
+        ]
+
     @model_validator(mode="before")
     @classmethod
     def _migrate(cls, data: Any) -> Any:

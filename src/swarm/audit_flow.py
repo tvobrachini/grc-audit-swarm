@@ -91,6 +91,7 @@ from swarm.review_policy import (
     sod_violation,
 )
 from swarm.schema import (
+    FindingResult,
     IdentitySource,
     ReviewDecision,
     Tolerance,
@@ -937,14 +938,15 @@ class AuditFlow:
         )
 
     def _check_evidence_for_gate_2(self) -> None:
-        # Counted again from the records; no override waives it.
+        # Counted again from the records, also for a pass without counted failures;
+        # no override waives it.
         papers = self.effective_working_papers()
-        blocks = [f for f in (papers.findings if papers else []) if f.counted_failures]
-        tolerances = self._proven_tolerances() if blocks else {}
+        tolerances = self._proven_tolerances()
         wrong = [
             f.control_id
-            for f in blocks
-            if f.counted_failures
+            for f in (papers.findings if papers else [])
+            if f.result == FindingResult.NO_EXCEPTION
+            and f.counted_failures
             != counted_failures(f, tolerances.get(f.control_id), self.session_id)
         ]
         if wrong:
