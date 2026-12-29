@@ -375,6 +375,11 @@ _KEEP_DRAFT = (
     "must change with it; keep all other text word for word. Review notes given "
     "with the rejection count as part of it."
 )
+# The risk list is written again without the rejection; the draft is what was reviewed.
+_KEEP_RISKS = (
+    " Where the risk list in your context differs from your draft, keep the risks, "
+    "IDs, order and ratings of your draft, unless the rejection requires a change."
+)
 # The evaluation, and the report the summary is taken from, are written again too.
 _FOLLOW_CONTEXT = (
     " Where the documents in your context now differ from your draft, follow them."
@@ -396,7 +401,7 @@ def previous_draft_texts(phase: int, artifact: Any) -> dict[str, str]:
         return {}
     if phase == 1:
         draft = artifact.model_dump_json(exclude_none=True)
-        return {"racm_drafting_task": _draft_text(_KEEP_DRAFT, draft)}
+        return {"racm_drafting_task": _draft_text(_KEEP_DRAFT + _KEEP_RISKS, draft)}
     instruction = _KEEP_DRAFT + _FOLLOW_CONTEXT
     return {
         "drafting_task": _draft_text(instruction, artifact.detailed_report),

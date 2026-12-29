@@ -121,6 +121,11 @@ def test_plan_retry_gets_the_whole_rejected_plan(models):
     rejected.risks[0].description = models.texts[RACM] + " v1"
     assert RiskControlMatrixSchema.model_validate_json(models.draft(RACM)) == rejected
     assert "WEAK-TOE" in models.prompts[2, RACM].split(SHOWN)[0]
+    # The risk list is written again; the task alone would say to follow the new one.
+    assert (
+        "keep the risks, IDs, order and ratings of your draft"
+        in (models.prompts[2, RACM])
+    )
     # The reviewer reads the new plan and nothing about the first review.
     assert " v2" in models.prompts[2, "qa_gate_task"]
     assert "WEAK-TOE" not in models.prompts[2, "qa_gate_task"]
