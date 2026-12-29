@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import type { SessionDetail } from "@/api/client";
 import { approvalNote } from "@/api/status";
 import { ApprovalGate } from "./ApprovalGate";
+import { PlanNotes } from "./PlanNotes";
 
 interface ControlTestStep {
   step_description: string;
@@ -409,6 +410,7 @@ export function RACMTree({ session }: Props) {
       </div>
 
       {/* Gate 3 is approved on the report, not on the plan. */}
+      {session.phase !== 3 && session.plan_notes && <PlanNotes notes={session.plan_notes} />}
       {session.phase !== 3 && <ApprovalGate key={session.status} session={session} />}
     </div>
   );
