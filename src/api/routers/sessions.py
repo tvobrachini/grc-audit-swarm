@@ -58,6 +58,7 @@ from swarm.client_evidence import client_evidence_allowed
 from swarm.demo import demo_mode_enabled
 from swarm.evidence import EvidenceAssuranceProtocol, redact_error_text
 from swarm.masking import normalize_mask_terms
+from swarm.plan_notes import plan_notes
 from swarm.review_decisions import (
     DecisionContext,
     EffectiveView,
@@ -418,6 +419,7 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
             frameworks=s.frameworks,
             current_human_dossier=s.current_human_dossier,
             racm_plan=_artifact_dict(s.racm_plan),
+            plan_notes=plan_notes(s.racm_plan, s.listed_risks),
             working_papers=_artifact_dict(s.working_papers),
             final_report=_artifact_dict(s.final_report),
             approval_trail=s.approval_trail,
@@ -458,6 +460,10 @@ def _build_detail(session_id: str, data: dict[str, Any]) -> SessionDetail:
         current_human_dossier=snapshot.get("current_human_dossier", ""),
         racm_plan=_migrated_snapshot_artifact(
             RiskControlMatrixSchema, snapshot.get("racm_plan")
+        ),
+        plan_notes=plan_notes(
+            _typed(RiskControlMatrixSchema, snapshot.get("racm_plan")),
+            snapshot.get("listed_risks"),
         ),
         working_papers=_migrated_snapshot_artifact(
             WorkingPaperSchema, snapshot.get("working_papers")

@@ -239,12 +239,21 @@ export interface RecordDecisionBody {
   supersedes?: string;
 }
 
+/** What the plan's matrix does not show; mirrors swarm.plan_notes. */
+export interface PlanNotes {
+  risks_without_control: { id: string; text: string }[];
+  /** False: a risk left out of the plan altogether cannot be named. */
+  risk_list_known: boolean;
+  suggestions: { id: string; text: string }[];
+}
+
 export interface SessionDetail extends SessionSummary {
   theme: string;
   business_context: string;
   frameworks: string[];
   current_human_dossier: string;
   racm_plan: Record<string, unknown> | null;
+  plan_notes?: PlanNotes | null;
   working_papers: Record<string, unknown> | null;
   final_report: Record<string, unknown> | null;
   approval_trail: TrailEntry[];
