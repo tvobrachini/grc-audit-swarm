@@ -233,6 +233,7 @@ class TestAuditPeriodField:
         assert "Mention every deficiency" in writer
         assert "state only what was read" in writer
         assert "'significant deficiency' and 'material weakness' only where" in writer
+        assert "depends on something that was not evidenced, say so briefly" in writer
         agents = (CONFIG_DIR / "reporting_agents.yaml").read_text()
         assert "never use jargon" not in agents
 
