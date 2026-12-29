@@ -232,7 +232,7 @@ RACM_HEADERS = [
     "Sample Size",
     "Sampling Method",
     "Period of Reliance",
-    "Tolerance (shown only)",
+    "Tolerance",
     "Tolerance Basis",
 ]
 
@@ -272,8 +272,9 @@ def racm_xlsx(racm: RiskControlMatrixSchema, ctx: ExportContext) -> bytes:
                     _text(tp.sampling_method),
                     _text(tp.period_of_reliance),
                     (
-                        f"{tolerance_text(c.tolerance)}. Shown only: no check or "
-                        "conclusion uses it."
+                        f"{tolerance_text(c.tolerance)}. A pass with "
+                        "counted failures, within or above the limit, needs a "
+                        "supervisor's override."
                         # Checked on the way to Gate 1.
                         + (
                             " Not checked yet."

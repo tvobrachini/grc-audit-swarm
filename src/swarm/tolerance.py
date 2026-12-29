@@ -1,8 +1,10 @@
 """The tolerance of a control ("at most 5% of all IAM users may be without
-MFA"): its text, and the check that its basis was written by a person and not by
-a model.
+MFA"): its text, the check that its basis was written by a person and not by a
+model, and the failures in the evidence that it is compared with.
 
-Shown only: nothing in Fieldwork, the gates or the exports applies it.
+It accepts nothing and changes no conclusion: ``evidence.unsupported_passes`` names
+every pass with such failures, within the limit or above it, so it needs a
+supervisor's override.
 """
 
 from __future__ import annotations
@@ -12,7 +14,17 @@ from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from swarm.schema import RiskControlMatrixSchema, Tolerance
+from pydantic import ValidationError
+
+from swarm.evidence import population_counts
+from swarm.schema import (
+    AuditFindingSchema,
+    CountedFailures,
+    FindingResult,
+    RiskControlMatrixSchema,
+    Tolerance,
+    WorkingPaperSchema,
+)
 
 _MEASURES = {
     "iam_users_without_mfa": ("IAM users", "without MFA"),
@@ -191,8 +203,87 @@ def check_tolerances(
     if kept:
         note += (
             f" Tolerance to review: {'; '.join(kept)}. Check that the basis is about "
-            "this control. It is shown only and changes no conclusion."
+            "this control. A pass with counted failures, within or above the limit, "
+            "needs a supervisor's override."
         )
     if dropped:
         note += f" Tolerance dropped by code: {'; '.join(dropped)}."
     return note
+
+
+def proven_tolerances(
+    racm: RiskControlMatrixSchema,
+    theme: str,
+    business_context: str,
+    trail: Sequence[Mapping[str, Any]],
+) -> dict[str, Tolerance]:
+    """Control ID -> its tolerance, if :func:`check_tolerances` keeps it now. That
+    the plan was approved does not prove one."""
+    racm = racm.model_copy(deep=True)
+    check_tolerances(racm, theme, business_context, trail)
+    return {
+        c.control_id: c.tolerance for r in racm.risks for c in r.controls if c.tolerance
+    }
+
+
+def within_limit(tolerance: Tolerance, failed: int, total: int) -> bool:
+    if tolerance.max_failed_percent is None:
+        return failed <= (tolerance.max_failed_count or 0)
+    return failed * 100 <= Decimal(str(tolerance.max_failed_percent)) * total
+
+
+def counted_failures(
+    finding: AuditFindingSchema, tolerance: Tolerance | None, session_id: str | None
+) -> CountedFailures | None:
+    """The failures in the cited record, if there are any, and the limit."""
+    if tolerance is None:
+        return None
+    counts = population_counts(
+        finding.vault_id_reference, tolerance.measure, session_id=session_id
+    )
+    if counts is None or counts[0] == 0:
+        return None
+    failed, total = counts
+    return CountedFailures(
+        failed=failed,
+        total=total,
+        limit=_limit_text(tolerance),
+        above_limit=not within_limit(tolerance, failed, total),
+    )
+
+
+def with_counted_failures(
+    papers: WorkingPaperSchema,
+    tolerances: Mapping[str, Tolerance],
+    session_id: str | None,
+) -> WorkingPaperSchema:
+    """``papers`` with the block of each "No exception" written from its record,
+    and none from the model. No conclusion is changed.
+
+    Raises ValueError if a finding contradicts itself without the model's block.
+    """
+    findings = []
+    for f in papers.findings:
+        block = None
+        if f.result == FindingResult.NO_EXCEPTION:
+            block = counted_failures(f, tolerances.get(f.control_id), session_id)
+        if block:
+            f = f.model_copy(
+                update={
+                    "counted_failures": block,
+                    "exceptions_noted": block.failed,
+                    "items_tested": block.total,
+                }
+            )
+        elif f.counted_failures:
+            try:
+                f = AuditFindingSchema.model_validate(
+                    f.model_dump(exclude={"counted_failures"})
+                )
+            except ValidationError:
+                raise ValueError(
+                    f"{f.control_id}: counted failures that the evidence and the "
+                    "tolerance of the control do not show"
+                ) from None
+        findings.append(f)
+    return papers.model_copy(update={"findings": findings})

@@ -47,6 +47,7 @@ from swarm.schema import (
     SamplingMethod,
     WorkingPaperSchema,
 )
+from swarm.tolerance import within_limit
 
 # Auditing standards govern the auditor, not the audited entity's controls (D13)
 _AUDITING_STANDARD_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -561,7 +562,10 @@ def lint_distortion_traps(
     # Trap 3: Design-vs-Operating Confusion (PCAOB AS 2201 / IIA 14.3)
     if finding.toe_conclusion == OperatingConclusion.EFFECTIVE:
         basis = (finding.toe_basis or "").strip()
-        is_snapshot = (finding.items_tested in (None, 1)) and (
+        # Code writes the size of the population into a finding with counted failures.
+        is_snapshot = (
+            finding.items_tested in (None, 1) or finding.counted_failures
+        ) and (
             control is None
             or control.nature == ControlNature.AUTOMATED
             or (
@@ -792,6 +796,12 @@ def lint_working_papers(
             if (
                 dev_rate > tolerable_deviation_rate
                 and f.toe_conclusion == OperatingConclusion.EFFECTIVE
+                and not (
+                    f.counted_failures
+                    and ctrl
+                    and ctrl.tolerance
+                    and within_limit(ctrl.tolerance, f.exceptions_noted, f.items_tested)
+                )
             ):
                 report.violations.append(
                     LintViolation(

@@ -226,6 +226,11 @@ def effective_working_papers(
                         "toe_conclusion": OperatingConclusion(eff.toe_conclusion),
                         "result": FindingResult(eff.result),
                         "preliminary_deficiency": eff.preliminary_deficiency,
+                        "counted_failures": (
+                            f.counted_failures
+                            if eff.result == FindingResult.NO_EXCEPTION
+                            else None
+                        ),
                     }
                 )
             )

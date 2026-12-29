@@ -222,7 +222,7 @@ function ControlCard({ control, planChecked }: { control: Control; planChecked: 
               </p>
               <p className="text-[var(--color-text-muted)]">
                 {!planChecked && "Not checked yet. "}
-                Shown only: no check or conclusion uses it.
+                A pass with counted failures, within or above the limit, needs a supervisor&apos;s override.
               </p>
             </div>
           )}

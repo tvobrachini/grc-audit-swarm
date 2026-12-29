@@ -321,7 +321,10 @@ def _effective_conclusions(
         if policy.conclusion_change_allowed(toe, new_toe):
             toe = new_toe
     result = _derive_result(
-        DesignConclusion(tod), OperatingConclusion(toe), finding.exceptions_noted
+        DesignConclusion(tod),
+        OperatingConclusion(toe),
+        finding.exceptions_noted,
+        finding.counted_failures,
     )
     return tod, toe, str(result)
 
@@ -779,7 +782,8 @@ def _finding_views(
             tod_conclusion=tod,
             toe_conclusion=toe,
             result=result,
-            preliminary_deficiency=bool(f.preliminary_deficiency)
+            # A withdrawn pass with counted failures is an Exception again.
+            preliminary_deficiency=bool(f.preliminary_deficiency or f.counted_failures)
             and result == FindingResult.EXCEPTION,
         )
         status = "not_reviewed"

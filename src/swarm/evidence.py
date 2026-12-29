@@ -1678,7 +1678,8 @@ def unsupported_passes(
     findings: Iterable[Any], *, session_id: str | None = None
 ) -> dict[str, str]:
     """Control IDs whose "No exception" the evidence cannot support -> why (see
-    :func:`pass_objection`).
+    :func:`pass_objection`). One with counted failures is always here, whatever
+    it quotes: only a supervisor can accept it.
 
     An Exception is never refused here: what was read is enough to show one.
     """
@@ -1691,8 +1692,17 @@ def unsupported_passes(
             finding.exact_quote_from_evidence,
             session_id=session_id,
         )
-        if objection:
-            unsupported[finding.control_id] = f"the 'No exception' {objection}"
+        reasons = [objection] if objection else []
+        if block := getattr(finding, "counted_failures", None):
+            reasons.append(
+                f"has {block.failed} of {block.total} failures, "
+                f"{'more than' if block.above_limit else 'within'} the limit of "
+                f"{block.limit}"
+            )
+        if reasons:
+            unsupported[finding.control_id] = (
+                f"the 'No exception' {' and '.join(reasons)}"
+            )
     return unsupported
 
 
@@ -1739,6 +1749,50 @@ def _aws_failures(tool: str, payload: str, complete: bool) -> str | None:
         if count
     ]
     return ", ".join(texts) if texts or complete else None
+
+
+# Measure -> the tool that lists all of it, the list, its number in the Summary,
+# the field that was tested, and the value that fails and the one that passes.
+_POPULATION_RECORDS = {
+    "iam_users_without_mfa": (
+        "list_iam_users_with_mfa",
+        *("Users", "users", "MFA_Enabled", "No", "Yes"),
+    ),
+    "public_s3_buckets": (
+        "list_public_s3_buckets",
+        *("Buckets", "buckets", "Verdict", "PUBLIC", "NOT_PUBLIC"),
+    ),
+}
+
+
+def population_counts(
+    vault_id: str, measure: str, *, session_id: str | None = None
+) -> tuple[int, int] | None:
+    """(failed, total) of a whole population from its record, or None unless the
+    record verifies, was collected in full and has a result for every member."""
+    try:
+        tool, list_key, total_key, field, fails, passes = _POPULATION_RECORDS[measure]
+        verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
+        if verified is None:
+            return None
+        payload, record = verified
+        metadata = record["metadata"]
+        if (metadata["tool"], metadata["collection_status"]) != (tool, "complete"):
+            return None
+        result = json.loads(payload)
+        values = [member[field] for member in result[list_key]]
+        failed = values.count(fails)
+        if failed + values.count(passes) != len(values) or result["Summary"][
+            total_key
+        ] != len(values):
+            return None
+        return failed, len(values)
+    except Exception as exc:
+        # Not the message: it can hold text of the record.
+        logger.warning(
+            "Vault record %s has no counts: %s", vault_id, type(exc).__name__
+        )
+        return None
 
 
 def _status_totals(text: str) -> Counter[str]:
@@ -1944,6 +1998,29 @@ _NOT_COUNTED = (
 )
 
 
+_OTHER_KIND = (
+    "failures not counted: the cited record was collected in full, but code does "
+    "not count failures in this kind of record"
+)
+
+
+def _is_other_kind(vault_id: str, session_id: str | None) -> bool:
+    """Whether a record without a count was collected in full, and is of a kind
+    that code does not count."""
+    from swarm.tools.aws_checks import NO_PASSWORD_POLICY_FINDING
+
+    verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
+    metadata = verified and verified[1].get("metadata")
+    if not isinstance(metadata, dict) or (
+        metadata.get("collection_status") != "complete"
+    ):
+        return False
+    tool = metadata.get("tool")
+    if tool == "get_iam_password_policy":
+        return verified is not None and verified[0] == NO_PASSWORD_POLICY_FINDING
+    return tool not in [*_SCANNER_TOOLS, _ROOT_SUMMARY_TOOL, *_FAILURES]
+
+
 def failure_note(vault_id: str, quote: str, *, session_id: str | None = None) -> str:
     """The sentence for a "No exception" that cites the record: what fails in it
     (of a scan, in the check that is quoted, if anything does), or that this
@@ -1956,7 +2033,7 @@ def failure_note(vault_id: str, quote: str, *, session_id: str | None = None) ->
     if scan and check:
         return f"the check quoted here also has {check} in this scan"
     if failures is None:
-        return _NOT_COUNTED
+        return _OTHER_KIND if _is_other_kind(vault_id, session_id) else _NOT_COUNTED
     if scan and failures:
         note = (
             f"the cited scan covers many checks; {failures} of its findings did not "

@@ -92,8 +92,10 @@ from swarm.review_policy import (
     sod_violation,
 )
 from swarm.schema import (
+    FindingResult,
     IdentitySource,
     ReviewDecision,
+    Tolerance,
     WorkingPaperSchema,
 )
 from swarm.session_manager import get_trail_anchor
@@ -106,7 +108,12 @@ from swarm.state.schema import (  # noqa: F401 (re-exported for backwards compat
     AuditState,
     GenerationRun,
 )
-from swarm.tolerance import check_tolerances
+from swarm.tolerance import (
+    check_tolerances,
+    counted_failures,
+    proven_tolerances,
+    with_counted_failures,
+)
 from swarm.tools.findings_checks import read_prowler_file
 from swarm.tools.scope import (
     aws_regions_context,
@@ -921,7 +928,35 @@ class AuditFlow:
                 return _split_ids(e.get(field, ""))
         return set()
 
+    def _proven_tolerances(self) -> dict[str, Tolerance]:
+        if self.state.racm_plan is None:
+            return {}
+        return proven_tolerances(
+            self.state.racm_plan,
+            self.state.theme,
+            self.state.business_context,
+            self.state.approval_trail,
+        )
+
     def _check_evidence_for_gate_2(self) -> None:
+        # Counted again from the records, also for a pass without counted failures;
+        # no override waives it.
+        papers = self.effective_working_papers()
+        tolerances = self._proven_tolerances()
+        wrong = [
+            f.control_id
+            for f in (papers.findings if papers else [])
+            if (f.counted_failures or f.result == FindingResult.NO_EXCEPTION)
+            and f.counted_failures
+            != counted_failures(f, tolerances.get(f.control_id), self.session_id)
+        ]
+        if wrong:
+            # A withdrawal would keep the number that is wrong or missing.
+            raise UnverifiedEvidenceError(
+                f"Gate 2 cannot be approved: the failures of {', '.join(wrong)} do not "
+                "match the evidence and the tolerance of the control any more. Return "
+                "the fieldwork for rework."
+            )
         unverified = self.unverified_evidence()
         accepted = self._accepted_by_override("unverified_controls")
         not_accepted = [c for c in unverified if c not in accepted]
@@ -1369,6 +1404,14 @@ class AuditFlow:
                 " Accepted 'No exception' against the evidence check for: "
                 f"{', '.join(unsupported)}."
             )
+            above = [
+                f"{f.control_id}: {block.failed} of {block.total} failures, above the "
+                f"limit of {block.limit}"
+                for f in getattr(artifact, "findings", [])
+                if (block := f.counted_failures) and block.above_limit
+            ]
+            if above:
+                note += f" {'; '.join(above)}."
         if missing:
             note += (
                 f" Accepted without a working paper for: {', '.join(missing)}; "
@@ -1756,6 +1799,10 @@ class AuditFlow:
                 adapter = CrewResultAdapter(result)
                 qa_output = adapter.get(qa_task).pydantic
                 artifact = artifact_from(adapter)
+                if phase == 2 and artifact is not None:
+                    artifact = with_counted_failures(
+                        artifact, self._proven_tolerances(), self.session_id
+                    )
                 # A retry that is shown its draft keeps that draft's risks and IDs,
                 # not those of the new list, where an ID can be another risk.
                 if phase == 1 and not drafts:

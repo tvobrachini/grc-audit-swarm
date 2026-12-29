@@ -404,9 +404,35 @@ def _migrate_legacy_severity(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+class CountedFailures(BaseModel):
+    """The failures in the record that a "No exception" cites, and the tolerance of
+    the control. Written by code only, see swarm.tolerance."""
+
+    failed: int = Field(ge=1)
+    total: int = Field(ge=1)
+    limit: str
+    above_limit: bool
+
+
+def _readable_counted_failures(value: Any) -> CountedFailures | None:
+    try:
+        return None if value is None else CountedFailures.model_validate(value)
+    except ValidationError:
+        return None
+
+
 def _derive_result(
-    tod: DesignConclusion, toe: OperatingConclusion, exceptions: int | None
+    tod: DesignConclusion,
+    toe: OperatingConclusion,
+    exceptions: int | None,
+    counted: CountedFailures | None = None,
 ) -> FindingResult:
+    untested = (
+        tod == DesignConclusion.NOT_TESTED and toe == OperatingConclusion.NOT_TESTED
+    )
+    # Without a pass that rests on them, counted failures are exceptions again.
+    if counted and counted.failed == exceptions and not untested:
+        exceptions = 0
     if (
         tod == DesignConclusion.INEFFECTIVE
         or toe
@@ -414,7 +440,7 @@ def _derive_result(
         or (exceptions or 0) > 0
     ):
         return FindingResult.EXCEPTION
-    if tod == DesignConclusion.NOT_TESTED and toe == OperatingConclusion.NOT_TESTED:
+    if untested:
         return FindingResult.NOT_TESTED
     return FindingResult.NO_EXCEPTION
 
@@ -498,6 +524,27 @@ class AuditFindingSchema(BaseModel):
             "deficiency-evaluation split. Kept for traceability only."
         ),
     )
+    # Not in the JSON schema: code writes it, and removes one from a model.
+    counted_failures: Annotated[
+        SkipJsonSchema[CountedFailures | None],
+        BeforeValidator(_readable_counted_failures),
+    ] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_counted_failures(self, handler: Any) -> dict[str, Any]:
+        """As for Control: papers without it keep the digest they were sealed with."""
+        data = handler(self)
+        if data.get("counted_failures") is None:
+            data.pop("counted_failures", None)
+        return data
+
+    def __repr_args__(self) -> Any:
+        """The same for the repr, which the version of the OSCAL export digests."""
+        return [
+            (name, value)
+            for name, value in super().__repr_args__()
+            if name != "counted_failures" or value is not None
+        ]
 
     @model_validator(mode="before")
     @classmethod
@@ -509,7 +556,16 @@ class AuditFindingSchema(BaseModel):
     @model_validator(mode="after")
     def _consistent(self) -> AuditFindingSchema:
         if (
-            self.toe_conclusion == OperatingConclusion.EFFECTIVE
+            self.counted_failures
+            and self.counted_failures.failed != self.exceptions_noted
+        ):
+            raise ValueError(
+                f"{self.control_id}: exceptions_noted={self.exceptions_noted} is not "
+                f"the number of counted failures ({self.counted_failures.failed})"
+            )
+        if (
+            self.counted_failures is None
+            and self.toe_conclusion == OperatingConclusion.EFFECTIVE
             and (self.exceptions_noted or 0) > 0
         ):
             raise ValueError(
@@ -518,7 +574,10 @@ class AuditFindingSchema(BaseModel):
                 "'Ineffective'"
             )
         derived = _derive_result(
-            self.tod_conclusion, self.toe_conclusion, self.exceptions_noted
+            self.tod_conclusion,
+            self.toe_conclusion,
+            self.exceptions_noted,
+            self.counted_failures,
         )
         if self.result is None:
             self.result = derived
