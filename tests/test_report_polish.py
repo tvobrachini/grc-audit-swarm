@@ -236,6 +236,21 @@ class TestAuditPeriodField:
         agents = (CONFIG_DIR / "reporting_agents.yaml").read_text()
         assert "never use jargon" not in agents
 
+    def test_report_reviewer_checks_stated_limitations_and_its_own_fix(self):
+        tasks = yaml.safe_load((CONFIG_DIR / "reporting_tasks.yaml").read_text())
+        reviewer = tasks["tone_qa_task"]["description"]
+        # Compared with the evaluation: the reviewer gets neither the working
+        # papers nor the draft it rejected before.
+        assert (
+            "if the Audit Report leaves out a limitation that the deficiency "
+            "evaluation states"
+        ) in reviewer
+        assert "the Executive Summary leaves out one on which a proposed" in reviewer
+        assert "working papers" not in reviewer.lower()
+        assert "one fix per objection, not a choice" in reviewer
+        assert "passes all these checks against the deficiency evaluation" in reviewer
+        assert reviewer.endswith("If no check fails, approve it.")
+
     @staticmethod
     def _period_prompts(context: str) -> dict[str, str]:
         planning = yaml.safe_load((CONFIG_DIR / "planning_tasks.yaml").read_text())
