@@ -1,5 +1,6 @@
-"""The code-written block that says how many failures a tolerance covers."""
+"""The code-written block with the failures in the record of a pass, and the limit."""
 
+import io
 import json
 
 import pytest
@@ -11,8 +12,10 @@ from flow_builders import (
     make_racm,
     run_phase,
 )
+from openpyxl import load_workbook
 from pydantic import ValidationError
 
+from api.exports import ExportContext, working_papers_xlsx
 from swarm import linters
 from swarm.audit_flow import UnverifiedEvidenceError
 from swarm.evidence import EvidenceAssuranceProtocol, population_counts
@@ -29,7 +32,8 @@ SEALED = """{"theme": "IAM", "findings": [{"control_id": "C1", "vault_id_referen
 "tod_conclusion": "Effective", "toe_conclusion": "Exceptions noted",
 "items_tested": 9, "exceptions_noted": 2, "test_conclusion": "t"}]}"""
 SEALED_DIGEST = "8425d096a2d3764561242550a9487818785e77dd07ed162a0329ad93c7516c9d"  # pragma: allowlist secret
-ONE_OF_20 = {"failed": 1, "total": 20, "limit": "5%"}
+ONE_OF_20 = {"failed": 1, "total": 20, "limit": "5%", "above_limit": False}
+TWO_OF_20 = {"failed": 2, "total": 20, "limit": "5%", "above_limit": True}
 
 
 def _users(failed=1, total=20, unknown=0, status="complete", **changes):
@@ -153,12 +157,27 @@ def test_block_has_the_numbers_of_the_record():
     ],
 )
 def test_a_block_from_the_model_is_not_kept(record, context):
-    forged = {"counted_failures": ONE_OF_20, "exceptions_noted": 1, "items_tested": 20}
-    finding = _drafted(_flow(_finding(_users(**record), **forged), context=context))
-    assert finding.counted_failures is None
-    # Its own number stays, and is an exception without the block.
-    assert (finding.result, finding.exceptions_noted) == ("Exception", 1)
-    AuditFindingSchema.model_validate(finding.model_dump())
+    """Without it the model contradicts itself, as in any other finding."""
+    forged = {
+        "counted_failures": ONE_OF_20,
+        "exceptions_noted": 1,
+        "items_tested": 20,
+    }
+    flow = _flow(_finding(_users(**record), **forged), context=context)
+    assert flow.state.status == "ERROR_PHASE_2"
+    assert "CTRL-01: counted failures" in flow.state.current_human_dossier
+    assert flow.state.working_papers is None
+
+
+def test_a_block_on_an_exception_is_removed():
+    forged = {
+        "counted_failures": ONE_OF_20,
+        "exceptions_noted": 1,
+        "toe_conclusion": "Exceptions noted",
+    }
+    finding = _drafted(_flow(_finding(_users(), **forged)))
+    assert (finding.result, finding.counted_failures) == ("Exception", None)
+    assert finding.exceptions_noted == 1
 
 
 BUCKET_BASIS = "at most 5% of S3 buckets may be public"
@@ -209,33 +228,78 @@ def test_one_good_member_without_a_tolerance(record, quote, tolerance):
     assert flow.state.status == "WAITING_HUMAN_GATE_2"
 
 
+OVER = "the 'No exception' has 2 of 20 failures, more than the limit of 5%"
+GOOD_MEMBER = ONE_GOOD_MEMBER[0][1]
+
+
+def _over_limit(**fields):
+    return _finding(_users(2), exact_quote_from_evidence=GOOD_MEMBER, **fields)
+
+
+@pytest.mark.parametrize("strict", ["0", "1"])
 @pytest.mark.parametrize(
     "fields",
     [
         {},
-        {"exact_quote_from_evidence": '"UserName": "u7",\n      "MFA_Enabled": "Yes"'},
-        {"toe_conclusion": "Effective"},
+        {"toe_conclusion": "Effective", "toe_basis": "test of one"},
         {"counted_failures": ONE_OF_20, "exceptions_noted": 1},
     ],
 )
-def test_more_failures_than_the_limit_are_an_exception(fields):
-    """So that withdrawing 2 of 20 is not milder than withdrawing 1 of 20."""
-    quote = {"exact_quote_from_evidence": '"without_mfa": 2'}
-    flow = _flow(_finding(_users(2), **quote | fields))
+def test_more_failures_than_the_limit_are_refused(monkeypatch, fields, strict):
+    monkeypatch.setenv("AUDIT_STRICT_LINTER", strict)
+    draft = _over_limit(**fields)
+    flow = _flow(draft)
     finding = _drafted(flow)
-    assert (finding.result, finding.counted_failures) == ("Exception", None)
+    assert finding.counted_failures.model_dump() == TWO_OF_20
+    # Only the numbers are from code; the conclusions stay as the model drafted them.
+    numbers = {"counted_failures", "exceptions_noted", "items_tested"}
+    assert finding.model_dump(exclude=numbers) == draft.model_dump(exclude=numbers)
     assert (finding.exceptions_noted, finding.items_tested) == (2, 20)
-    assert finding.preliminary_deficiency is True
+    assert flow.state.status == "QA_REJECTED_PHASE_2"
+    assert flow.unsupported_passes() == {"CTRL-01": OVER}
+    assert OVER in flow.state.qa_rejection_reason
     AuditFindingSchema.model_validate(finding.model_dump())
-    flow.record_decision(
-        decision_type="challenge",
-        subject_id="CTRL-01",
-        decided_by="Lea",
-        rationale="The policy does not cover administrators.",
-        values={"tod_conclusion": "Not tested"},
+
+
+def test_the_retry_is_told_the_numbers():
+    flow = make_flow(2)
+    flow.state.business_context = BASIS
+    flow.state.racm_plan = make_racm()
+    flow.state.racm_plan.risks[0].controls[0].tolerance = Tolerance(
+        max_failed_percent=5, basis=BASIS, measure="iam_users_without_mfa"
     )
-    [finding] = flow.effective_working_papers().findings
-    assert (finding.result, finding.preliminary_deficiency) == ("Exception", True)
+    exception = _over_limit(toe_conclusion="Exceptions noted", exceptions_noted=2)
+    results = [
+        crew_result(2, APPROVED, WorkingPaperSchema(theme="IAM", findings=[finding]))
+        for finding in (_over_limit(), exception)
+    ]
+    crew, _ = run_phase(flow, 2, results)
+    assert crew.kickoff.call_count == 2
+    assert OVER in crew.kickoff.call_args.kwargs["inputs"]["qa_feedback"]
+    assert flow.state.status == "WAITING_HUMAN_GATE_2"
+    assert _drafted(flow).result == "Exception"
+
+
+def test_an_override_by_name_accepts_a_result_above_the_limit():
+    """The way out for a tolerance on the wrong control."""
+    flow = _flow(_over_limit())
+    flow.override_qa_rejection(2, "Lea", "The limit is not about this control")
+    assert "CTRL-01: 2 of 20 failures, above the limit of 5%" in (
+        flow.state.current_human_dossier
+    )
+    approve_earlier_gates(flow, 2)
+    override = next(
+        e for e in flow.state.approval_trail if e["action"] == "qa_override"
+    )
+    assert override["unsupported_passes"] == "CTRL-01"
+    assert OVER in override["qa_rejection_reason"]
+    for other in (None, "CTRL-02"):
+        override["unsupported_passes"] = other or ""
+        with pytest.raises(UnverifiedEvidenceError, match="more than the limit"):
+            flow._check_evidence_for_gate_2()
+    override["unsupported_passes"] = "CTRL-01"
+    flow._check_evidence_for_gate_2()
+    assert _drafted(flow).result == "No exception"
 
 
 def test_forged_numbers_are_replaced():
@@ -302,8 +366,11 @@ def test_linters_use_the_limit(percent, rule):
     assert "TRAP-3" in rules
 
 
-def test_a_withdrawn_pass_has_no_block():
-    flow = _flow(_finding(_users()))
+@pytest.mark.parametrize("failed", [1, 2])
+def test_a_withdrawn_pass_is_an_exception(failed):
+    """So withdrawing 2 of 20 is not milder than withdrawing 1 of 20."""
+    quote = {"exact_quote_from_evidence": GOOD_MEMBER}
+    flow = _flow(_finding(_users(failed), **quote))
     flow.override_qa_rejection(2, "Lea", "Accepted: within the policy")
     flow.record_decision(
         decision_type="challenge",
@@ -313,11 +380,23 @@ def test_a_withdrawn_pass_has_no_block():
         values={"tod_conclusion": "Not tested"},
     )
     flow.state.business_context = "Fintech"
-    [finding] = flow.effective_working_papers().findings
+    papers = flow.effective_working_papers()
+    [finding] = papers.findings
     assert (finding.result, finding.counted_failures) == ("Exception", None)
-    assert finding.exceptions_noted == 1
+    assert finding.exceptions_noted == failed
     assert finding.preliminary_deficiency is True
     AuditFindingSchema.model_validate(finding.model_dump())
     [view] = flow.effective_view().findings
     assert view.effective.preliminary_deficiency is True
     flow._check_evidence_for_gate_2()  # nothing left to count again
+
+    context = ExportContext(flow.session_id, "Audit", flow.state.status)
+    data = working_papers_xlsx(
+        flow.state.working_papers, context, flow.effective_view()
+    )
+    header, row = load_workbook(io.BytesIO(data))["Findings"].iter_rows(
+        values_only=True
+    )
+    cells = dict(zip(header, row, strict=True))
+    assert (cells["Result"], cells["Preliminary Deficiency"]) == ("Exception", "Yes")
+    assert (cells["Exceptions Noted"], cells["Items Tested"]) == (str(failed), "20")

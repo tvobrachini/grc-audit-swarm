@@ -1,9 +1,10 @@
 """The tolerance of a control ("at most 5% of all IAM users may be without
 MFA"): its text, the check that its basis was written by a person and not by a
-model, and the failures in the evidence that it covers.
+model, and the failures in the evidence that it is compared with.
 
-It accepts nothing: ``evidence.unsupported_passes`` names every pass with such
-failures, so it needs a supervisor's override.
+It accepts nothing and changes no conclusion: ``evidence.unsupported_passes`` names
+every pass with such failures, within the limit or above it, so it needs a
+supervisor's override.
 """
 
 from __future__ import annotations
@@ -13,12 +14,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
+from pydantic import ValidationError
+
 from swarm.evidence import population_counts
 from swarm.schema import (
     AuditFindingSchema,
     CountedFailures,
     FindingResult,
-    OperatingConclusion,
     RiskControlMatrixSchema,
     Tolerance,
     WorkingPaperSchema,
@@ -201,8 +203,8 @@ def check_tolerances(
     if kept:
         note += (
             f" Tolerance to review: {'; '.join(kept)}. Check that the basis is about "
-            "this control. Counted failures within the limit still need a supervisor's "
-            "override; more than the limit make a pass an Exception."
+            "this control. A pass with counted failures, within or above the limit, "
+            "needs a supervisor's override."
         )
     if dropped:
         note += f" Tolerance dropped by code: {'; '.join(dropped)}."
@@ -230,27 +232,24 @@ def within_limit(tolerance: Tolerance, failed: int, total: int) -> bool:
     return failed * 100 <= Decimal(str(tolerance.max_failed_percent)) * total
 
 
-def _failures(
+def counted_failures(
     finding: AuditFindingSchema, tolerance: Tolerance | None, session_id: str | None
-) -> tuple[int, int] | None:
-    """(failed, total) of the cited record, or None without a failure."""
+) -> CountedFailures | None:
+    """The failures in the cited record, if there are any, and the limit."""
     if tolerance is None:
         return None
     counts = population_counts(
         finding.vault_id_reference, tolerance.measure, session_id=session_id
     )
-    return counts if counts and counts[0] else None
-
-
-def counted_failures(
-    finding: AuditFindingSchema, tolerance: Tolerance | None, session_id: str | None
-) -> CountedFailures | None:
-    """The failures in the cited record, if there are any and the limit covers them."""
-    counts = _failures(finding, tolerance, session_id)
-    if tolerance is None or counts is None or not within_limit(tolerance, *counts):
+    if counts is None or counts[0] == 0:
         return None
     failed, total = counts
-    return CountedFailures(failed=failed, total=total, limit=_limit_text(tolerance))
+    return CountedFailures(
+        failed=failed,
+        total=total,
+        limit=_limit_text(tolerance),
+        above_limit=not within_limit(tolerance, failed, total),
+    )
 
 
 def with_counted_failures(
@@ -259,28 +258,32 @@ def with_counted_failures(
     session_id: str | None,
 ) -> WorkingPaperSchema:
     """``papers`` with the block of each "No exception" written from its record,
-    and none from the model. With more failures than the limit it is an Exception.
+    and none from the model. No conclusion is changed.
+
+    Raises ValueError if a finding contradicts itself without the model's block.
     """
     findings = []
     for f in papers.findings:
-        counts = block = None
+        block = None
         if f.result == FindingResult.NO_EXCEPTION:
-            tolerance = tolerances.get(f.control_id)
-            counts = _failures(f, tolerance, session_id)
-            block = counted_failures(f, tolerance, session_id)
-        if f.counted_failures is None and counts is None:
-            findings.append(f)
-            continue
-        update: dict[str, Any] = {"counted_failures": block}
-        if counts:
-            update |= {"exceptions_noted": counts[0], "items_tested": counts[1]}
-        if block is None and f.result == FindingResult.NO_EXCEPTION:
-            # Its exceptions are not covered, or not any more.
-            update |= {
-                "result": FindingResult.EXCEPTION,
-                "preliminary_deficiency": True,
-            }
-            if f.toe_conclusion == OperatingConclusion.EFFECTIVE:
-                update["toe_conclusion"] = OperatingConclusion.EXCEPTIONS_NOTED
-        findings.append(f.model_copy(update=update))
+            block = counted_failures(f, tolerances.get(f.control_id), session_id)
+        if block:
+            f = f.model_copy(
+                update={
+                    "counted_failures": block,
+                    "exceptions_noted": block.failed,
+                    "items_tested": block.total,
+                }
+            )
+        elif f.counted_failures:
+            try:
+                f = AuditFindingSchema.model_validate(
+                    f.model_dump(exclude={"counted_failures"})
+                )
+            except ValidationError:
+                raise ValueError(
+                    f"{f.control_id}: counted failures that the evidence and the "
+                    "tolerance of the control do not show"
+                ) from None
+        findings.append(f)
     return papers.model_copy(update={"findings": findings})

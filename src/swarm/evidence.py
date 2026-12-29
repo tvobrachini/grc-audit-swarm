@@ -1695,7 +1695,8 @@ def unsupported_passes(
         reasons = [objection] if objection else []
         if block := getattr(finding, "counted_failures", None):
             reasons.append(
-                f"has {block.failed} of {block.total} failures, within the limit of "
+                f"has {block.failed} of {block.total} failures, "
+                f"{'more than' if block.above_limit else 'within'} the limit of "
                 f"{block.limit}"
             )
         if reasons:
@@ -1997,6 +1998,29 @@ _NOT_COUNTED = (
 )
 
 
+_OTHER_KIND = (
+    "failures not counted: the cited record was collected in full, but code does "
+    "not count failures in this kind of record"
+)
+
+
+def _is_other_kind(vault_id: str, session_id: str | None) -> bool:
+    """Whether a record without a count was collected in full, and is of a kind
+    that code does not count."""
+    from swarm.tools.aws_checks import NO_PASSWORD_POLICY_FINDING
+
+    verified = EvidenceAssuranceProtocol._verified_record(vault_id, session_id)
+    metadata = verified and verified[1].get("metadata")
+    if not isinstance(metadata, dict) or (
+        metadata.get("collection_status") != "complete"
+    ):
+        return False
+    tool = metadata.get("tool")
+    if tool == "get_iam_password_policy":
+        return verified is not None and verified[0] == NO_PASSWORD_POLICY_FINDING
+    return tool not in [*_SCANNER_TOOLS, _ROOT_SUMMARY_TOOL, *_FAILURES]
+
+
 def failure_note(vault_id: str, quote: str, *, session_id: str | None = None) -> str:
     """The sentence for a "No exception" that cites the record: what fails in it
     (of a scan, in the check that is quoted, if anything does), or that this
@@ -2009,7 +2033,7 @@ def failure_note(vault_id: str, quote: str, *, session_id: str | None = None) ->
     if scan and check:
         return f"the check quoted here also has {check} in this scan"
     if failures is None:
-        return _NOT_COUNTED
+        return _OTHER_KIND if _is_other_kind(vault_id, session_id) else _NOT_COUNTED
     if scan and failures:
         note = (
             f"the cited scan covers many checks; {failures} of its findings did not "

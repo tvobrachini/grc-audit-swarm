@@ -405,12 +405,13 @@ def _migrate_legacy_severity(data: dict[str, Any]) -> dict[str, Any]:
 
 
 class CountedFailures(BaseModel):
-    """Failures that the tolerance of the control covers. Written by code only, see
-    swarm.tolerance."""
+    """The failures in the record that a "No exception" cites, and the tolerance of
+    the control. Written by code only, see swarm.tolerance."""
 
     failed: int = Field(ge=1)
     total: int = Field(ge=1)
     limit: str
+    above_limit: bool
 
 
 def _readable_counted_failures(value: Any) -> CountedFailures | None:

@@ -221,7 +221,7 @@ function ControlCard({ control, planChecked }: { control: Control; planChecked: 
               </p>
               <p className="text-[var(--color-text-muted)]">
                 {!planChecked && "Not checked yet. "}
-                A pass with counted failures within the limit needs a supervisor&apos;s override; more are an Exception.
+                A pass with counted failures, within or above the limit, needs a supervisor&apos;s override.
               </p>
             </div>
           )}

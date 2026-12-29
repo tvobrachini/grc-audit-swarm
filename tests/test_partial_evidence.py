@@ -49,7 +49,7 @@ from swarm.evidence import (
 )
 from swarm.schema import AuditFindingSchema, WorkingPaperSchema
 from swarm.tools import aws_tools, findings_checks, findings_tools
-from swarm.tools.aws_checks import BPA_FLAGS
+from swarm.tools.aws_checks import BPA_FLAGS, NO_PASSWORD_POLICY_FINDING
 from swarm.tools.findings_checks import (
     _ASFF_STATUSES,
     _PROWLER_STATUSES,
@@ -1278,6 +1278,36 @@ class TestFailingMembersOfTheCitedRecord:
         )
         assert (
             failure_note(new["vault_id"], "") == failure_note(old["vault_id"], "") == ""
+        )
+
+    @pytest.mark.parametrize(
+        ("tool", "text", "status", "other_kind"),
+        [
+            (
+                "get_iam_password_policy",
+                NO_PASSWORD_POLICY_FINDING,
+                "complete",
+                True,
+            ),
+            ("get_iam_password_policy", "damaged", "complete", False),
+            ("get_vpc_flow_logs", "{}", "complete", True),
+            (None, "{}", "complete", True),
+            ("get_vpc_flow_logs", "{}", "partial", False),
+            ("get_vpc_flow_logs", "{}", None, False),
+            ("list_iam_users_with_mfa", "{}", "complete", False),
+        ],
+    )
+    def test_complete_record_of_another_kind(self, tool, text, status, other_kind):
+        metadata = {"tool": tool, "collection_status": status}
+        record = EvidenceAssuranceProtocol.register_evidence(
+            text, "aws", metadata={k: v for k, v in metadata.items() if v}
+        )
+        expected = (
+            "failures not counted: the cited record was collected in full, but code "
+            "does not count failures in this kind of record"
+        )
+        assert failure_note(record["vault_id"], "") == (
+            expected if other_kind else _NOT_COUNTED
         )
 
     def test_no_record_breaks_an_export(self, monkeypatch, caplog):

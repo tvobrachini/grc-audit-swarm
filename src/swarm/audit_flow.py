@@ -1400,6 +1400,14 @@ class AuditFlow:
                 " Accepted 'No exception' against the evidence check for: "
                 f"{', '.join(unsupported)}."
             )
+            above = [
+                f"{f.control_id}: {block.failed} of {block.total} failures, above the "
+                f"limit of {block.limit}"
+                for f in getattr(artifact, "findings", [])
+                if (block := f.counted_failures) and block.above_limit
+            ]
+            if above:
+                note += f" {'; '.join(above)}."
         if missing:
             note += (
                 f" Accepted without a working paper for: {', '.join(missing)}; "
