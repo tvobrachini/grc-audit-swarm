@@ -10,12 +10,21 @@ from flow_builders import (
     crew_result,
     make_flow,
     make_racm,
+    make_report,
     run_phase,
 )
 from openpyxl import load_workbook
 from pydantic import ValidationError
+from test_oscal_ar import SCHEMA_PATH, _OscalValidator
 
-from api.exports import ExportContext, working_papers_xlsx
+from api.exports import (
+    RACM_CROSSWALK_HEADERS,
+    WORKING_PAPER_HEADERS,
+    ExportContext,
+    oscal_json,
+    report_markdown,
+    working_papers_xlsx,
+)
 from swarm import linters
 from swarm.audit_flow import UnverifiedEvidenceError
 from swarm.evidence import EvidenceAssuranceProtocol, population_counts
@@ -294,7 +303,7 @@ def test_an_override_by_name_accepts_a_result_above_the_limit():
     """The way out for a tolerance on the wrong control."""
     flow = _flow(_over_limit())
     flow.override_qa_rejection(2, "Lea", "The limit is not about this control")
-    assert "CTRL-01: 2 of 20 failures, above the limit of 5%" in (
+    assert "CTRL-01: 2 of 20 failures, more than the limit of 5%" in (
         flow.state.current_human_dossier
     )
     approve_earlier_gates(flow, 2)
@@ -453,3 +462,81 @@ def test_a_withdrawn_pass_is_an_exception(failed):
     cells = dict(zip(header, row, strict=True))
     assert (cells["Result"], cells["Preliminary Deficiency"]) == ("Exception", "Yes")
     assert (cells["Exceptions Noted"], cells["Items Tested"]) == (str(failed), "20")
+
+
+def _exports(flow):
+    """The sheets of working-papers.xlsx, report.md, and the OSCAL observation."""
+    context = ExportContext("audit-1", "Audit", flow.state.status)
+    papers, racm = flow.state.working_papers, flow.state.racm_plan
+    view, trail = flow.effective_view(), flow.state.approval_trail
+    book = load_workbook(
+        io.BytesIO(working_papers_xlsx(papers, context, view, racm=racm))
+    )
+    sheets = {
+        name: dict(zip(*book[name].iter_rows(values_only=True), strict=True))
+        for name in ("Findings", "RACM Crosswalk")
+    }
+    explained = any(
+        str(value).startswith("Failures and Tolerance is counted by code")
+        for _, value in book["Export Info"].iter_rows(values_only=True)
+    )
+    assert explained == ("Failures and Tolerance" in sheets["Findings"])
+    markdown = report_markdown(
+        make_report(),
+        trail,
+        context,
+        view,
+        unsupported=flow.unsupported_passes(),
+        accepted_passes=flow._accepted_by_override("unsupported_passes"),
+        pass_notes=flow.pass_notes(),
+    )
+    oscal = json.loads(
+        oscal_json(make_report(), papers, racm, trail, context, view=view)
+    )
+    _OscalValidator(json.loads(SCHEMA_PATH.read_text())).validate(oscal)
+    [result] = oscal["assessment-results"]["results"]
+    props = {p["name"]: p["value"] for p in result["observations"][0]["props"]}
+    return sheets, markdown, props
+
+
+@pytest.mark.parametrize("withdrawn", [False, True])
+@pytest.mark.parametrize(
+    ("failed", "text"),
+    [
+        (1, "1 of 20 failures, within the limit of 5%"),
+        (2, "2 of 20 failures, more than the limit of 5%"),
+    ],
+)
+def test_the_limit_is_shown_with_the_failures(failed, text, withdrawn):
+    """After an override as well, and after the pass is withdrawn."""
+    flow = _flow(_finding(_users(failed), exact_quote_from_evidence=GOOD_MEMBER))
+    flow.override_qa_rejection(2, "Lea", "Accepted: within the policy")
+    if withdrawn:
+        flow.record_decision(
+            decision_type="challenge",
+            subject_id="CTRL-01",
+            decided_by="Lea",
+            rationale="The policy does not cover administrators.",
+            values={"tod_conclusion": "Not tested"},
+        )
+    sheets, markdown, props = _exports(flow)
+    for cells in sheets.values():
+        assert cells["Exceptions Noted"] == str(failed)
+        assert cells["Failures and Tolerance"] == text
+    assert props["exceptions-noted"] == str(failed)
+    assert props["failures-and-tolerance"] == text
+    # The report shows no number of exceptions, only the passes that were refused.
+    accepted = f"has {text}; it was accepted by QA override (see Approval Trail)."
+    assert (accepted in markdown) is not withdrawn
+    [view] = flow.effective_view().findings
+    assert view.counted_failures == text
+
+
+def test_exports_without_a_tolerance_have_no_limit():
+    finding = _finding(_users(2), exact_quote_from_evidence=GOOD_MEMBER)
+    flow = _flow(finding, tolerance=False)
+    sheets, markdown, props = _exports(flow)
+    assert list(sheets["Findings"]) == WORKING_PAPER_HEADERS
+    assert list(sheets["RACM Crosswalk"]) == RACM_CROSSWALK_HEADERS
+    assert "failures-and-tolerance" not in props
+    assert "the limit of" not in markdown

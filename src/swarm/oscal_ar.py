@@ -811,6 +811,10 @@ def _build_observations_and_findings(
             ("result", result_of_record),
             ("items-tested", f.items_tested),
             ("exceptions-noted", f.exceptions_noted),
+            (
+                "failures-and-tolerance",
+                f.counted_failures and f.counted_failures.text,
+            ),
             ("preliminary-deficiency", _yes_no(preliminary)),
             ("legacy-severity", f.legacy_severity),
         )

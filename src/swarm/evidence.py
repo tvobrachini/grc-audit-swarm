@@ -1694,11 +1694,7 @@ def unsupported_passes(
         )
         reasons = [objection] if objection else []
         if block := getattr(finding, "counted_failures", None):
-            reasons.append(
-                f"has {block.failed} of {block.total} failures, "
-                f"{'more than' if block.above_limit else 'within'} the limit of "
-                f"{block.limit}"
-            )
+            reasons.append(f"has {block.text}")
         if reasons:
             unsupported[finding.control_id] = (
                 f"the 'No exception' {' and '.join(reasons)}"

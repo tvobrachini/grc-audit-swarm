@@ -201,6 +201,23 @@ describe("FindingsBoard", () => {
     ).toBeVisible();
   });
 
+  it.each(["No exception", "Exception"])(
+    "shows counted failures with the limit in the header (%s of record)",
+    (result) => {
+      const text = "2 of 20 failures, more than the limit of 5%";
+      const view = makeFindingView({ control_id: "CTRL-001", counted_failures: text });
+      const session = {
+        ...sessionWithFindings([{ ...passed, exceptions_noted: 2 }]),
+        effective: makeEffective({
+          findings: [{ ...view, effective: { ...view.effective, result } }],
+        }),
+      };
+      renderWithClient(<FindingsBoard session={session} />);
+      const card = screen.getByRole("button", { name: /CTRL-001/ });
+      expect(within(card).getByText(text)).toBeVisible();
+    }
+  );
+
   it("shows the untested part and the evidence warnings of a pass together", async () => {
     vi.mocked(api.evidence.verify).mockResolvedValueOnce({
       vault_id: "v1",

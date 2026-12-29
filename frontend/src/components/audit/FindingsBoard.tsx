@@ -257,6 +257,7 @@ function FindingCard({
   const warnings = [
     COLLECTION_WARNING[vaultCheck?.collection_status ?? ""],
     objection && 'Evidence does not support "No exception"',
+    effectiveView?.counted_failures,
     failing && `The cited record also shows ${failing}`,
     checkFailing && `The check quoted here also has ${checkFailing} in this scan`,
     uncheckable ? "Evidence could not be checked" : undefined,
