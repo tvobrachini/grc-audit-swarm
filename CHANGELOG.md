@@ -69,7 +69,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 - Gate 3 needs a scope limitation for a key control tested for design or operation only, as for one not tested at all. An Exception still needs none: it is reported as a deficiency. Audits already completed verify and export as before.
 
 **Rules for the Executive Summary**
-- The prompt of the summary writer now holds the rules its reviewer applies: state only what was read, keep the exact name of a user, setting or log, and use SOX terms only on a SOX scale. In rehearsals, summaries were rejected for claims wider than the evidence, such as "no lasting record" for a CloudTrail read that returned no trail.
+- The prompt of the summary writer now has rules for the points on which summaries were rejected: mention every deficiency with its proposed classification, state only what was read, keep the exact term for what was tested, and use SOX terms only where the report does. In rehearsals, summaries were rejected for claims wider than the evidence, such as "no lasting record" for a CloudTrail read that returned no trail.
 
 **Collection time and account check in the Fieldwork prompts**
 - The drafting model and the QA model now see when each evidence record was collected (UTC) and, in fixed words, how the AWS account check ended: matched, not compared because no expected account was set, not checked, or mismatch. For Prowler and Security Hub findings the time is that of the import, not of the scan. Before, QA could reject a correct reading because the account ID was hidden and the output had no timestamp. Code writes both outside the stored evidence, so a quote of them does not verify and stored records do not change. Account IDs and fingerprints stay out of these lines.

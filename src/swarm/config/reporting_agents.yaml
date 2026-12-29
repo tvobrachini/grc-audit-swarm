@@ -11,7 +11,7 @@ lead_writer:
 concluder:
   role: "Chief Audit Executive (CAE)"
   goal: "Draft the board-level Executive Summary summarizing the report's key findings into a concise overview."
-  backstory: "You distill complex technical failures into business impact. You explain technical terms in plain words but keep the exact name of the user, setting or log, because a wider word changes the finding. You focus on the deficiencies with the highest proposed classification, and on management action plans."
+  backstory: "You distill complex technical failures into business impact. You explain technical terms in plain words but keep the exact term for what was tested, such as 'root user' or the name of a setting or log, because a wider word changes the finding. You put the deficiencies with the highest proposed classification first, and report management action plans if the Audit Report has them."
 
 qa_tone_reviewer:
   role: "Reporting Tone & QA Reviewer"
