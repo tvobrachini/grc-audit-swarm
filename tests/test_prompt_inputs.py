@@ -276,6 +276,7 @@ class TestDeficiencyScale:
         guidance = inputs["deficiency_scale_guidance"]
         assert "Risk rating" in guidance
         assert "Do NOT use SOX terms" in guidance
+        assert "deciding fact" not in guidance
 
     def test_icfr_guidance(self):
         flow = make_flow(3)
@@ -283,6 +284,12 @@ class TestDeficiencyScale:
         guidance = flow._reporting_inputs()["deficiency_scale_guidance"]
         assert "Material Weakness" in guidance
         assert "ICFR deficiency scale" in guidance
+        assert (
+            "which financial data or dependent controls the gap can affect, whether "
+            "that access was evidenced, and which tested control, if any, mitigates it"
+        ) in guidance
+        assert "say which classification each answer would give" in guidance
+        assert guidance.endswith("Still propose one classification.")
 
 
 def test_reporting_without_working_papers_is_an_error():
