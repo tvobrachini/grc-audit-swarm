@@ -73,6 +73,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **Rules for the Executive Summary**
 - The prompt of the summary writer now has rules for the points on which summaries were rejected: mention every deficiency with its proposed classification, state only what was read, keep the exact term for what was tested, and use SOX terms only where the report does. In rehearsals, summaries were rejected for claims wider than the evidence, such as "no lasting record" for a CloudTrail read that returned no trail.
+- It is also told to say briefly when the report says that a proposed classification depends on something that was not evidenced. The QA review is told to reject a summary that leaves this out.
 
 **Reasons for a SOX classification**
 - For SOX / ICFR scopes, the deficiency evaluation is told to state what decides between Control Deficiency and Significant Deficiency: the financial data or dependent controls that the gap can affect, whether that was evidenced, and the tested control, if any, that mitigates it. If a deciding fact was not evidenced, it names the fact and the classification that each answer would give, and still proposes one. No rating criteria were added, and the text for other scopes is the same.
