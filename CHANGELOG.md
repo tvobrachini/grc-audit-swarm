@@ -108,6 +108,7 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 
 **The automatic retry keeps its previous draft**
 - After a QA rejection in Planning or Reporting, the automatic retry now sees the draft that was rejected and is told to change only what the rejection names and what must change with it. Before, it wrote everything again, and most objections in second reviews were about newly written text. An error that the first review missed now stays in the text (see docs/LIMITATIONS.md).
+- In Reporting the deficiency evaluation is shown its previous version too. Before, the retry wrote it again without it, and in a rehearsal two limitations that it had stated were lost.
 - Fieldwork, a retry or rework started by a person, and drafting with Ollama or Groq work as before.
 
 **Evaluation answer key v1.2.0**
