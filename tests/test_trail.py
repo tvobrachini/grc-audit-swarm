@@ -373,9 +373,10 @@ class TestAnchorStore:
         session_manager.delete_session("s1")
         assert session_manager.get_trail_anchor("s1") is None
 
-    def test_unreadable_anchor_file_reads_as_none(self, tmp_path):
+    def test_unreadable_anchor_file_is_not_read_as_no_anchor(self, tmp_path):
         (tmp_path / "trail_anchors.json").write_text("{not json")
-        assert session_manager.get_trail_anchor("s1") is None
+        with pytest.raises(session_manager.TrailAnchorError):
+            session_manager.get_trail_anchor("s1")
 
 
 class TestAppendDefensiveChaining:
