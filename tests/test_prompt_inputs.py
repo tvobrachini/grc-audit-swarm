@@ -424,6 +424,7 @@ class TestPlanningKnowsTheEvidenceTools:
         rule = rules["qa_gate_task"][0]
         assert "removing access when a person leaves or changes role" in rule
         assert "stated requirements but set no criterion themselves" in rule
+        assert rule.endswith("goes into a control that has none either.")
 
     def test_qa_gives_one_fix_that_passes_its_own_checks(self):
         prompt = self._prompts()["qa_gate_task"]
