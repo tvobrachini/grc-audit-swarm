@@ -414,6 +414,23 @@ class TestPlanningKnowsTheEvidenceTools:
         for name, prompt in self._prompts().items():
             assert "An area that the theme names, such as" in prompt, name
 
+    def test_drafter_and_qa_get_the_same_rule_for_the_parts_of_a_named_area(self):
+        rules = {
+            name: re.findall(r"An area that the theme names, .*?role\..*?\.", prompt)
+            for name, prompt in self._prompts().items()
+        }
+        assert len(rules["racm_drafting_task"]) == 1
+        assert rules["racm_drafting_task"] == rules["qa_gate_task"]
+        rule = rules["qa_gate_task"][0]
+        assert "removing access when a person leaves or changes role" in rule
+        assert rule.endswith("These parts count as stated requirements.")
+
+    def test_qa_gives_one_fix_that_passes_its_own_checks(self):
+        prompt = self._prompts()["qa_gate_task"]
+        assert "one fix per objection, not a choice" in prompt
+        checks = re.findall(r"^(\d+)\. ", prompt, flags=re.MULTILINE)
+        assert f"passes checks {checks[0]}-{checks[-1]} against" in prompt
+
     def test_qa_sees_the_scope_it_compares_the_criteria_with(self):
         prompt = self._prompts()["qa_gate_task"]
         for text in ("AWS S3", "Fintech storing customer data", "CIS AWS"):
