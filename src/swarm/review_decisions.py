@@ -782,7 +782,8 @@ def _finding_views(
             tod_conclusion=tod,
             toe_conclusion=toe,
             result=result,
-            preliminary_deficiency=bool(f.preliminary_deficiency)
+            # A withdrawn pass with tolerated failures is an Exception again.
+            preliminary_deficiency=bool(f.preliminary_deficiency or f.tolerated)
             and result == FindingResult.EXCEPTION,
         )
         status = "not_reviewed"

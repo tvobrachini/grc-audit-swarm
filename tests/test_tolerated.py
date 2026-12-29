@@ -47,6 +47,21 @@ def _users(failed=1, total=20, unknown=0, status="complete", **changes):
     )["vault_id"]
 
 
+def _buckets():
+    verdicts = ["PUBLIC"] + ["NOT_PUBLIC"] * 19
+    result = {
+        "Buckets": [
+            {"Bucket": f"b{i}", "Verdict": v, "Reasons": []}
+            for i, v in enumerate(verdicts)
+        ],
+        "Summary": {"buckets": 20, "public": 1, "not_public": 19, "unknown": 0},
+    }
+    metadata = {"tool": "list_public_s3_buckets", "collection_status": "complete"}
+    return EvidenceAssuranceProtocol.register_evidence(
+        json.dumps(result, indent=2), "aws.s3", metadata=metadata
+    )["vault_id"]
+
+
 def _finding(vault_id, **fields):
     return AuditFindingSchema.model_validate(
         {
@@ -61,14 +76,20 @@ def _finding(vault_id, **fields):
     )
 
 
-def _flow(finding, tolerance=True, context=f"Policy: {BASIS}."):
+def _flow(
+    finding,
+    tolerance=True,
+    context=f"Policy: {BASIS}.",
+    basis=BASIS,
+    measure="iam_users_without_mfa",
+):
     """The flow after Fieldwork drafted ``finding``."""
     flow = make_flow(2)
     flow.state.business_context = context
     flow.state.racm_plan = make_racm()
     if tolerance:
         flow.state.racm_plan.risks[0].controls[0].tolerance = Tolerance(
-            max_failed_percent=5, basis=BASIS, measure="iam_users_without_mfa"
+            max_failed_percent=5, basis=basis, measure=measure
         )
     papers = WorkingPaperSchema(theme="IAM", findings=[finding])
     run_phase(flow, 2, [crew_result(2, APPROVED, papers)] * 2)
@@ -107,7 +128,7 @@ def test_block_has_the_numbers_of_the_record():
     assert finding.tolerated.model_dump() == ONE_OF_20
     assert (finding.exceptions_noted, finding.items_tested) == (1, 20)
     assert finding.result == "No exception"
-    # Shown, not accepted: the evidence check refuses the pass as before.
+    # Shown, not accepted: the evidence check refuses the pass.
     assert flow.state.status == "QA_REJECTED_PHASE_2"
     assert "CTRL-01" in flow.unsupported_passes()
     stored = WorkingPaperSchema.model_validate_json(
@@ -139,6 +160,54 @@ def test_a_block_from_the_model_is_not_kept(record, context):
     # Its own number stays, and is an exception without the block.
     assert (finding.result, finding.exceptions_noted) == ("Exception", 1)
     AuditFindingSchema.model_validate(finding.model_dump())
+
+
+BUCKET_BASIS = "at most 5% of S3 buckets may be public"
+ONE_GOOD_MEMBER = [
+    (_users, '"UserName": "u7",\n      "MFA_Enabled": "Yes"', {}),
+    (
+        _buckets,
+        '"Bucket": "b7",\n      "Verdict": "NOT_PUBLIC"',
+        {
+            "context": BUCKET_BASIS,
+            "basis": BUCKET_BASIS,
+            "measure": "public_s3_buckets",
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize("strict", ["0", "1"])
+@pytest.mark.parametrize(("record", "quote", "tolerance"), ONE_GOOD_MEMBER)
+def test_quoting_one_good_member_does_not_pass_the_others(
+    monkeypatch, record, quote, tolerance, strict
+):
+    monkeypatch.setenv("AUDIT_STRICT_LINTER", strict)
+    flow = _flow(_finding(record(), exact_quote_from_evidence=quote), **tolerance)
+    assert _drafted(flow).tolerated.model_dump() == ONE_OF_20
+    reason = "the 'No exception' has 1 of 20 failures, within the limit of 5%"
+    assert flow.unsupported_passes() == {"CTRL-01": reason}
+    assert flow.state.status == "QA_REJECTED_PHASE_2"
+    assert reason in flow.state.qa_rejection_reason
+    flow.override_qa_rejection(2, "Lea", "Accepted: within the policy")
+    override = flow.state.approval_trail[-1]
+    assert override["unsupported_passes"] == "CTRL-01"
+    approve_earlier_gates(flow, 2)
+    # The override that names it is what lets it through Gate 2.
+    del override["unsupported_passes"]
+    with pytest.raises(UnverifiedEvidenceError, match="1 of 20 failures"):
+        flow._check_evidence_for_gate_2()
+    override["unsupported_passes"] = "CTRL-01"
+    flow._check_evidence_for_gate_2()
+
+
+@pytest.mark.parametrize(("record", "quote", "tolerance"), ONE_GOOD_MEMBER)
+def test_one_good_member_without_a_tolerance(record, quote, tolerance):
+    """As before the block: the quote says which one the control is about."""
+    finding = _finding(record(), exact_quote_from_evidence=quote)
+    flow = _flow(finding, tolerance=False)
+    assert flow.unsupported_passes() == {}
+    assert flow.state.status == "WAITING_HUMAN_GATE_2"
 
 
 def test_forged_numbers_are_replaced():
@@ -219,4 +288,8 @@ def test_a_withdrawn_pass_has_no_block():
     [finding] = flow.effective_working_papers().findings
     assert (finding.result, finding.tolerated) == ("Exception", None)
     assert finding.exceptions_noted == 1
+    assert finding.preliminary_deficiency is True
+    AuditFindingSchema.model_validate(finding.model_dump())
+    [view] = flow.effective_view().findings
+    assert view.effective.preliminary_deficiency is True
     flow._check_evidence_for_gate_2()  # nothing left to count again

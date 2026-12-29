@@ -2,7 +2,8 @@
 MFA"): its text, the check that its basis was written by a person and not by a
 model, and the failures in the evidence that it covers.
 
-It accepts nothing: ``evidence.pass_objection`` refuses a pass with such failures.
+It accepts nothing: ``evidence.unsupported_passes`` names every pass with such
+failures, so it needs a supervisor's override.
 """
 
 from __future__ import annotations

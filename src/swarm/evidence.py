@@ -1678,7 +1678,8 @@ def unsupported_passes(
     findings: Iterable[Any], *, session_id: str | None = None
 ) -> dict[str, str]:
     """Control IDs whose "No exception" the evidence cannot support -> why (see
-    :func:`pass_objection`).
+    :func:`pass_objection`). One with tolerated failures is always here, whatever
+    it quotes: only a supervisor can accept it.
 
     An Exception is never refused here: what was read is enough to show one.
     """
@@ -1691,8 +1692,16 @@ def unsupported_passes(
             finding.exact_quote_from_evidence,
             session_id=session_id,
         )
-        if objection:
-            unsupported[finding.control_id] = f"the 'No exception' {objection}"
+        reasons = [objection] if objection else []
+        if block := getattr(finding, "tolerated", None):
+            reasons.append(
+                f"has {block.failed} of {block.total} failures, within the limit of "
+                f"{block.limit}"
+            )
+        if reasons:
+            unsupported[finding.control_id] = (
+                f"the 'No exception' {' and '.join(reasons)}"
+            )
     return unsupported
 
 
