@@ -49,6 +49,8 @@ SEALED = """{"theme": "IAM", "findings": [{"control_id": "C1", "vault_id_referen
 SEALED_DIGEST = "8425d096a2d3764561242550a9487818785e77dd07ed162a0329ad93c7516c9d"  # pragma: allowlist secret
 ONE_OF_20 = {"failed": 1, "total": 20, "limit": "5%", "above_limit": False}
 TWO_OF_20 = {"failed": 2, "total": 20, "limit": "5%", "above_limit": True}
+# Only rework writes the right number; a withdrawal would keep a wrong or missing one.
+RECOUNT = r"CTRL-01.*tolerance.*Return the fieldwork for rework\.$"
 
 
 def _users(failed=1, total=20, unknown=0, status="complete", **changes):
@@ -349,7 +351,7 @@ def test_gate_2_counts_again(change, refused):
     if change == "scope":
         flow.state.business_context = "Fintech"
     if refused:
-        with pytest.raises(UnverifiedEvidenceError, match="CTRL-01.*tolerance"):
+        with pytest.raises(UnverifiedEvidenceError, match=RECOUNT):
             flow.begin_phase_3("Lea")
     else:
         flow.begin_phase_3("Lea")
@@ -367,10 +369,8 @@ def test_gate_2_refuses_a_pass_whose_block_is_missing(failed, refused):
     assert flow.state.status == "WAITING_HUMAN_GATE_2"
     approve_earlier_gates(flow, 2)
     if refused:
-        with pytest.raises(UnverifiedEvidenceError, match="CTRL-01.*tolerance") as e:
+        with pytest.raises(UnverifiedEvidenceError, match=RECOUNT):
             flow.begin_phase_3("Lea")
-        # Withdrawn as it is, the pass would leave no number of failures.
-        assert str(e.value).endswith("Return the fieldwork for rework.")
     else:
         flow.begin_phase_3("Lea")
 
@@ -382,7 +382,7 @@ def test_gate_2_refuses_a_false_block_on_an_exception():
     _drafted(flow).counted_failures = CountedFailures.model_validate(
         TWO_OF_20 | {"total": 900, "above_limit": False}
     )
-    with pytest.raises(UnverifiedEvidenceError, match="CTRL-01.*tolerance"):
+    with pytest.raises(UnverifiedEvidenceError, match=RECOUNT):
         flow._check_evidence_for_gate_2()
 
 
