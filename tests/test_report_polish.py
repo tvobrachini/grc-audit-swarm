@@ -227,6 +227,15 @@ class TestAuditPeriodField:
         )
         assert "assumed" not in recorded["scope_string"]
 
+    def test_summary_writer_knows_what_its_reviewer_rejects(self):
+        tasks = yaml.safe_load((CONFIG_DIR / "reporting_tasks.yaml").read_text())
+        writer = tasks["executive_summary_task"]["description"]
+        assert "Mention every deficiency" in writer
+        assert "state only what was read" in writer
+        assert "'significant deficiency' and 'material weakness' only where" in writer
+        agents = (CONFIG_DIR / "reporting_agents.yaml").read_text()
+        assert "never use jargon" not in agents
+
     @staticmethod
     def _period_prompts(context: str) -> dict[str, str]:
         planning = yaml.safe_load((CONFIG_DIR / "planning_tasks.yaml").read_text())
