@@ -29,6 +29,7 @@ from swarm import linters
 from swarm.audit_flow import UnverifiedEvidenceError
 from swarm.evidence import EvidenceAssuranceProtocol, population_counts
 from swarm.schema import AuditFindingSchema, Tolerance, WorkingPaperSchema
+from swarm.tolerance import within_limit
 from swarm.trail import artifact_digest, changed_since_approval
 
 BASIS = "at least 95% of IAM users must have MFA"
@@ -124,7 +125,9 @@ def test_papers_sealed_before_the_block_existed():
         "artifact_digest": SEALED_DIGEST,
     }
     assert changed_since_approval([approval], {"working_papers": papers}) == []
-    for text in (papers.model_dump_json(), json.dumps(papers.model_json_schema())):
+    # The version of the OSCAL export is a digest of the repr.
+    schema = json.dumps(papers.model_json_schema())
+    for text in (papers.model_dump_json(), schema, repr(papers)):
         assert "counted_failures" not in text
 
 
@@ -347,6 +350,38 @@ def test_gate_2_counts_again(change, refused):
         flow.begin_phase_3("Lea")
 
 
+@pytest.mark.parametrize(("failed", "refused"), [(0, False), (1, True), (2, True)])
+def test_gate_2_refuses_a_pass_whose_block_is_missing(failed, refused):
+    """Papers drafted before the block existed, or with the block taken out."""
+    flow = _flow(
+        _finding(_users(failed), exact_quote_from_evidence=GOOD_MEMBER), tolerance=False
+    )
+    flow.state.racm_plan.risks[0].controls[0].tolerance = Tolerance(
+        max_failed_percent=5, basis=BASIS, measure="iam_users_without_mfa"
+    )
+    assert flow.state.status == "WAITING_HUMAN_GATE_2"
+    approve_earlier_gates(flow, 2)
+    if refused:
+        with pytest.raises(UnverifiedEvidenceError, match="CTRL-01.*tolerance"):
+            flow.begin_phase_3("Lea")
+    else:
+        flow.begin_phase_3("Lea")
+
+
+@pytest.mark.parametrize(
+    ("limit", "failed", "within"),
+    [
+        ({"max_failed_count": 2}, 2, True),
+        ({"max_failed_count": 2}, 3, False),
+        ({"max_failed_percent": 2.5}, 1, True),
+        ({"max_failed_percent": 2.4}, 1, False),
+    ],
+)
+def test_the_limit_itself_is_within(limit, failed, within):
+    tolerance = Tolerance(basis=BASIS, measure="iam_users_without_mfa", **limit)
+    assert within_limit(tolerance, failed, 40) is within
+
+
 def test_schema_needs_the_real_number():
     for wrong in ({"exceptions_noted": 2}, {"exceptions_noted": None}):
         with pytest.raises(ValidationError):
@@ -423,6 +458,11 @@ def _exports(flow):
         name: dict(zip(*book[name].iter_rows(values_only=True), strict=True))
         for name in ("Findings", "RACM Crosswalk")
     }
+    explained = any(
+        str(value).startswith("Failures and Tolerance is counted by code")
+        for _, value in book["Export Info"].iter_rows(values_only=True)
+    )
+    assert explained == ("Failures and Tolerance" in sheets["Findings"])
     markdown = report_markdown(
         make_report(),
         trail,
