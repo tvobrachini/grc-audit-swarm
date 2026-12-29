@@ -944,17 +944,21 @@ class AuditFlow:
         papers = self.effective_working_papers()
         tolerances = self._proven_tolerances()
         wrong = [
-            f.control_id
+            f
             for f in (papers.findings if papers else [])
-            if f.result == FindingResult.NO_EXCEPTION
+            if (f.counted_failures or f.result == FindingResult.NO_EXCEPTION)
             and f.counted_failures
             != counted_failures(f, tolerances.get(f.control_id), self.session_id)
         ]
         if wrong:
+            ids = ", ".join(f.control_id for f in wrong)
+            # Rework writes a number that is missing; a withdrawal would leave none.
+            withdraw = all(f.counted_failures for f in wrong)
             raise UnverifiedEvidenceError(
-                f"Gate 2 cannot be approved: the failures of {', '.join(wrong)} do not "
+                f"Gate 2 cannot be approved: the failures of {ids} do not "
                 "match the evidence and the tolerance of the control any more. Return "
-                "the fieldwork for rework, or withdraw the pass with a challenge."
+                "the fieldwork for rework"
+                + (", or withdraw the pass with a challenge." if withdraw else ".")
             )
         unverified = self.unverified_evidence()
         accepted = self._accepted_by_override("unverified_controls")

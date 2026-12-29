@@ -19,7 +19,12 @@ from api.exports import ExportContext, working_papers_xlsx
 from swarm import linters
 from swarm.audit_flow import UnverifiedEvidenceError
 from swarm.evidence import EvidenceAssuranceProtocol, population_counts
-from swarm.schema import AuditFindingSchema, Tolerance, WorkingPaperSchema
+from swarm.schema import (
+    AuditFindingSchema,
+    CountedFailures,
+    Tolerance,
+    WorkingPaperSchema,
+)
 from swarm.tolerance import within_limit
 from swarm.trail import artifact_digest, changed_since_approval
 
@@ -353,10 +358,23 @@ def test_gate_2_refuses_a_pass_whose_block_is_missing(failed, refused):
     assert flow.state.status == "WAITING_HUMAN_GATE_2"
     approve_earlier_gates(flow, 2)
     if refused:
-        with pytest.raises(UnverifiedEvidenceError, match="CTRL-01.*tolerance"):
+        with pytest.raises(UnverifiedEvidenceError, match="CTRL-01.*tolerance") as e:
             flow.begin_phase_3("Lea")
+        # Withdrawn as it is, the pass would leave no number of failures.
+        assert str(e.value).endswith("Return the fieldwork for rework.")
     else:
         flow.begin_phase_3("Lea")
+
+
+def test_gate_2_refuses_a_false_block_on_an_exception():
+    flow = _flow(_over_limit(toe_conclusion="Exceptions noted", exceptions_noted=2))
+    approve_earlier_gates(flow, 2)
+    flow._check_evidence_for_gate_2()
+    _drafted(flow).counted_failures = CountedFailures.model_validate(
+        TWO_OF_20 | {"total": 900, "above_limit": False}
+    )
+    with pytest.raises(UnverifiedEvidenceError, match="CTRL-01.*tolerance"):
+        flow._check_evidence_for_gate_2()
 
 
 @pytest.mark.parametrize(
