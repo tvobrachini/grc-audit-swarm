@@ -74,6 +74,10 @@ This file summarises what GRC Audit Swarm does at each tagged version. It is not
 **Rules for the Executive Summary**
 - The prompt of the summary writer now has rules for the points on which summaries were rejected: mention every deficiency with its proposed classification, state only what was read, keep the exact term for what was tested, and use SOX terms only where the report does. In rehearsals, summaries were rejected for claims wider than the evidence, such as "no lasting record" for a CloudTrail read that returned no trail.
 
+**Report QA review**
+- When the QA review rejects a report, it is told to give one fix per objection and to check that fix against its own rules. Before, it could reject in the second round a sentence that it had suggested in the first.
+- It is also told to reject a report that leaves out a limitation stated in the deficiency evaluation, and an Executive Summary that leaves out one on which a proposed classification depends. It does not see the working papers or the rejected draft, so it cannot notice a limitation that the evaluation itself no longer states. These are instructions to a model: no code check enforces them.
+
 **Collection time and account check in the Fieldwork prompts**
 - The drafting model and the QA model now see when each evidence record was collected (UTC) and, in fixed words, how the AWS account check ended: matched, not compared because no expected account was set, not checked, or mismatch. For Prowler and Security Hub findings the time is that of the import, not of the scan. Before, QA could reject a correct reading because the account ID was hidden and the output had no timestamp. Code writes both outside the stored evidence, so a quote of them does not verify and stored records do not change. Account IDs and fingerprints stay out of these lines.
 
